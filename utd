@@ -1,40 +1,251 @@
-local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
-
-local HttpService = game:GetService("HttpService")
+-- Early start: only needs LocalPlayer
 local Players = game:GetService("Players")
+while not Players.LocalPlayer do task.wait() end
+
+-- Clean up any previous instance first
+if getgenv().UTDMacroLoaded then
+    pcall(getgenv().UTDMacroLoaded)
+end
+
+-- ==================== Services & Theme ====================
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
 local LocalPlayer = Players.LocalPlayer
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TeleportService = game:GetService("TeleportService")
 local Workspace = game:GetService("Workspace")
 
-local function FindRemote(name)
-    local success, result = pcall(function()
-        for _, descendant in ipairs(ReplicatedStorage:GetDescendants()) do
-            if descendant.Name == name and (descendant:IsA("RemoteEvent") or descendant:IsA("RemoteFunction")) then
-                return descendant
+local AA = {
+    Font = Enum.Font.FredokaOne,
+    BodyFont = Enum.Font.GothamBold,
+    Back = Color3.fromRGB(22, 26, 54),
+    Panel = Color3.fromRGB(29, 35, 72),
+    Main = Color3.fromRGB(37, 44, 92),
+    Hover = Color3.fromRGB(48, 57, 118),
+    Gold = Color3.fromRGB(255, 194, 26),
+    Green = Color3.fromRGB(58, 196, 102),
+    Red = Color3.fromRGB(215, 62, 72),
+    Line = Color3.fromRGB(7, 8, 26),
+    Text = Color3.fromRGB(255, 255, 255),
+    Muted = Color3.fromRGB(175, 185, 220),
+}
+
+local function GetGameEnv()
+    return (getrenv and getrenv()._G) or _G
+end
+
+local FireDebug = { last = "none yet" }
+
+-- ===== Network capture (learn the real PlayerPlaceTower arguments) =====
+local CaptureOn = false
+local CaptureLog = {}
+local OnCaptureLog = nil
+local InOurCall = false
+local captureHooked = false
+local RemoteCache = {}
+local RemoteMiss = {}
+
+local function Ser(v, depth)
+    depth = depth or 0
+    local t = typeof(v)
+    if t == "Vector3" then
+        return string.format("Vector3(%.2f, %.2f, %.2f)", v.X, v.Y, v.Z)
+    elseif t == "CFrame" then
+        local p = v.Position
+        return string.format("CFrame(%.2f, %.2f, %.2f)", p.X, p.Y, p.Z)
+    elseif t == "string" then
+        return '"' .. v .. '"'
+    elseif t == "table" then
+        if depth >= 2 then return "{...}" end
+        local parts, n = {}, 0
+        for k, val in pairs(v) do
+            n += 1
+            if n > 8 then
+                table.insert(parts, "...")
+                break
+            end
+            table.insert(parts, tostring(k) .. "=" .. Ser(val, depth + 1))
+        end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    elseif t == "Instance" then
+        return "Instance(" .. v:GetFullName() .. ")"
+    end
+    return t .. ":" .. tostring(v)
+end
+
+local function InstallCaptureHook()
+    if captureHooked then return true end
+    local g = GetGameEnv()
+    if not hookfunction or type(g.FireNetwork) ~= "function" then return false end
+    local old
+    old = hookfunction(g.FireNetwork, function(name, ...)
+        if CaptureOn and tostring(name):lower():find("tower") then
+            local packed = table.pack(...)
+            pcall(function()
+                local strs = {}
+                for i = 1, packed.n do
+                    strs[i] = Ser(packed[i])
+                end
+                local tag = InOurCall and "SCRIPT" or "GAME"
+                table.insert(CaptureLog, string.format("[%s %.1f] %s(%s)", tag, os.clock(), tostring(name), table.concat(strs, ", ")))
+                while #CaptureLog > 40 do table.remove(CaptureLog, 1) end
+                if OnCaptureLog then pcall(OnCaptureLog) end
+            end)
+        end
+        return old(name, ...)
+    end)
+    captureHooked = true
+    return true
+end
+
+local remoteHooked = false
+local function InstallRemoteCapture()
+    if remoteHooked then return true end
+    if not (hookmetamethod and getnamecallmethod) then return false end
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if CaptureOn and (method == "FireServer" or method == "InvokeServer") then
+            local packed = table.pack(...)
+            pcall(function()
+                local rname = (typeof(self) == "Instance") and self.Name or tostring(self)
+                local lname = rname:lower()
+                if not InOurCall and typeof(self) == "Instance" and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction")) then
+                    RemoteCache[rname] = self
+                end
+                local interesting = lname:find("tower") or lname:find("place") or lname:find("unit")
+                local strs = {}
+                for i = 1, packed.n do
+                    local a = packed[i]
+                    local t = typeof(a)
+                    if t == "Vector3" or t == "CFrame" then interesting = true end
+                    strs[i] = Ser(a)
+                end
+                if interesting then
+                    local tag = InOurCall and "REMOTE-SCRIPT" or "REMOTE-GAME"
+                    table.insert(CaptureLog, string.format("[%s %.1f] %s:%s(%s)", tag, os.clock(), rname, method, table.concat(strs, ", ")))
+                    while #CaptureLog > 40 do table.remove(CaptureLog, 1) end
+                    if OnCaptureLog then pcall(OnCaptureLog) end
+                end
+            end)
+        end
+        return oldNamecall(self, ...)
+    end)
+    remoteHooked = true
+    return true
+end
+
+-- Find the real RemoteEvent by name (cached + ReplicatedStorage/Workspace/nil instances fallback)
+local function GetRemote(name)
+    local cached = RemoteCache[name]
+    if cached and typeof(cached) == "Instance" and cached.Parent then
+        return cached
+    end
+
+    local missAt = RemoteMiss[name]
+    if missAt and os.clock() - missAt < 5 then return nil end
+
+    local found
+    pcall(function()
+        local direct = ReplicatedStorage:FindFirstChild(name, true)
+        if direct and direct:IsA("RemoteEvent") then
+            found = direct
+            return
+        end
+        for _, v in ipairs(ReplicatedStorage:GetDescendants()) do
+            if v.Name == name and v:IsA("RemoteEvent") then
+                found = v
+                return
             end
         end
-        return ReplicatedStorage:FindFirstChild(name, true)
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            if v.Name == name and v:IsA("RemoteEvent") then
+                found = v
+                return
+            end
+        end
+        if not found and getnilinstances then
+            for _, v in ipairs(getnilinstances()) do
+                if v.Name == name and v:IsA("RemoteEvent") then
+                    found = v
+                    return
+                end
+            end
+        end
     end)
-    if success and result and (result:IsA("RemoteEvent") or result:IsA("RemoteFunction")) then
-        return result
+
+    if found then
+        RemoteCache[name] = found
+        RemoteMiss[name] = nil
+        return found
     end
+    RemoteMiss[name] = os.clock()
     return nil
 end
 
-local FolderName = "UTD_Legacy_Macros"
+-- Direct RemoteEvent sender: fires RemoteEvent:FireServer(...) directly without _G.FireNetwork
+local function FireGameNetwork(eventName, ...)
+    local args = table.pack(...)
+    local remote = GetRemote(eventName)
+
+    if remote and remote:IsA("RemoteEvent") then
+        InOurCall = true
+        local okCall, errCall = pcall(function()
+            remote:FireServer(unpack(args, 1, args.n))
+        end)
+        InOurCall = false
+
+        if eventName == "PlayerPlaceTower" then
+            FireDebug.last = eventName .. ":FireServer via " .. remote:GetFullName() .. " ok=" .. tostring(okCall) .. (okCall and "" or (" | ERROR: " .. tostring(errCall)))
+        end
+        return okCall
+    end
+
+    if eventName == "PlayerPlaceTower" then
+        FireDebug.last = eventName .. ": RemoteEvent not found yet (fired=false)"
+    end
+    return false
+end
+
+-- ==================== Config & Team Scanner ====================
+local FolderName = "UTD_Update57_Macros"
 if writefile and not isfolder(FolderName) then
-    makefolder(FolderName)
+    pcall(makefolder, FolderName)
 end
 
 local ConfigFileName = FolderName .. "/AutoConfig.json"
+local hasExistingConfig = (isfile and isfile(ConfigFileName)) or false
+
 local ConfigData = {
     AutoPlayMacro = false,
+    LoopMacro = false,
+    SelectedMacro = "NewMacro",
     AutoEventTeleporter = false,
     AutoNextWave = false,
-    AutoReady = false,
     AutoReplay = false,
-    SelectedMacro = "NewMacro"
+    AutoVoteNext = false,
+    Auto2xSpeed = false,
+    SelectedTeleporter = "Teleporter1",
+    SmartAutoPlay = false,
+    GroundPercentage = 25,
+    FarmFarAway = true,
+    FarmDistancePercentage = 85,
+    ShowPlacementPreview = true,
+    AutoUpgrade = true,
+    FocusUpgradeFarms = true,
+    AutoUpgradeWave = 1,
+    AutoSellFarms = false,
+    AutoSellFarmsWave = 20,
+    AutoSellUnits = false,
+    AutoSellUnitsWave = 30,
+    SlotConfigs = {
+        [1] = { Enabled = true,  Type = "Ground", PlaceCap = 3, UpgradeCap = 6, PlaceWave = 1, UpgradeWave = 1, Target = "Auto", PathMode = "Default", CustomPath = 25, Lane = "Auto" },
+        [2] = { Enabled = true,  Type = "Ground", PlaceCap = 3, UpgradeCap = 6, PlaceWave = 1, UpgradeWave = 1, Target = "Auto", PathMode = "Default", CustomPath = 25, Lane = "Auto" },
+        [3] = { Enabled = true,  Type = "Hill",   PlaceCap = 2, UpgradeCap = 6, PlaceWave = 2, UpgradeWave = 2, Target = "Auto", PathMode = "Default", CustomPath = 35, Lane = "Auto" },
+        [4] = { Enabled = true,  Type = "Farm",   PlaceCap = 4, UpgradeCap = 6, PlaceWave = 1, UpgradeWave = 1, Target = "Auto", PathMode = "Default", CustomPath = 85, Lane = "Auto" },
+        [5] = { Enabled = false, Type = "Ground", PlaceCap = 2, UpgradeCap = 6, PlaceWave = 5, UpgradeWave = 5, Target = "Auto", PathMode = "Default", CustomPath = 25, Lane = "Auto" },
+        [6] = { Enabled = false, Type = "Hill",   PlaceCap = 2, UpgradeCap = 6, PlaceWave = 5, UpgradeWave = 5, Target = "Auto", PathMode = "Default", CustomPath = 25, Lane = "Auto" },
+    }
 }
 
 local function SaveConfig()
@@ -51,33 +262,91 @@ local function LoadConfig()
             return HttpService:JSONDecode(readfile(ConfigFileName))
         end)
         if success and type(res) == "table" then
-            ConfigData.AutoPlayMacro = res.AutoPlayMacro or false
-            ConfigData.AutoEventTeleporter = res.AutoEventTeleporter or false
-            ConfigData.AutoNextWave = res.AutoNextWave or false
-            ConfigData.AutoReady = res.AutoReady or false
-            ConfigData.AutoReplay = res.AutoReplay or false
-            ConfigData.SelectedMacro = res.SelectedMacro or "NewMacro"
+            for k, v in pairs(ConfigData) do
+                if res[k] ~= nil then
+                    if k == "SlotConfigs" and type(res[k]) == "table" then
+                        for idx, sc in pairs(res[k]) do
+                            local numIdx = tonumber(idx) or idx
+                            if ConfigData.SlotConfigs[numIdx] then
+                                for sk, sv in pairs(sc) do
+                                    ConfigData.SlotConfigs[numIdx][sk] = sv
+                                end
+                            end
+                        end
+                    else
+                        ConfigData[k] = res[k]
+                    end
+                end
+            end
         end
     end
 end
 
 LoadConfig()
 
-local Window = Rayfield:CreateWindow({
-    Name = "⚡ UTD Elite Macro System [Config Edition] ⚡",
-    LoadingTitle = "Loading...",
-    LoadingSubtitle = "Advanced Macro System with Auto-Config",
-    ConfigurationSaving = {
-        Enabled = true,
-        FolderName = FolderName,
-        FileName = "MacroConfig"
-    },
-    KeySystem = false,
-})
+local EquippedMeta = {}
+local function ScanEquippedTeam(applySmartDefaults)
+    table.clear(EquippedMeta)
+    pcall(function()
+        local g = GetGameEnv()
+        if not (g and g.data and g.data.GetEquippedTowers) then return end
+        local equipped = g.data:GetEquippedTowers()
 
-local MacroPlayTab = Window:CreateTab("⚡ Macro & Play", 4483362458)
-local ManagementTab = Window:CreateTab("📁 Management Hub", 4483362458)
+        for i = 1, 6 do
+            local tw = equipped[i]
+            if tw then
+                local cls = tw.Class or (g.Item and g.Item:FromId(tw.classId))
+                local isFarm = false
+                if cls and g.Item and g.Item.Entity and g.Item.Entity.Tower and g.Item.Entity.Tower.FarmTower then
+                    isFarm = cls:Is(g.Item.Entity.Tower.FarmTower)
+                end
 
+                local dispName = (cls and cls.DisplayName) or tw.DisplayName or tw.classId or ("Slot " .. i)
+                local img = ""
+                if tw.GetDisplayImage then
+                    img = tw:GetDisplayImage()
+                elseif cls and cls.GetDisplayImage then
+                    img = cls:GetDisplayImage()
+                elseif cls and cls.Image then
+                    img = cls.Image
+                end
+
+                local limit = (tw.GetPlacementLimit and tw:GetPlacementLimit()) or (cls and cls.PlacementLimit) or 3
+
+                EquippedMeta[i] = {
+                    Name = dispName,
+                    Image = img,
+                    IsFarm = isFarm,
+                    PlacementLimit = limit,
+                    TowerObj = tw
+                }
+
+                if applySmartDefaults and ConfigData.SlotConfigs[i] then
+                    ConfigData.SlotConfigs[i].Enabled = true
+                    ConfigData.SlotConfigs[i].PlaceCap = limit
+                    if isFarm then
+                        ConfigData.SlotConfigs[i].Type = "Farm"
+                        ConfigData.SlotConfigs[i].PlaceWave = 1
+                    elseif ConfigData.SlotConfigs[i].Type == "Farm" then
+                        ConfigData.SlotConfigs[i].Type = "Ground"
+                    end
+                end
+            else
+                EquippedMeta[i] = {
+                    Name = "Empty",
+                    Image = "",
+                    IsFarm = false,
+                    PlacementLimit = 1,
+                    TowerObj = nil
+                }
+            end
+        end
+    end)
+end
+
+ScanEquippedTeam(not hasExistingConfig)
+
+-- ==================== Macro Engine ====================
 local MacroData = {}
 local SavedMacros = {}
 local currentMacroName = ConfigData.SelectedMacro
@@ -85,67 +354,12 @@ local importedMacroCode = ""
 local isRecording = false
 local isPlaying = false
 local recordStartTime = 0
-local autoPlayEnabled = ConfigData.AutoPlayMacro
-local autoEventTeleporter = ConfigData.AutoEventTeleporter
-local autoNextWaveEnabled = ConfigData.AutoNextWave
-local autoReadyEnabled = ConfigData.AutoReady
-local autoReplayEnabled = ConfigData.AutoReplay
+local scriptAlive = true
+local recorderConnections = {}
+local activeUnitPanelSlot = nil
 
 local function GetCurrentTime()
     return os.clock()
-end
-
-local macroDropdownRef
-
-local function GetSavedMacrosList()
-    SavedMacros = {}
-    if listfiles then
-        local success, files = pcall(function() return listfiles(FolderName) end)
-        if success then
-            for _, file in ipairs(files) do
-                if file:match(".json$") and file ~= "AutoConfig.json" then
-                    local name = file:match("([^/\\]+)%.json$")
-                    if name then
-                        table.insert(SavedMacros, name)
-                    end
-                end
-            end
-        end
-    end
-    if #SavedMacros == 0 then
-        table.insert(SavedMacros, "No Macros Found")
-    end
-    return SavedMacros
-end
-
-local function SaveCurrentMacro()
-    if writefile then
-        local success, encoded = pcall(function() return HttpService:JSONEncode(MacroData) end)
-        if success then
-            writefile(FolderName .. "/" .. currentMacroName .. ".json", encoded)
-            if macroDropdownRef then
-                macroDropdownRef:Refresh(GetSavedMacrosList())
-            end
-            Rayfield:Notify({Title = "Saved Successfully", Content = "Macro (" .. currentMacroName .. ") saved with steps: " .. #MacroData, Duration = 4})
-        else
-            Rayfield:Notify({Title = "Save Error", Content = "Failed to encode macro data!", Duration = 3})
-        end
-    end
-end
-
-local function LoadMacroByName(name)
-    local path = FolderName .. "/" .. name .. ".json"
-    if readfile and isfile(path) then
-        local success, res = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
-        if success and type(res) == "table" then
-            MacroData = res
-            currentMacroName = name
-            ConfigData.SelectedMacro = name
-            SaveConfig()
-            return true
-        end
-    end
-    return false
 end
 
 local function CleanArg(arg)
@@ -188,62 +402,210 @@ local function RestoreArg(arg)
     return arg
 end
 
-local oldNamecall
-oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-    local method = getnamecallmethod()
-    local args = {...}
-    
-    if isRecording and (method == "FireServer" or method == "InvokeServer") then
-        local remoteName = self.Name
-        if remoteName:match("PlaceTower") or remoteName:match("UpgradeTower") or remoteName:match("SellTower") or remoteName:match("PlayerReadyToNextWave") or remoteName:match("Replay") then
-            local currentTime = math.floor((GetCurrentTime() - recordStartTime) * 10) / 10
-            
-            local cleanArgs = {}
-            for i, v in ipairs(args) do
-                cleanArgs[i] = CleanArg(v)
+local function FindClosestTowerEntityId(targetPos, maxDist)
+    local towersFolder = Workspace:FindFirstChild("EntityModels") and Workspace.EntityModels:FindFirstChild("Towers")
+    if not towersFolder or not targetPos then return nil end
+    local bestId, bestDist = nil, (maxDist or 6)
+    for _, model in ipairs(towersFolder:GetChildren()) do
+        local ok, cf = pcall(function() return model:GetPivot() end)
+        if ok and cf then
+            local d = (Vector3.new(cf.Position.X, 0, cf.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
+            if d < bestDist then
+                bestDist = d
+                bestId = model.Name
             end
-            
-            local stepData = {
-                RemoteName = remoteName,
-                Arguments = cleanArgs,
-                Time = currentTime
-            }
-            
-            table.insert(MacroData, stepData)
-            print("[EXACT REC] " .. remoteName .. " | Step: " .. #MacroData)
         end
     end
-    
-    return oldNamecall(self, ...)
-end)
+    return bestId
+end
+
+local function GetSavedMacrosList()
+    SavedMacros = {}
+    if listfiles then
+        local success, files = pcall(function() return listfiles(FolderName) end)
+        if success then
+            for _, file in ipairs(files) do
+                local name = file:match("([^/\\]+)%.json$")
+                if name and name ~= "AutoConfig" then
+                    table.insert(SavedMacros, name)
+                end
+            end
+        end
+    end
+    if #SavedMacros == 0 then
+        table.insert(SavedMacros, "No Macros Found")
+    end
+    return SavedMacros
+end
+
+local RefreshMacroDropdownUI
+local function SaveCurrentMacro()
+    if writefile then
+        local success, encoded = pcall(function() return HttpService:JSONEncode(MacroData) end)
+        if success then
+            writefile(FolderName .. "/" .. currentMacroName .. ".json", encoded)
+            if RefreshMacroDropdownUI then RefreshMacroDropdownUI() end
+            return true
+        end
+    end
+    return false
+end
+
+local function LoadMacroByName(name)
+    local path = FolderName .. "/" .. name .. ".json"
+    if readfile and isfile(path) then
+        local success, res = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
+        if success and type(res) == "table" then
+            MacroData = res
+            currentMacroName = name
+            ConfigData.SelectedMacro = name
+            SaveConfig()
+            return true
+        end
+    end
+    return false
+end
+
+local function StopRecorderWatchers()
+    for _, conn in ipairs(recorderConnections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(recorderConnections)
+end
+
+local function AddRecordedStep(actionName, argsList, towerPosVec3)
+    if not isRecording then return end
+    local currentTime = math.floor((GetCurrentTime() - recordStartTime) * 10) / 10
+    local cleanArgs = {}
+    for i, v in ipairs(argsList) do
+        cleanArgs[i] = CleanArg(v)
+    end
+
+    table.insert(MacroData, {
+        RemoteName = actionName,
+        Arguments = cleanArgs,
+        TowerPos = towerPosVec3 and CleanArg(towerPosVec3) or nil,
+        Time = currentTime
+    })
+end
+
+local function FindMatchingEquippedId(model)
+    local ok, g = pcall(GetGameEnv)
+    if not (ok and g and g.data and g.data.GetEquippedTowers) then return nil end
+    local classAttr = model:GetAttribute("ClassId") or model:GetAttribute("classId")
+    local equipped = g.data:GetEquippedTowers()
+    for _, tw in ipairs(equipped) do
+        if tw and classAttr and tw.classId == classAttr then
+            return tw.id
+        end
+    end
+    return equipped[1] and equipped[1].id or nil
+end
+
+local function StartRecorderWatchers()
+    StopRecorderWatchers()
+    local entityModels = Workspace:FindFirstChild("EntityModels")
+    local towersFolder = entityModels and entityModels:FindFirstChild("Towers")
+    if towersFolder then
+        local trackedModels = {}
+        local function attachModelWatchers(model)
+            if trackedModels[model] then return end
+            trackedModels[model] = true
+            local entityId = model.Name
+            local lastLevel = model:GetAttribute("Level") or model:GetAttribute("level") or 1
+
+            table.insert(recorderConnections, model.AttributeChanged:Connect(function(attr)
+                if not isRecording then return end
+                if attr:lower() == "level" or attr:lower() == "upgrade" then
+                    local newLvl = model:GetAttribute(attr)
+                    if type(newLvl) == "number" and newLvl > lastLevel then
+                        lastLevel = newLvl
+                        AddRecordedStep("PlayerUpgradeTower", { entityId }, model:GetPivot().Position)
+                    end
+                elseif attr == "SelectedPath" then
+                    local pathVal = model:GetAttribute(attr)
+                    if pathVal then
+                        AddRecordedStep("PlayerUpgradeTower", { entityId, pathVal }, model:GetPivot().Position)
+                    end
+                end
+            end))
+        end
+
+        for _, existing in ipairs(towersFolder:GetChildren()) do
+            attachModelWatchers(existing)
+        end
+
+        table.insert(recorderConnections, towersFolder.ChildAdded:Connect(function(child)
+            if not isRecording then return end
+            task.wait(0.15)
+            if not child.Parent then return end
+            local pos = child:GetPivot().Position
+            local towerId = FindMatchingEquippedId(child)
+            if towerId then
+                AddRecordedStep("PlayerPlaceTower", { towerId, pos, 0 }, pos)
+            end
+            attachModelWatchers(child)
+        end))
+
+        table.insert(recorderConnections, towersFolder.ChildRemoved:Connect(function(child)
+            if not isRecording then return end
+            local ok, cf = pcall(function() return child:GetPivot() end)
+            AddRecordedStep("PlayerSellTower", { child.Name }, ok and cf and cf.Position or nil)
+        end))
+    end
+end
+
+local EntityActions = {
+    ["PlayerUpgradeTower"] = true,
+    ["PlayerSellTower"] = true,
+    ["PlayerSetTowerTargetMode"] = true,
+    ["PlayerActivateTowerAbility"] = true,
+    ["PlayerToggleAutoAbility"] = true,
+}
 
 local function StartPlayingMacro()
     if isPlaying or #MacroData == 0 then return end
-    
     isPlaying = true
-    Rayfield:Notify({Title = "Playing", Content = "Executing macro steps: " .. #MacroData, Duration = 3})
-    
+
     task.spawn(function()
-        local playStartTime = GetCurrentTime()
-        for _, step in ipairs(MacroData) do
-            if not isPlaying then break end
-            
-            local targetTime = step.Time or 0
-            local waitTime = targetTime - (GetCurrentTime() - playStartTime)
-            if waitTime > 0 then task.wait(waitTime) end
-            
-            local remote = FindRemote(step.RemoteName)
-            if remote then
-                pcall(function()
-                    local restoredArgs = {}
-                    for i, v in ipairs(step.Arguments or {}) do
-                        restoredArgs[i] = RestoreArg(v)
-                    end
-                    
-                    remote:FireServer(unpack(restoredArgs))
-                    print("[EXACT PLAYED] Success -> " .. step.RemoteName)
-                end)
+        while isPlaying and scriptAlive do
+            local g = GetGameEnv()
+            if g.serverType == "Lobby" then
+                task.wait(2)
+                if not ConfigData.LoopMacro then break end
+                continue
             end
+
+            while isPlaying and scriptAlive and g.root and g.root.roundStats and not g.root.roundStats.gameStarted do
+                task.wait(0.5)
+            end
+
+            local playStartTime = GetCurrentTime()
+            for _, step in ipairs(MacroData) do
+                if not isPlaying or not scriptAlive or g.gameover then break end
+                local targetTime = step.Time or 0
+                local waitTime = targetTime - (GetCurrentTime() - playStartTime)
+                if waitTime > 0 then task.wait(waitTime) end
+                if not isPlaying or not scriptAlive or g.gameover then break end
+
+                local restoredArgs = {}
+                for i, v in ipairs(step.Arguments or {}) do
+                    restoredArgs[i] = RestoreArg(v)
+                end
+
+                if EntityActions[step.RemoteName] and step.TowerPos then
+                    local resolvedId = FindClosestTowerEntityId(RestoreArg(step.TowerPos), 6)
+                    if resolvedId then
+                        restoredArgs[1] = resolvedId
+                    end
+                end
+
+                FireGameNetwork(step.RemoteName, unpack(restoredArgs))
+            end
+
+            if not ConfigData.LoopMacro or not isPlaying or not scriptAlive then break end
+            while isPlaying and scriptAlive and g.gameover do task.wait(1) end
+            task.wait(2)
         end
         isPlaying = false
     end)
@@ -251,271 +613,1570 @@ end
 
 LoadMacroByName(currentMacroName)
 
--- 1. نظام التليبرت للوبي فقط
-task.spawn(function()
-    while true do
-        task.wait(5)
-        if autoEventTeleporter then
-            pcall(function()
-                local lobbyFolder = Workspace:FindFirstChild("Lobby")
-                if lobbyFolder then
-                    local targetPart = lobbyFolder 
-                        and lobbyFolder:FindFirstChild("SummerEventLobby") 
-                        and lobbyFolder.SummerEventLobby:FindFirstChild("EventTeleporters") 
-                        and lobbyFolder.SummerEventLobby.EventTeleporters:FindFirstChild("SummerEventHardTeleporter5") 
-                        and lobbyFolder.SummerEventLobby.EventTeleporters.SummerEventHardTeleporter5:FindFirstChild("Cylinder.119")
-                    
-                    local char = LocalPlayer.Character
-                    local rootPart = char and char:FindFirstChild("HumanoidRootPart")
-                    
-                    if rootPart and targetPart then
-                        rootPart.CFrame = targetPart.CFrame + Vector3.new(0, 3, 0)
-                    end
-                end
-            end)
-        end
-    end
-end)
+-- ==================== Smart Path Placement ====================
+local function GetMapWaypoints()
+    local points = {}
+    local map = Workspace:FindFirstChild("Map")
+    if not map then return points end
 
--- 2. نظام Auto Next Wave المنفصل
-task.spawn(function()
-    while true do
-        task.wait(2)
-        if autoNextWaveEnabled then
-            pcall(function()
-                local remote = FindRemote("AutoSkipWave") or FindRemote("SkipWave") or FindRemote("NextWave")
-                if remote then
-                    remote:FireServer()
-                end
-            end)
-        end
-    end
-end)
-
--- 3. نظام Auto Ready المنفصل
-task.spawn(function()
-    while true do
-        task.wait(2)
-        if autoReadyEnabled then
-            pcall(function()
-                local remote = FindRemote("PlayerReadyToNextWave")
-                if remote then
-                    remote:FireServer()
-                end
-            end)
-        end
-    end
-end)
-
--- 4. نظام Auto Replay المنفصل
-task.spawn(function()
-    while true do
-        task.wait(3)
-        if autoReplayEnabled then
-            pcall(function()
-                local remote = FindRemote("Replay") or FindRemote("VoteReplay")
-                if remote then
-                    remote:FireServer()
-                end
-            end)
-        end
-    end
-end)
-
-MacroPlayTab:CreateToggle({
-    Name = "🔴 Manual Record",
-    CurrentValue = false,
-    Callback = function(Value)
-        isRecording = Value
-        if Value then
-            MacroData = {} 
-            recordStartTime = GetCurrentTime()
-            Rayfield:Notify({Title = "Recording Started", Content = "Recording active, place your units now!", Duration = 3})
-        else
-            if #MacroData > 0 then
-                SaveCurrentMacro()
-            else
-                Rayfield:Notify({Title = "Stopped", Content = "Recording stopped. No steps recorded.", Duration = 3})
+    local cpLists = map:FindFirstChild("CheckpointLists")
+    local cpFolder = cpLists and (cpLists:FindFirstChild("1") or cpLists:GetChildren()[1])
+    if cpFolder then
+        local numbered = {}
+        for _, p in ipairs(cpFolder:GetChildren()) do
+            if p:IsA("BasePart") then
+                table.insert(numbered, { idx = tonumber(p.Name) or 0, pos = p.Position })
             end
         end
-    end,
-})
-
-MacroPlayTab:CreateButton({
-    Name = "💾 Force Save Current Macro",
-    Callback = function()
-        if #MacroData > 0 then 
-            SaveCurrentMacro() 
-        else
-            Rayfield:Notify({Title = "Warning", Content = "No steps to save!", Duration = 3})
+        table.sort(numbered, function(a, b) return a.idx < b.idx end)
+        for _, item in ipairs(numbered) do
+            table.insert(points, item.pos)
         end
-    end,
-})
+    end
 
-MacroPlayTab:CreateToggle({
-    Name = "▶ Auto Play Macro",
-    CurrentValue = autoPlayEnabled,
-    Callback = function(Value)
-        autoPlayEnabled = Value
-        ConfigData.AutoPlayMacro = Value
+    if #points == 0 then
+        local pathParts = map:FindFirstChild("PathParts")
+        if pathParts then
+            for _, p in ipairs(pathParts:GetChildren()) do
+                if p:IsA("BasePart") then
+                    table.insert(points, p.Position)
+                end
+            end
+        end
+    end
+
+    return points
+end
+
+local PlacementDebug = { rays = 0, hits = 0, waypoints = 0, groups = {} }
+
+local function FindSmartPlacementSpot(unitType, percentage, laneMode, existingPositions)
+    local map = Workspace:FindFirstChild("Map")
+    if not map then return nil end
+
+    local waypoints = GetMapWaypoints()
+    PlacementDebug.waypoints = #waypoints
+    local anchorPos = nil
+
+    if #waypoints >= 2 then
+        local targetIdx = math.clamp(math.floor((percentage / 100) * (#waypoints - 1)) + 1, 1, #waypoints)
+        anchorPos = waypoints[targetIdx]
+    else
+        local char = LocalPlayer.Character
+        anchorPos = char and char:FindFirstChild("HumanoidRootPart") and char.HumanoidRootPart.Position or Vector3.new(0, 5, 0)
+    end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Include
+    params.FilterDescendantsInstances = { map }
+    params.CollisionGroup = "TowerPlacement"
+
+    local isHill = (unitType == "Hill")
+    local minRadius = isHill and 6 or 4.5
+    local maxRadius = isHill and 45 or 28
+    local baseAngle = (laneMode == "Second") and 180 or 0
+
+    for radius = minRadius, maxRadius, 3.5 do
+        for stepDeg = 0, 165, 15 do
+            for _, dir in ipairs({ 1, -1 }) do
+                local rad = math.rad(baseAngle + dir * stepDeg)
+                local testX = anchorPos.X + math.cos(rad) * radius
+                local testZ = anchorPos.Z + math.sin(rad) * radius
+
+                local hit = Workspace:Raycast(Vector3.new(testX, anchorPos.Y + 45, testZ), Vector3.new(0, -90, 0), params)
+                PlacementDebug.rays += 1
+                if hit and hit.Instance then
+                    PlacementDebug.hits += 1
+                    PlacementDebug.groups[hit.Instance.CollisionGroup] = true
+                end
+                if hit and hit.Instance and hit.Instance.CollisionGroup == "Floor" then
+                    local heightDiff = hit.Position.Y - anchorPos.Y
+                    local validHeight = isHill and (heightDiff >= 3.5) or (math.abs(heightDiff) < 3.5)
+
+                    if validHeight then
+                        local tooClose = false
+                        for _, exPos in ipairs(existingPositions) do
+                            if (Vector3.new(hit.Position.X, 0, hit.Position.Z) - Vector3.new(exPos.X, 0, exPos.Z)).Magnitude < 3.8 then
+                                tooClose = true
+                                break
+                            end
+                        end
+                        if not tooClose then
+                            return hit.Position
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- ==================== Custom Native UI (Zero External Lib Errors) ====================
+local function GetGuiRoot()
+    if gethui then
+        local ok, res = pcall(gethui)
+        if ok and typeof(res) == "Instance" then return res end
+    end
+
+    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok and typeof(cg) == "Instance" then
+        local test = Instance.new("Folder")
+        local canParent = pcall(function() test.Parent = cg end)
+        pcall(function() test:Destroy() end)
+        if canParent then return cg end
+    end
+
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local guiRoot = GetGuiRoot()
+local oldGui = guiRoot:FindFirstChild("UTD_SmartHub_UI")
+if oldGui then oldGui:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "UTD_SmartHub_UI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.DisplayOrder = 999
+ScreenGui.Parent = guiRoot
+
+local function AddCorner(inst, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 8)
+    c.Parent = inst
+    return c
+end
+
+local function AddStroke(inst, color, thick)
+    local s = Instance.new("UIStroke")
+    s.Color = color or AA.Line
+    s.Thickness = thick or 2
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = inst
+    return s
+end
+
+-- Notification Toast
+local ToastFrame = Instance.new("Frame")
+ToastFrame.Size = UDim2.new(0, 270, 0, 52)
+ToastFrame.Position = UDim2.new(1, -284, 1, -70)
+ToastFrame.BackgroundColor3 = AA.Back
+ToastFrame.Visible = false
+ToastFrame.ZIndex = 50
+ToastFrame.Parent = ScreenGui
+AddCorner(ToastFrame, 10)
+AddStroke(ToastFrame, AA.Gold, 2)
+
+local ToastTitle = Instance.new("TextLabel")
+ToastTitle.Size = UDim2.new(1, -14, 0, 20)
+ToastTitle.Position = UDim2.new(0, 7, 0, 4)
+ToastTitle.BackgroundTransparency = 1
+ToastTitle.Font = AA.Font
+ToastTitle.TextSize = 13
+ToastTitle.TextColor3 = AA.Gold
+ToastTitle.TextXAlignment = Enum.TextXAlignment.Left
+ToastTitle.ZIndex = 51
+ToastTitle.Parent = ToastFrame
+
+local ToastDesc = Instance.new("TextLabel")
+ToastDesc.Size = UDim2.new(1, -14, 0, 22)
+ToastDesc.Position = UDim2.new(0, 7, 0, 24)
+ToastDesc.BackgroundTransparency = 1
+ToastDesc.Font = AA.BodyFont
+ToastDesc.TextSize = 11
+ToastDesc.TextColor3 = AA.Text
+ToastDesc.TextXAlignment = Enum.TextXAlignment.Left
+ToastDesc.TextTruncate = Enum.TextTruncate.AtEnd
+ToastDesc.ZIndex = 51
+ToastDesc.Parent = ToastFrame
+
+local toastSeq = 0
+local function Notify(title, msg, dur)
+    toastSeq += 1
+    local mySeq = toastSeq
+    ToastTitle.Text = tostring(title or "UTD Hub")
+    ToastDesc.Text = tostring(msg or "")
+    ToastFrame.Visible = true
+    task.delay(dur or 3, function()
+        if toastSeq == mySeq then
+            ToastFrame.Visible = false
+        end
+    end)
+end
+
+-- Floating Gold Toggle Button
+local FloatBtn = Instance.new("TextButton")
+FloatBtn.Size = UDim2.fromOffset(48, 48)
+FloatBtn.Position = UDim2.new(0, 14, 0.35, 0)
+FloatBtn.BackgroundColor3 = Color3.new(1, 1, 1)
+FloatBtn.Text = "UTD"
+FloatBtn.Font = AA.Font
+FloatBtn.TextSize = 18
+FloatBtn.TextColor3 = AA.Text
+FloatBtn.TextStrokeColor3 = AA.Line
+FloatBtn.TextStrokeTransparency = 0
+FloatBtn.ZIndex = 40
+FloatBtn.Parent = ScreenGui
+AddCorner(FloatBtn, 14)
+AddStroke(FloatBtn, AA.Line, 3)
+
+local floatGrad = Instance.new("UIGradient")
+floatGrad.Color = ColorSequence.new(Color3.fromRGB(255, 216, 74), Color3.fromRGB(255, 154, 26))
+floatGrad.Rotation = 90
+floatGrad.Parent = FloatBtn
+
+-- Main Window
+local MainWin = Instance.new("Frame")
+MainWin.Size = UDim2.new(0, 680, 0, 440)
+MainWin.Position = UDim2.new(0.5, -340, 0.5, -220)
+MainWin.BackgroundColor3 = AA.Back
+MainWin.Active = true
+MainWin.Parent = ScreenGui
+AddCorner(MainWin, 12)
+AddStroke(MainWin, AA.Line, 3)
+
+-- Drag MainWin & FloatBtn
+local function MakeDraggable(handle, target, onClick)
+    local dragging, moved, startPos, startInput
+    handle.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging, moved = true, false
+            startInput = inp.Position
+            startPos = target.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(inp)
+        if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+            local d = inp.Position - startInput
+            if math.abs(d.X) + math.abs(d.Y) > 5 then moved = true end
+            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            if dragging and not moved and onClick then onClick() end
+            dragging = false
+        end
+    end)
+end
+
+MakeDraggable(FloatBtn, FloatBtn, function()
+    MainWin.Visible = not MainWin.Visible
+end)
+
+-- Top Bar
+local TopBar = Instance.new("Frame")
+TopBar.Size = UDim2.new(1, 0, 0, 38)
+TopBar.BackgroundColor3 = AA.Main
+TopBar.Parent = MainWin
+AddCorner(TopBar, 12)
+AddStroke(TopBar, AA.Line, 2)
+MakeDraggable(TopBar, MainWin)
+
+local WinTitle = Instance.new("TextLabel")
+WinTitle.Size = UDim2.new(1, -90, 1, 0)
+WinTitle.Position = UDim2.new(0, 14, 0, 0)
+WinTitle.BackgroundTransparency = 1
+WinTitle.Font = AA.Font
+WinTitle.TextSize = 15
+WinTitle.TextColor3 = AA.Gold
+WinTitle.TextStrokeColor3 = AA.Line
+WinTitle.TextStrokeTransparency = 0.2
+WinTitle.TextXAlignment = Enum.TextXAlignment.Left
+WinTitle.Text = "⚡ UTD ELITE SMART HUB  •  UPDATE 57"
+WinTitle.Parent = TopBar
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 28, 0, 26)
+CloseBtn.Position = UDim2.new(1, -36, 0, 6)
+CloseBtn.BackgroundColor3 = AA.Red
+CloseBtn.Font = AA.BodyFont
+CloseBtn.TextSize = 13
+CloseBtn.TextColor3 = AA.Text
+CloseBtn.Text = "X"
+CloseBtn.Parent = TopBar
+AddCorner(CloseBtn, 6)
+AddStroke(CloseBtn, AA.Line, 1.5)
+CloseBtn.Activated:Connect(function()
+    MainWin.Visible = false
+end)
+
+-- Sidebar
+local Sidebar = Instance.new("Frame")
+Sidebar.Size = UDim2.new(0, 156, 1, -46)
+Sidebar.Position = UDim2.new(0, 6, 0, 42)
+Sidebar.BackgroundColor3 = AA.Panel
+Sidebar.Parent = MainWin
+AddCorner(Sidebar, 10)
+AddStroke(Sidebar, AA.Line, 2)
+
+local SideList = Instance.new("UIListLayout")
+SideList.Padding = UDim.new(0, 6)
+SideList.Parent = Sidebar
+
+local sidePad = Instance.new("UIPadding")
+sidePad.PaddingTop = UDim.new(0, 8)
+sidePad.PaddingLeft = UDim.new(0, 8)
+sidePad.PaddingRight = UDim.new(0, 8)
+sidePad.Parent = Sidebar
+
+-- Content Area
+local ContentArea = Instance.new("Frame")
+ContentArea.Size = UDim2.new(1, -172, 1, -46)
+ContentArea.Position = UDim2.new(0, 168, 0, 42)
+ContentArea.BackgroundTransparency = 1
+ContentArea.Parent = MainWin
+
+local Pages = {}
+local TabButtons = {}
+
+local function CreatePage(name)
+    local page = Instance.new("ScrollingFrame")
+    page.Name = name
+    page.Size = UDim2.new(1, 0, 1, 0)
+    page.BackgroundTransparency = 1
+    page.ScrollBarThickness = 5
+    page.CanvasSize = UDim2.new(0, 0, 0, 0)
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.Visible = false
+    page.Parent = ContentArea
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 8)
+    layout.Parent = page
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingBottom = UDim.new(0, 12)
+    pad.PaddingRight = UDim.new(0, 4)
+    pad.Parent = page
+
+    Pages[name] = page
+    return page
+end
+
+local function CreateTabBtn(name, label)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 34)
+    btn.BackgroundColor3 = AA.Main
+    btn.Font = AA.BodyFont
+    btn.TextSize = 12
+    btn.TextColor3 = AA.Text
+    btn.Text = label
+    btn.Parent = Sidebar
+    AddCorner(btn, 8)
+    AddStroke(btn, AA.Line, 1.5)
+
+    TabButtons[name] = btn
+    btn.Activated:Connect(function()
+        for pName, pFrame in pairs(Pages) do
+            pFrame.Visible = (pName == name)
+        end
+        for tName, tBtn in pairs(TabButtons) do
+            local active = (tName == name)
+            tBtn.BackgroundColor3 = active and AA.Gold or AA.Main
+            tBtn.TextColor3 = active and AA.Line or AA.Text
+        end
+    end)
+end
+
+-- Widget Builders
+local function MakeCard(parent, titleText, heightOffset)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, heightOffset or 40)
+    card.AutomaticSize = Enum.AutomaticSize.Y
+    card.BackgroundColor3 = AA.Panel
+    card.Parent = parent
+    AddCorner(card, 8)
+    AddStroke(card, AA.Line, 1.5)
+
+    local list = Instance.new("UIListLayout")
+    list.Padding = UDim.new(0, 6)
+    list.Parent = card
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 8)
+    pad.PaddingBottom = UDim.new(0, 8)
+    pad.PaddingLeft = UDim.new(0, 8)
+    pad.PaddingRight = UDim.new(0, 8)
+    pad.Parent = card
+
+    if titleText then
+        local hdr = Instance.new("TextLabel")
+        hdr.Size = UDim2.new(1, 0, 0, 18)
+        hdr.BackgroundTransparency = 1
+        hdr.Font = AA.Font
+        hdr.TextSize = 12
+        hdr.TextColor3 = AA.Gold
+        hdr.TextXAlignment = Enum.TextXAlignment.Left
+        hdr.Text = titleText
+        hdr.Parent = card
+    end
+    return card
+end
+
+local toggleSetters = {}
+local function MakeToggle(parent, flag, label, initial, onChanged)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 28)
+    row.BackgroundTransparency = 1
+    row.Parent = parent
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -56, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = AA.BodyFont
+    lbl.TextSize = 11
+    lbl.TextColor3 = AA.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Text = label
+    lbl.Parent = row
+
+    local state = initial == true
+    local sw = Instance.new("TextButton")
+    sw.Size = UDim2.new(0, 44, 0, 22)
+    sw.Position = UDim2.new(1, -44, 0.5, -11)
+    sw.BackgroundColor3 = state and AA.Green or Color3.fromRGB(65, 70, 95)
+    sw.Font = AA.BodyFont
+    sw.TextSize = 10
+    sw.TextColor3 = AA.Text
+    sw.Text = state and "ON" or "OFF"
+    sw.Parent = row
+    AddCorner(sw, 6)
+    AddStroke(sw, AA.Line, 1.5)
+
+    local function applyState(val)
+        state = val == true
+        sw.BackgroundColor3 = state and AA.Green or Color3.fromRGB(65, 70, 95)
+        sw.Text = state and "ON" or "OFF"
+        if onChanged then onChanged(state) end
+    end
+
+    if flag then toggleSetters[flag] = applyState end
+
+    sw.Activated:Connect(function()
+        applyState(not state)
+    end)
+
+    return applyState
+end
+
+local sliderSetters = {}
+local function MakeSlider(parent, flag, label, minVal, maxVal, initial, suffix, onChanged)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 36)
+    row.BackgroundTransparency = 1
+    row.Parent = parent
+
+    local curVal = math.clamp(tonumber(initial) or minVal, minVal, maxVal)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 16)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = AA.BodyFont
+    lbl.TextSize = 11
+    lbl.TextColor3 = AA.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Text = label .. ": " .. tostring(curVal) .. (suffix or "")
+    lbl.Parent = row
+
+    local barBack = Instance.new("Frame")
+    barBack.Size = UDim2.new(1, 0, 0, 14)
+    barBack.Position = UDim2.new(0, 0, 0, 20)
+    barBack.BackgroundColor3 = AA.Main
+    barBack.Parent = row
+    AddCorner(barBack, 5)
+    AddStroke(barBack, AA.Line, 1.2)
+
+    local ratio = (curVal - minVal) / math.max(maxVal - minVal, 1)
+    local barFill = Instance.new("Frame")
+    barFill.Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0)
+    barFill.BackgroundColor3 = AA.Gold
+    barFill.Parent = barBack
+    AddCorner(barFill, 5)
+
+    local function setVal(v)
+        curVal = math.clamp(math.floor((tonumber(v) or minVal) + 0.5), minVal, maxVal)
+        local r = (curVal - minVal) / math.max(maxVal - minVal, 1)
+        barFill.Size = UDim2.new(math.clamp(r, 0, 1), 0, 1, 0)
+        lbl.Text = label .. ": " .. tostring(curVal) .. (suffix or "")
+        if onChanged then onChanged(curVal) end
+    end
+
+    if flag then sliderSetters[flag] = setVal end
+
+    local sliding = false
+    barBack.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            sliding = true
+            local rel = math.clamp((inp.Position.X - barBack.AbsolutePosition.X) / math.max(barBack.AbsoluteSize.X, 1), 0, 1)
+            setVal(minVal + rel * (maxVal - minVal))
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(inp)
+        if sliding and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+            local rel = math.clamp((inp.Position.X - barBack.AbsolutePosition.X) / math.max(barBack.AbsoluteSize.X, 1), 0, 1)
+            setVal(minVal + rel * (maxVal - minVal))
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            sliding = false
+        end
+    end)
+
+    return setVal
+end
+
+local function MakeChoiceRow(parent, label, choices, initial, onChanged)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 26)
+    row.BackgroundTransparency = 1
+    row.Parent = parent
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.32, 0, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = AA.BodyFont
+    lbl.TextSize = 11
+    lbl.TextColor3 = AA.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Text = label
+    lbl.Parent = row
+
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.new(0.68, 0, 1, 0)
+    holder.Position = UDim2.new(0.32, 0, 0, 0)
+    holder.BackgroundTransparency = 1
+    holder.Parent = row
+
+    local grid = Instance.new("UIGridLayout")
+    grid.CellSize = UDim2.new(1 / #choices, -3, 1, 0)
+    grid.CellPadding = UDim2.new(0, 3, 0, 0)
+    grid.Parent = holder
+
+    local btns = {}
+    local cur = initial or choices[1]
+
+    local function selectChoice(cVal)
+        cur = cVal
+        for k, b in pairs(btns) do
+            local active = (k == cur)
+            b.BackgroundColor3 = active and AA.Gold or AA.Main
+            b.TextColor3 = active and AA.Line or AA.Text
+        end
+        if onChanged then onChanged(cur) end
+    end
+
+    for _, cVal in ipairs(choices) do
+        local b = Instance.new("TextButton")
+        b.BackgroundColor3 = (cVal == cur) and AA.Gold or AA.Main
+        b.Font = AA.BodyFont
+        b.TextSize = 10
+        b.TextColor3 = (cVal == cur) and AA.Line or AA.Text
+        b.Text = tostring(cVal)
+        b.Parent = holder
+        AddCorner(b, 6)
+        AddStroke(b, AA.Line, 1.2)
+        btns[cVal] = b
+
+        b.Activated:Connect(function()
+            selectChoice(cVal)
+        end)
+    end
+
+    return selectChoice
+end
+
+local function MakeActionBtn(parent, label, onClick)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, 28)
+    b.BackgroundColor3 = AA.Main
+    b.Font = AA.BodyFont
+    b.TextSize = 11
+    b.TextColor3 = AA.Text
+    b.Text = label
+    b.Parent = parent
+    AddCorner(b, 7)
+    AddStroke(b, AA.Line, 1.5)
+    b.Activated:Connect(function()
+        if onClick then onClick() end
+    end)
+    return b
+end
+
+-- ==================== Build Tabs & Pages ====================
+CreateTabBtn("Smart", "🧠 Smart Auto Play")
+CreateTabBtn("Macro", "🔴 Macro & Play")
+CreateTabBtn("Manage", "📁 Management")
+CreateTabBtn("Theme", "🎨 UI Settings")
+
+local SmartPage = CreatePage("Smart")
+local MacroPage = CreatePage("Macro")
+local ManagePage = CreatePage("Manage")
+local ThemePage = CreatePage("Theme")
+
+-- Page 1: Smart Auto Play
+local SmartTopCard = MakeCard(SmartPage, "Smart Placement & Path")
+MakeToggle(SmartTopCard, nil, "Enable Smart Auto Play", ConfigData.SmartAutoPlay, function(v)
+    ConfigData.SmartAutoPlay = v
+    SaveConfig()
+end)
+MakeSlider(SmartTopCard, nil, "Default Path Distance", 5, 95, ConfigData.GroundPercentage, "%", function(v)
+    ConfigData.GroundPercentage = v
+    SaveConfig()
+end)
+MakeToggle(SmartTopCard, nil, "Farm Placed Far Away", ConfigData.FarmFarAway, function(v)
+    ConfigData.FarmFarAway = v
+    SaveConfig()
+end)
+MakeSlider(SmartTopCard, nil, "Farm Distance", 10, 100, ConfigData.FarmDistancePercentage, "%", function(v)
+    ConfigData.FarmDistancePercentage = v
+    SaveConfig()
+end)
+
+-- Placement Preview & Debug Card
+local DebugCard = MakeCard(SmartPage, "Placement Preview & Debug")
+MakeToggle(DebugCard, nil, "Show Placement Preview (red circles)", ConfigData.ShowPlacementPreview, function(v)
+    ConfigData.ShowPlacementPreview = v
+    SaveConfig()
+end)
+
+local DebugLabel = Instance.new("TextLabel")
+DebugLabel.Size = UDim2.new(1, 0, 0, 20)
+DebugLabel.AutomaticSize = Enum.AutomaticSize.Y
+DebugLabel.BackgroundColor3 = AA.Back
+DebugLabel.Font = AA.BodyFont
+DebugLabel.TextSize = 10
+DebugLabel.TextColor3 = AA.Muted
+DebugLabel.TextXAlignment = Enum.TextXAlignment.Left
+DebugLabel.TextYAlignment = Enum.TextYAlignment.Top
+DebugLabel.TextWrapped = true
+DebugLabel.Text = "Debug: waiting for Smart Auto Play..."
+DebugLabel.Parent = DebugCard
+AddCorner(DebugLabel, 6)
+local debugPad = Instance.new("UIPadding")
+debugPad.PaddingTop = UDim.new(0, 4)
+debugPad.PaddingBottom = UDim.new(0, 4)
+debugPad.PaddingLeft = UDim.new(0, 6)
+debugPad.PaddingRight = UDim.new(0, 6)
+debugPad.Parent = DebugLabel
+
+local DebugText = ""
+local function UpdateDebug(text)
+    DebugText = tostring(text)
+    DebugLabel.Text = DebugText
+end
+
+MakeActionBtn(DebugCard, "📋 Copy Debug Log", function()
+    if setclipboard and DebugText ~= "" then
+        setclipboard(DebugText)
+        Notify("Copied!", "Debug log copied to clipboard", 3)
+    else
+        Notify("Warning", "Nothing to copy yet", 3)
+    end
+end)
+
+-- Capture Real Placement Card
+local CaptureCard = MakeCard(SmartPage, "Capture Real Placement (find the correct args)")
+
+local CaptureLabel = Instance.new("TextLabel")
+CaptureLabel.Size = UDim2.new(1, 0, 0, 20)
+CaptureLabel.AutomaticSize = Enum.AutomaticSize.Y
+CaptureLabel.BackgroundColor3 = AA.Back
+CaptureLabel.Font = AA.BodyFont
+CaptureLabel.TextSize = 10
+CaptureLabel.TextColor3 = AA.Muted
+CaptureLabel.TextXAlignment = Enum.TextXAlignment.Left
+CaptureLabel.TextYAlignment = Enum.TextYAlignment.Top
+CaptureLabel.TextWrapped = true
+CaptureLabel.Text = "Turn the toggle ON, then place a unit manually. The game's call will appear here."
+CaptureLabel.Parent = CaptureCard
+AddCorner(CaptureLabel, 6)
+local capPad = Instance.new("UIPadding")
+capPad.PaddingTop = UDim.new(0, 4)
+capPad.PaddingBottom = UDim.new(0, 4)
+capPad.PaddingLeft = UDim.new(0, 6)
+capPad.PaddingRight = UDim.new(0, 6)
+capPad.Parent = CaptureLabel
+
+OnCaptureLog = function()
+    local lines = {}
+    for i = math.max(1, #CaptureLog - 7), #CaptureLog do
+        table.insert(lines, CaptureLog[i])
+    end
+    CaptureLabel.Text = #lines > 0 and table.concat(lines, "\n") or "No calls captured yet."
+end
+
+MakeToggle(CaptureCard, nil, "Capture Tower Network Calls", false, function(v)
+    if v then
+        local okNet = InstallCaptureHook()
+        local okRemote = InstallRemoteCapture()
+        if okNet or okRemote then
+            CaptureOn = true
+            Notify("Capture ON", "Now place a unit manually (net=" .. tostring(okNet) .. ", remote=" .. tostring(okRemote) .. ")", 5)
+        else
+            CaptureOn = false
+            Notify("Error", "No hook available (hookfunction / hookmetamethod)", 4)
+        end
+    else
+        CaptureOn = false
+    end
+end)
+
+MakeActionBtn(CaptureCard, "📋 Copy Capture Log", function()
+    if setclipboard and #CaptureLog > 0 then
+        setclipboard(table.concat(CaptureLog, "\n"))
+        Notify("Copied!", "Capture log copied to clipboard", 3)
+    else
+        Notify("Warning", "Nothing captured yet", 3)
+    end
+end)
+
+-- Unit Settings Card (6 Equipped Unit Cards + Tap to Expand/Collapse)
+local UnitCard = MakeCard(SmartPage, "Unit Settings (Tap unit to edit, tap again to close)")
+
+local stripFrame = Instance.new("Frame")
+stripFrame.Size = UDim2.new(1, 0, 0, 68)
+stripFrame.BackgroundTransparency = 1
+stripFrame.Parent = UnitCard
+
+local stripGrid = Instance.new("UIGridLayout")
+stripGrid.CellSize = UDim2.new(1 / 6, -4, 1, 0)
+stripGrid.CellPadding = UDim2.new(0, 4, 0, 0)
+stripGrid.Parent = stripFrame
+
+local SlotCards = {}
+local DetailPanel = Instance.new("Frame")
+DetailPanel.Size = UDim2.new(1, 0, 0, 10)
+DetailPanel.AutomaticSize = Enum.AutomaticSize.Y
+DetailPanel.BackgroundColor3 = AA.Back
+DetailPanel.Visible = false
+DetailPanel.Parent = UnitCard
+AddCorner(DetailPanel, 8)
+AddStroke(DetailPanel, AA.Gold, 1.5)
+
+local detailList = Instance.new("UIListLayout")
+detailList.Padding = UDim.new(0, 5)
+detailList.Parent = DetailPanel
+
+local detailPad = Instance.new("UIPadding")
+detailPad.PaddingTop = UDim.new(0, 6)
+detailPad.PaddingBottom = UDim.new(0, 6)
+detailPad.PaddingLeft = UDim.new(0, 6)
+detailPad.PaddingRight = UDim.new(0, 6)
+detailPad.Parent = DetailPanel
+
+local DetailHeader = Instance.new("TextLabel")
+DetailHeader.Size = UDim2.new(1, 0, 0, 18)
+DetailHeader.BackgroundTransparency = 1
+DetailHeader.Font = AA.Font
+DetailHeader.TextSize = 12
+DetailHeader.TextColor3 = AA.Gold
+DetailHeader.TextXAlignment = Enum.TextXAlignment.Left
+DetailHeader.Text = "Unit Settings"
+DetailHeader.Parent = DetailPanel
+
+local isSyncing = false
+local setUnitEnabled = MakeToggle(DetailPanel, nil, "Active Placement", true, function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].Enabled = v
         SaveConfig()
-        
-        if Value then
-            StartPlayingMacro()
-        else
-            isPlaying = false
-            Rayfield:Notify({Title = "Stopped", Content = "Macro playback stopped.", Duration = 2})
-        end
-    end,
-})
+    end
+end)
+local setUnitType = MakeChoiceRow(DetailPanel, "Type", { "Ground", "Hill", "Farm" }, "Ground", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].Type = v
+        SaveConfig()
+    end
+end)
+local setPlaceCap = MakeSlider(DetailPanel, nil, "Place cap", 1, 8, 3, "", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].PlaceCap = v
+        SaveConfig()
+    end
+end)
+local setUpgradeCap = MakeSlider(DetailPanel, nil, "Upgrade cap", 0, 6, 6, "", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].UpgradeCap = v
+        SaveConfig()
+    end
+end)
+local setPlaceWave = MakeSlider(DetailPanel, nil, "Place from wave", 1, 50, 1, "", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].PlaceWave = v
+        SaveConfig()
+    end
+end)
+local setUpgradeWave = MakeSlider(DetailPanel, nil, "Upgrade from wave", 1, 50, 1, "", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].UpgradeWave = v
+        SaveConfig()
+    end
+end)
+local setCustomPath = MakeSlider(DetailPanel, nil, "Custom path %", 5, 95, 25, "%", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].CustomPath = v
+        SaveConfig()
+    end
+end)
+local setPathMode = MakeChoiceRow(DetailPanel, "Path distance", { "Default", "Custom" }, "Default", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].PathMode = v
+        SaveConfig()
+    end
+end)
+local setLane = MakeChoiceRow(DetailPanel, "Lane", { "Auto", "First", "Second" }, "Auto", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].Lane = v
+        SaveConfig()
+    end
+end)
+local setTarget = MakeChoiceRow(DetailPanel, "Target", { "Auto", "First", "Strongest" }, "Auto", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].Target = v
+        SaveConfig()
+    end
+end)
 
-if autoPlayEnabled then
-    task.spawn(function()
-        task.wait(2)
+local function ToggleSlotEditor(idx)
+    if activeUnitPanelSlot == idx then
+        activeUnitPanelSlot = nil
+        DetailPanel.Visible = false
+        for i, c in pairs(SlotCards) do
+            c.Stroke.Color = AA.Line
+            c.Stroke.Thickness = 1.5
+        end
+        return
+    end
+
+    activeUnitPanelSlot = idx
+    local sc = ConfigData.SlotConfigs[idx]
+    local meta = EquippedMeta[idx] or { Name = "Slot " .. idx, IsFarm = false }
+
+    for i, c in pairs(SlotCards) do
+        local sel = (i == idx)
+        c.Stroke.Color = sel and AA.Gold or AA.Line
+        c.Stroke.Thickness = sel and 2.5 or 1.5
+    end
+
+    DetailHeader.Text = "Unit " .. idx .. ": " .. meta.Name .. (meta.IsFarm and " [FARM]" or "")
+    DetailPanel.Visible = true
+
+    isSyncing = true
+    setUnitEnabled(sc.Enabled)
+    setUnitType(sc.Type)
+    setPlaceCap(sc.PlaceCap)
+    setUpgradeCap(sc.UpgradeCap)
+    setPlaceWave(sc.PlaceWave)
+    setUpgradeWave(sc.UpgradeWave)
+    setCustomPath(sc.CustomPath or 25)
+    setPathMode(sc.PathMode or "Default")
+    setLane(sc.Lane or "Auto")
+    setTarget(sc.Target or "Auto")
+    isSyncing = false
+end
+
+local function RefreshCardsVisual()
+    for i = 1, 6 do
+        local card = SlotCards[i]
+        local meta = EquippedMeta[i]
+        if card and meta then
+            card.Icon.Image = (meta.Image and meta.Image ~= "") and meta.Image or ""
+            card.NameLbl.Text = meta.Name
+            card.Badge.Text = meta.IsFarm and "FARM" or tostring(i)
+            card.Badge.TextColor3 = meta.IsFarm and AA.Green or AA.Gold
+        end
+    end
+end
+
+for i = 1, 6 do
+    local btn = Instance.new("ImageButton")
+    btn.BackgroundColor3 = AA.Main
+    btn.AutoButtonColor = true
+    btn.Parent = stripFrame
+    AddCorner(btn, 7)
+    local st = AddStroke(btn, AA.Line, 1.5)
+
+    local icon = Instance.new("ImageLabel")
+    icon.Size = UDim2.new(0.84, 0, 0.62, 0)
+    icon.Position = UDim2.new(0.08, 0, 0.06, 0)
+    icon.BackgroundTransparency = 1
+    icon.ScaleType = Enum.ScaleType.Fit
+    icon.Parent = btn
+
+    local badge = Instance.new("TextLabel")
+    badge.Size = UDim2.new(1, -4, 0, 12)
+    badge.Position = UDim2.new(0, 2, 0, 2)
+    badge.BackgroundTransparency = 1
+    badge.Font = AA.BodyFont
+    badge.TextSize = 8
+    badge.TextXAlignment = Enum.TextXAlignment.Left
+    badge.TextStrokeColor3 = AA.Line
+    badge.TextStrokeTransparency = 0
+    badge.Parent = btn
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size = UDim2.new(1, -2, 0, 16)
+    nameLbl.Position = UDim2.new(0, 1, 1, -17)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Font = AA.BodyFont
+    nameLbl.TextSize = 8
+    nameLbl.TextColor3 = AA.Text
+    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    nameLbl.Parent = btn
+
+    btn.Activated:Connect(function()
+        ToggleSlotEditor(i)
+    end)
+
+    SlotCards[i] = { Button = btn, Stroke = st, Icon = icon, Badge = badge, NameLbl = nameLbl }
+end
+
+RefreshCardsVisual()
+MakeActionBtn(UnitCard, "🔄 Refresh Team & Auto-Detect Farmer", function()
+    ScanEquippedTeam(true)
+    RefreshCardsVisual()
+    SaveConfig()
+    if activeUnitPanelSlot then
+        local cur = activeUnitPanelSlot
+        activeUnitPanelSlot = nil
+        ToggleSlotEditor(cur)
+    end
+    Notify("Team Updated", "Scanned equipped units & Farmer!", 3)
+end)
+
+-- Auto Waves & Upgrades Card
+local WaveCard = MakeCard(SmartPage, "Auto Upgrades & Sell Waves")
+MakeToggle(WaveCard, nil, "Auto Upgrade", ConfigData.AutoUpgrade, function(v)
+    ConfigData.AutoUpgrade = v
+    SaveConfig()
+end)
+MakeToggle(WaveCard, nil, "Focus Upgrade Farms First", ConfigData.FocusUpgradeFarms, function(v)
+    ConfigData.FocusUpgradeFarms = v
+    SaveConfig()
+end)
+MakeSlider(WaveCard, nil, "Global Upgrade Wave", 1, 50, ConfigData.AutoUpgradeWave, "", function(v)
+    ConfigData.AutoUpgradeWave = v
+    SaveConfig()
+end)
+MakeToggle(WaveCard, nil, "Auto Sell Farms", ConfigData.AutoSellFarms, function(v)
+    ConfigData.AutoSellFarms = v
+    SaveConfig()
+end)
+MakeSlider(WaveCard, nil, "Sell Farms on Wave", 1, 100, ConfigData.AutoSellFarmsWave, "", function(v)
+    ConfigData.AutoSellFarmsWave = v
+    SaveConfig()
+end)
+MakeToggle(WaveCard, nil, "Auto Sell Units", ConfigData.AutoSellUnits, function(v)
+    ConfigData.AutoSellUnits = v
+    SaveConfig()
+end)
+MakeSlider(WaveCard, nil, "Sell Units on Wave", 1, 100, ConfigData.AutoSellUnitsWave, "", function(v)
+    ConfigData.AutoSellUnitsWave = v
+    SaveConfig()
+end)
+
+-- Match & Lobby Card
+local MatchCard = MakeCard(SmartPage, "Match & Lobby Automation")
+MakeToggle(MatchCard, nil, "Auto Skip Wave", ConfigData.AutoNextWave, function(v)
+    ConfigData.AutoNextWave = v
+    SaveConfig()
+end)
+MakeToggle(MatchCard, nil, "Auto 2x Speed", ConfigData.Auto2xSpeed, function(v)
+    ConfigData.Auto2xSpeed = v
+    SaveConfig()
+end)
+MakeToggle(MatchCard, nil, "Auto Vote Replay", ConfigData.AutoReplay, function(v)
+    ConfigData.AutoReplay = v
+    SaveConfig()
+end)
+MakeToggle(MatchCard, nil, "Auto Vote Next", ConfigData.AutoVoteNext, function(v)
+    ConfigData.AutoVoteNext = v
+    SaveConfig()
+end)
+MakeChoiceRow(MatchCard, "Lobby Portal", { "Teleporter1", "Teleporter2", "DungeonPortal" }, ConfigData.SelectedTeleporter, function(v)
+    ConfigData.SelectedTeleporter = v
+    SaveConfig()
+end)
+MakeToggle(MatchCard, nil, "Auto Step to Portal (Lobby)", ConfigData.AutoEventTeleporter, function(v)
+    ConfigData.AutoEventTeleporter = v
+    SaveConfig()
+end)
+
+-- Page 2: Macro
+local MacroCard = MakeCard(MacroPage, "Macro Recorder & Playback")
+MakeToggle(MacroCard, nil, "Manual Record", false, function(v)
+    isRecording = v
+    if v then
+        MacroData = {}
+        recordStartTime = GetCurrentTime()
+        StartRecorderWatchers()
+        Notify("Recording", "Recording started!", 3)
+    else
+        StopRecorderWatchers()
         if #MacroData > 0 then
+            SaveCurrentMacro()
+            Notify("Saved", "Saved macro with " .. #MacroData .. " steps", 3)
+        end
+    end
+end)
+MakeActionBtn(MacroCard, "💾 Force Save Current Macro", function()
+    if #MacroData > 0 and SaveCurrentMacro() then
+        Notify("Saved", "Macro saved (" .. #MacroData .. " steps)", 3)
+    else
+        Notify("Warning", "No steps to save", 3)
+    end
+end)
+MakeToggle(MacroCard, nil, "Auto Play Macro", ConfigData.AutoPlayMacro, function(v)
+    ConfigData.AutoPlayMacro = v
+    SaveConfig()
+    if v then StartPlayingMacro() else isPlaying = false end
+end)
+MakeToggle(MacroCard, nil, "Loop Macro (Every Match)", ConfigData.LoopMacro, function(v)
+    ConfigData.LoopMacro = v
+    SaveConfig()
+end)
+
+-- Page 3: Management
+local ManageCard = MakeCard(ManagePage, "Macro Files & Sharing")
+local nameBox = Instance.new("TextBox")
+nameBox.Size = UDim2.new(1, 0, 0, 28)
+nameBox.BackgroundColor3 = AA.Main
+nameBox.Font = AA.BodyFont
+nameBox.TextSize = 11
+nameBox.TextColor3 = AA.Text
+nameBox.PlaceholderText = "Macro name..."
+nameBox.Text = currentMacroName
+nameBox.Parent = ManageCard
+AddCorner(nameBox, 7)
+AddStroke(nameBox, AA.Line, 1.5)
+nameBox.FocusLost:Connect(function()
+    if nameBox.Text ~= "" then
+        currentMacroName = nameBox.Text
+        ConfigData.SelectedMacro = nameBox.Text
+        SaveConfig()
+    end
+end)
+
+local macroListFrame = Instance.new("Frame")
+macroListFrame.Size = UDim2.new(1, 0, 0, 28)
+macroListFrame.BackgroundTransparency = 1
+macroListFrame.Parent = ManageCard
+
+local macroListGrid = Instance.new("UIGridLayout")
+macroListGrid.CellSize = UDim2.new(0.5, -2, 1, 0)
+macroListGrid.CellPadding = UDim2.new(0, 4, 0, 0)
+macroListGrid.Parent = macroListFrame
+
+local savedCycleIdx = 1
+local cycleBtn = Instance.new("TextButton")
+cycleBtn.BackgroundColor3 = AA.Main
+cycleBtn.Font = AA.BodyFont
+cycleBtn.TextSize = 10
+cycleBtn.TextColor3 = AA.Gold
+cycleBtn.Text = "Saved: " .. currentMacroName
+cycleBtn.Parent = macroListFrame
+AddCorner(cycleBtn, 6)
+AddStroke(cycleBtn, AA.Line, 1.2)
+
+local loadSavedBtn = Instance.new("TextButton")
+loadSavedBtn.BackgroundColor3 = AA.Main
+loadSavedBtn.Font = AA.BodyFont
+loadSavedBtn.TextSize = 10
+loadSavedBtn.TextColor3 = AA.Text
+loadSavedBtn.Text = "📂 Load Selected"
+loadSavedBtn.Parent = macroListFrame
+AddCorner(loadSavedBtn, 6)
+AddStroke(loadSavedBtn, AA.Line, 1.2)
+
+RefreshMacroDropdownUI = function()
+    local list = GetSavedMacrosList()
+    savedCycleIdx = math.clamp(savedCycleIdx, 1, #list)
+    cycleBtn.Text = "File: " .. tostring(list[savedCycleIdx])
+end
+RefreshMacroDropdownUI()
+
+cycleBtn.Activated:Connect(function()
+    local list = GetSavedMacrosList()
+    savedCycleIdx = (savedCycleIdx % #list) + 1
+    cycleBtn.Text = "File: " .. tostring(list[savedCycleIdx])
+end)
+
+loadSavedBtn.Activated:Connect(function()
+    local list = GetSavedMacrosList()
+    local pick = list[savedCycleIdx]
+    if pick and pick ~= "No Macros Found" and LoadMacroByName(pick) then
+        nameBox.Text = pick
+        Notify("Loaded", "Loaded " .. pick .. " (" .. #MacroData .. " steps)", 3)
+    end
+end)
+
+MakeActionBtn(ManageCard, "📤 Export / Copy Macro JSON", function()
+    local path = FolderName .. "/" .. currentMacroName .. ".json"
+    if readfile and isfile(path) and setclipboard then
+        setclipboard(readfile(path))
+        Notify("Copied!", "Macro code copied to clipboard", 3)
+    end
+end)
+
+local importBox = Instance.new("TextBox")
+importBox.Size = UDim2.new(1, 0, 0, 28)
+importBox.BackgroundColor3 = AA.Main
+importBox.Font = AA.BodyFont
+importBox.TextSize = 11
+importBox.TextColor3 = AA.Text
+importBox.PlaceholderText = "Paste macro JSON here..."
+importBox.Text = ""
+importBox.Parent = ManageCard
+AddCorner(importBox, 7)
+AddStroke(importBox, AA.Line, 1.5)
+importBox.FocusLost:Connect(function()
+    importedMacroCode = importBox.Text
+end)
+
+MakeActionBtn(ManageCard, "📥 Import Macro JSON", function()
+    local raw = importBox.Text ~= "" and importBox.Text or importedMacroCode
+    local ok, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+    if ok and type(dec) == "table" then
+        MacroData = dec
+        SaveCurrentMacro()
+        Notify("Imported!", "Imported " .. #MacroData .. " steps", 3)
+    else
+        Notify("Error", "Invalid JSON code", 3)
+    end
+end)
+
+MakeActionBtn(ManageCard, "🗑️ Delete Current Macro", function()
+    local path = FolderName .. "/" .. currentMacroName .. ".json"
+    if delfile and isfile(path) then
+        delfile(path)
+        MacroData = {}
+        RefreshMacroDropdownUI()
+        Notify("Deleted", "Deleted " .. currentMacroName, 3)
+    end
+end)
+
+-- Page 4: UI Settings
+local ThemeCard = MakeCard(ThemePage, "UI & Session")
+MakeActionBtn(ThemeCard, "🔄 Rescan Equipped Team Cards", function()
+    ScanEquippedTeam(true)
+    RefreshCardsVisual()
+    SaveConfig()
+    Notify("Refreshed", "Team cards updated", 3)
+end)
+MakeActionBtn(ThemeCard, "❌ Unload Script", function()
+    if getgenv().UTDMacroLoaded then pcall(getgenv().UTDMacroLoaded) end
+end)
+
+-- Default active page
+Pages["Smart"].Visible = true
+TabButtons["Smart"].BackgroundColor3 = AA.Gold
+TabButtons["Smart"].TextColor3 = AA.Line
+
+-- ==================== SMART AUTO PLAY ENGINE LOOP ====================
+task.spawn(function()
+    local placedSlotTracker = {}
+    local appliedTargets = {}
+    local placeCooldown = {}
+
+    while scriptAlive do
+        task.wait(0.8)
+        if not ConfigData.SmartAutoPlay then
+            UpdateDebug("Smart Auto Play is OFF (turn on the toggle at the top).")
+            continue
+        end
+
+        local engineOk, engineErr = pcall(function()
+            local g = GetGameEnv()
+            if g.serverType ~= "Match" or g.gameover then
+                table.clear(placedSlotTracker)
+                table.clear(appliedTargets)
+                UpdateDebug("Not in a running match.\nserverType = " .. tostring(g.serverType) .. " | gameover = " .. tostring(g.gameover))
+                return
+            end
+
+            if not (g.root and g.root.roundStats and g.root.roundStats.gameStarted) then
+                UpdateDebug("Match found but not started yet (gameStarted is false or root is missing).")
+                return
+            end
+
+            local currentWave = (g.root.wave and g.root.wave.index) or 1
+            local cash = (g.data and g.data.cash) or 0
+            local equipped = (g.data and g.data.GetEquippedTowers and g.data:GetEquippedTowers()) or {}
+            local towersFolder = Workspace:FindFirstChild("EntityModels") and Workspace.EntityModels:FindFirstChild("Towers")
+
+            local existingPositions = {}
+            local myTowers = {}
+            if towersFolder then
+                for _, model in ipairs(towersFolder:GetChildren()) do
+                    local ok, cf = pcall(function() return model:GetPivot() end)
+                    if ok and cf then
+                        table.insert(existingPositions, cf.Position)
+                        local eid = model.Name
+                        local slotIdx = placedSlotTracker[eid]
+                        local lvl = model:GetAttribute("Level") or model:GetAttribute("level") or 1
+                        table.insert(myTowers, {
+                            entityId = eid,
+                            model = model,
+                            pos = cf.Position,
+                            slotIdx = slotIdx,
+                            level = lvl
+                        })
+                    end
+                end
+            end
+
+            if ConfigData.AutoSellFarms and currentWave >= ConfigData.AutoSellFarmsWave then
+                for _, tw in ipairs(myTowers) do
+                    local sc = tw.slotIdx and ConfigData.SlotConfigs[tw.slotIdx]
+                    if sc and sc.Type == "Farm" then
+                        FireGameNetwork("PlayerSellTower", tw.entityId)
+                        task.wait(0.25)
+                    end
+                end
+            end
+
+            if ConfigData.AutoSellUnits and currentWave >= ConfigData.AutoSellUnitsWave then
+                for _, tw in ipairs(myTowers) do
+                    FireGameNetwork("PlayerSellTower", tw.entityId)
+                    task.wait(0.25)
+                end
+                return
+            end
+
+            for _, tw in ipairs(myTowers) do
+                if tw.slotIdx and not appliedTargets[tw.entityId] then
+                    local sc = ConfigData.SlotConfigs[tw.slotIdx]
+                    if sc and sc.Target and sc.Target ~= "Auto" then
+                        FireGameNetwork("PlayerSetTowerTargetMode", tw.entityId, sc.Target)
+                    end
+                    appliedTargets[tw.entityId] = true
+                end
+            end
+
+            local reasons = {}
+            local order = { 1, 2, 3, 4, 5, 6 }
+            table.sort(order, function(a, b)
+                local sa, sb = ConfigData.SlotConfigs[a], ConfigData.SlotConfigs[b]
+                if ConfigData.FocusUpgradeFarms then
+                    if sa.Type == "Farm" and sb.Type ~= "Farm" then return true end
+                    if sb.Type == "Farm" and sa.Type ~= "Farm" then return false end
+                end
+                return sa.PlaceWave < sb.PlaceWave
+            end)
+
+            for _, slotIdx in ipairs(order) do
+                local sc = ConfigData.SlotConfigs[slotIdx]
+                local towerObj = equipped[slotIdx]
+                if not (sc and sc.Enabled) then
+                    table.insert(reasons, "Slot " .. slotIdx .. ": disabled")
+                elseif not towerObj then
+                    table.insert(reasons, "Slot " .. slotIdx .. ": no equipped tower found")
+                elseif currentWave < sc.PlaceWave then
+                    table.insert(reasons, "Slot " .. slotIdx .. ": waiting for wave " .. sc.PlaceWave .. " (now " .. tostring(currentWave) .. ")")
+                end
+                if sc and sc.Enabled and towerObj and currentWave >= sc.PlaceWave then
+                    local count = 0
+                    for _, tw in ipairs(myTowers) do
+                        if tw.slotIdx == slotIdx then count += 1 end
+                    end
+                    if count >= sc.PlaceCap then
+                        table.insert(reasons, "Slot " .. slotIdx .. ": cap reached (" .. count .. "/" .. sc.PlaceCap .. ")")
+                    end
+
+                    if count < sc.PlaceCap and os.clock() < (placeCooldown[slotIdx] or 0) then
+                        table.insert(reasons, "Slot " .. slotIdx .. ": cooldown after rejected placement")
+                    elseif count < sc.PlaceCap then
+                        local cost = (towerObj.GetCashCosts and towerObj:GetCashCosts()[1]) or 0
+                        if cash < cost then
+                            table.insert(reasons, "Slot " .. slotIdx .. ": not enough cash (cash " .. tostring(cash) .. " / cost " .. tostring(cost) .. ")")
+                        end
+                        if cash >= cost then
+                            local pct
+                            if sc.PathMode == "Custom" then
+                                pct = sc.CustomPath or ConfigData.GroundPercentage
+                            elseif sc.Type == "Farm" and ConfigData.FarmFarAway then
+                                pct = ConfigData.FarmDistancePercentage
+                            else
+                                pct = ConfigData.GroundPercentage
+                            end
+
+                            local spot = FindSmartPlacementSpot(sc.Type, pct, sc.Lane or "Auto", existingPositions)
+                            if spot then
+                                table.insert(reasons, "Slot " .. slotIdx .. ": placing at " .. string.format("%.0f, %.0f, %.0f", spot.X, spot.Y, spot.Z))
+                            else
+                                table.insert(reasons, "Slot " .. slotIdx .. ": NO VALID SPOT found (see Hit groups below)")
+                            end
+                            if spot then
+                                FireGameNetwork("PlayerPlaceTower", towerObj.id, spot, 0)
+                                cash -= cost
+                                table.insert(existingPositions, spot)
+                                task.wait(0.45)
+
+                                local newEid = FindClosestTowerEntityId(spot, 4)
+                                if newEid then
+                                    placedSlotTracker[newEid] = slotIdx
+                                else
+                                    table.insert(reasons, "Slot " .. slotIdx .. ": NO tower appeared after placing (rejected, or wrong Towers folder)")
+                                    placeCooldown[slotIdx] = os.clock() + 6
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            do
+                local trackedCount = 0
+                for _, tw in ipairs(myTowers) do
+                    if tw.slotIdx then trackedCount += 1 end
+                end
+                local grp = {}
+                for name in pairs(PlacementDebug.groups) do
+                    table.insert(grp, tostring(name))
+                end
+                local emInfo = "missing"
+                local em = Workspace:FindFirstChild("EntityModels")
+                if em then
+                    local parts = {}
+                    for _, c in ipairs(em:GetChildren()) do
+                        table.insert(parts, c.Name .. "(" .. #c:GetChildren() .. ")")
+                    end
+                    emInfo = table.concat(parts, ", ")
+                end
+                UpdateDebug(string.format(
+                    "Wave %s | Cash %s | Equipped: %d\nTowers on map: %d (tracked by script: %d)\nEntityModels: %s\nLast fire: %s\nWaypoints: %d | Rays: %d | Hits: %d\nHit groups: %s\n%s",
+                    tostring(currentWave), tostring(cash), #equipped,
+                    #myTowers, trackedCount,
+                    emInfo,
+                    FireDebug.last,
+                    PlacementDebug.waypoints, PlacementDebug.rays, PlacementDebug.hits,
+                    #grp > 0 and table.concat(grp, ", ") or "none",
+                    #reasons > 0 and table.concat(reasons, "\n") or "(no slot activity)"
+                ))
+            end
+
+            if ConfigData.AutoUpgrade then
+                table.sort(myTowers, function(a, b)
+                    local sa = a.slotIdx and ConfigData.SlotConfigs[a.slotIdx]
+                    local sb = b.slotIdx and ConfigData.SlotConfigs[b.slotIdx]
+                    if ConfigData.FocusUpgradeFarms and sa and sb then
+                        if sa.Type == "Farm" and sb.Type ~= "Farm" then return true end
+                        if sb.Type == "Farm" and sa.Type ~= "Farm" then return false end
+                    end
+                    return a.level < b.level
+                end)
+
+                for _, tw in ipairs(myTowers) do
+                    local sc = tw.slotIdx and ConfigData.SlotConfigs[tw.slotIdx]
+                    local upgWave = (sc and sc.UpgradeWave) or ConfigData.AutoUpgradeWave
+                    local maxUpg = (sc and sc.UpgradeCap) or 6
+                    if currentWave >= upgWave and tw.level < maxUpg then
+                        FireGameNetwork("PlayerUpgradeTower", tw.entityId)
+                        task.wait(0.2)
+                    end
+                end
+            end
+        end)
+        if not engineOk then
+            UpdateDebug("ERROR in Smart Auto Play:\n" .. tostring(engineErr))
+        end
+    end
+end)
+
+-- ==================== PLACEMENT PREVIEW (red circles) ====================
+local oldPreview = Workspace:FindFirstChild("UTD_PlacementPreview")
+if oldPreview then oldPreview:Destroy() end
+
+local PreviewFolder = Instance.new("Folder")
+PreviewFolder.Name = "UTD_PlacementPreview"
+PreviewFolder.Parent = Workspace
+
+local PreviewParts = {}
+
+local function GetPreviewPart(i)
+    local p = PreviewParts[i]
+    if p then
+        if not p.Parent then p.Parent = PreviewFolder end
+        return p
+    end
+
+    p = Instance.new("Part")
+    p.Name = "Preview" .. i
+    p.Shape = Enum.PartType.Cylinder
+    p.Anchored = true
+    p.CanCollide = false
+    p.CanTouch = false
+    p.CanQuery = false
+    p.CastShadow = false
+    p.Material = Enum.Material.SmoothPlastic
+    p.Color = Color3.fromRGB(255, 40, 40)
+    p.Transparency = 0.65
+    p.Size = Vector3.new(0.15, 4, 4)
+    p.Parent = PreviewFolder
+
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.fromOffset(40, 40)
+    bb.StudsOffset = Vector3.new(0, 2, 0)
+    bb.AlwaysOnTop = true
+    bb.Parent = p
+
+    local tl = Instance.new("TextLabel")
+    tl.Size = UDim2.fromScale(1, 1)
+    tl.BackgroundTransparency = 1
+    tl.Font = AA.Font
+    tl.TextSize = 20
+    tl.TextColor3 = Color3.fromRGB(255, 255, 255)
+    tl.TextStrokeColor3 = Color3.fromRGB(120, 0, 0)
+    tl.TextStrokeTransparency = 0
+    tl.Text = tostring(i)
+    tl.Parent = bb
+
+    PreviewParts[i] = p
+    return p
+end
+
+local function HidePreviewPart(i)
+    local p = PreviewParts[i]
+    if p and p.Parent then p.Parent = nil end
+end
+
+task.spawn(function()
+    while scriptAlive do
+        task.wait(1)
+        pcall(function()
+            if not ConfigData.ShowPlacementPreview then
+                for i = 1, 6 do HidePreviewPart(i) end
+                return
+            end
+
+            local g = GetGameEnv()
+            local equipped = (g.data and g.data.GetEquippedTowers and g.data:GetEquippedTowers()) or {}
+            local towersFolder = Workspace:FindFirstChild("EntityModels") and Workspace.EntityModels:FindFirstChild("Towers")
+
+            local existingPositions = {}
+            if towersFolder then
+                for _, model in ipairs(towersFolder:GetChildren()) do
+                    local ok, cf = pcall(function() return model:GetPivot() end)
+                    if ok and cf then
+                        table.insert(existingPositions, cf.Position)
+                    end
+                end
+            end
+
+            for i = 1, 6 do
+                local sc = ConfigData.SlotConfigs[i]
+                local shown = false
+                if sc and sc.Enabled and equipped[i] then
+                    local pct
+                    if sc.PathMode == "Custom" then
+                        pct = sc.CustomPath or ConfigData.GroundPercentage
+                    elseif sc.Type == "Farm" and ConfigData.FarmFarAway then
+                        pct = ConfigData.FarmDistancePercentage
+                    else
+                        pct = ConfigData.GroundPercentage
+                    end
+
+                    local spot = FindSmartPlacementSpot(sc.Type, pct, sc.Lane or "Auto", existingPositions)
+                    if spot then
+                        shown = true
+                        table.insert(existingPositions, spot)
+                        local p = GetPreviewPart(i)
+                        p.CFrame = CFrame.new(spot + Vector3.new(0, 0.2, 0)) * CFrame.Angles(0, 0, math.rad(90))
+                    end
+                end
+                if not shown then HidePreviewPart(i) end
+            end
+        end)
+    end
+end)
+
+-- ==================== BACKGROUND MATCH & LOBBY AUTOMATION ====================
+if ConfigData.AutoPlayMacro then
+    task.spawn(function()
+        task.wait(3)
+        if scriptAlive and ConfigData.AutoPlayMacro and #MacroData > 0 then
             StartPlayingMacro()
         end
     end)
 end
 
-MacroPlayTab:CreateSection("Dedicated Automation Features")
-
-MacroPlayTab:CreateToggle({
-    Name = "⏭️ Auto Next Wave",
-    CurrentValue = autoNextWaveEnabled,
-    Callback = function(Value)
-        autoNextWaveEnabled = Value
-        ConfigData.AutoNextWave = Value
-        SaveConfig()
-        Rayfield:Notify({Title = "Auto Next Wave", Content = Value and "Enabled" or "Disabled", Duration = 2})
-    end,
-})
-
-MacroPlayTab:CreateToggle({
-    Name = "🟢 Auto Ready",
-    CurrentValue = autoReadyEnabled,
-    Callback = function(Value)
-        autoReadyEnabled = Value
-        ConfigData.AutoReady = Value
-        SaveConfig()
-        Rayfield:Notify({Title = "Auto Ready", Content = Value and "Enabled" or "Disabled", Duration = 2})
-    end,
-})
-
-MacroPlayTab:CreateToggle({
-    Name = "🔄 Auto Replay",
-    CurrentValue = autoReplayEnabled,
-    Callback = function(Value)
-        autoReplayEnabled = Value
-        ConfigData.AutoReplay = Value
-        SaveConfig()
-        Rayfield:Notify({Title = "Auto Replay", Content = Value and "Enabled" or "Disabled", Duration = 2})
-    end,
-})
-
-MacroPlayTab:CreateSection("Lobby Teleporter Protection")
-
-MacroPlayTab:CreateToggle({
-    Name = "🔄 Auto Step to Teleporter (Lobby Only)",
-    CurrentValue = autoEventTeleporter,
-    Callback = function(Value)
-        autoEventTeleporter = Value
-        ConfigData.AutoEventTeleporter = Value
-        SaveConfig()
-        
-        local msg = Value and "تفعيل الحماية: يرجعك للبوابة لو طردك للوبي فقط" or "تم إيقاف تليبرت اللوبي"
-        Rayfield:Notify({Title = "Lobby Teleporter", Content = msg, Duration = 2})
-    end,
-})
-
-ManagementTab:CreateInput({
-    Name = "✏️ Macro Name",
-    PlaceholderText = "Macro name...",
-    Callback = function(text)
-        if text and text ~= "" then 
-            currentMacroName = text 
-            ConfigData.SelectedMacro = text
-            SaveConfig()
-        end
-    end,
-})
-
-macroDropdownRef = ManagementTab:CreateDropdown({
-    Name = "📂 Saved Macros",
-    Options = GetSavedMacrosList(),
-    CurrentOption = currentMacroName,
-    Callback = function(Option)
-        local selected = Option[1]
-        if selected and selected ~= "No Macros Found" then
-            LoadMacroByName(selected)
-            Rayfield:Notify({Title = "Loaded", Content = "Loaded steps: " .. #MacroData, Duration = 3})
-        end
-    end,
-})
-
-ManagementTab:CreateSection("Management & Sharing Options")
-
-ManagementTab:CreateButton({
-    Name = "📤 Export / Copy Macro Code",
-    Callback = function()
-        local path = FolderName .. "/" .. currentMacroName .. ".json"
-        if readfile and isfile(path) then
-            local content = readfile(path)
-            if setclipboard then
-                setclipboard(content)
-                Rayfield:Notify({Title = "Exported!", Content = "Macro code copied to clipboard!", Duration = 4})
-            else
-                Rayfield:Notify({Title = "Error", Content = "Executor does not support clipboard!", Duration = 3})
-            end
-        else
-            Rayfield:Notify({Title = "Error", Content = "File does not exist!", Duration = 3})
-        end
-    end,
-})
-
-ManagementTab:CreateInput({
-    Name = "📥 Import Code Input",
-    PlaceholderText = "Paste macro code here...",
-    Callback = function(text)
-        if text and text ~= "" then
-            importedMacroCode = text
-        end
-    end,
-})
-
-ManagementTab:CreateButton({
-    Name = "📥 Import Macro from Code",
-    Callback = function()
-        if importedMacroCode ~= "" then
-            local success, decoded = pcall(function()
-                return HttpService:JSONDecode(importedMacroCode)
+task.spawn(function()
+    while scriptAlive do
+        task.wait(4)
+        if ConfigData.AutoEventTeleporter then
+            pcall(function()
+                local lobby = Workspace:FindFirstChild("Lobby")
+                if not lobby then return end
+                local targetPart
+                if ConfigData.SelectedTeleporter == "DungeonPortal" then
+                    local dp = lobby:FindFirstChild("DungeonPortal")
+                    targetPart = dp and (dp:FindFirstChild("Collider") or dp:FindFirstChildWhichIsA("BasePart", true))
+                elseif ConfigData.SelectedTeleporter == "InfiniteTowerTeleporter" then
+                    local it = lobby:FindFirstChild("InfiniteTowerTeleporter")
+                    targetPart = it and it:FindFirstChildWhichIsA("BasePart", true)
+                else
+                    local classicFolder = lobby:FindFirstChild("ClassicPartyTeleporters")
+                    local tpModel = classicFolder and classicFolder:FindFirstChild(ConfigData.SelectedTeleporter)
+                    if tpModel then
+                        targetPart = tpModel:FindFirstChild("hitbox", true) or tpModel:FindFirstChild("DisplayPart") or tpModel:FindFirstChildWhichIsA("BasePart", true)
+                    end
+                end
+                local char = LocalPlayer.Character
+                local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+                if rootPart and targetPart then
+                    rootPart.CFrame = targetPart.CFrame + Vector3.new(0, 3, 0)
+                end
             end)
-            if success and type(decoded) == "table" then
-                MacroData = decoded
-                SaveCurrentMacro()
-                Rayfield:Notify({Title = "Imported!", Content = "Imported macro successfully (" .. #MacroData .. " steps)", Duration = 4})
-            else
-                Rayfield:Notify({Title = "Error", Content = "Invalid or corrupted code!", Duration = 3})
-            end
-        else
-            Rayfield:Notify({Title = "Error", Content = "Please paste code in Import input first!", Duration = 3})
         end
-    end,
-})
+    end
+end)
 
-ManagementTab:CreateButton({
-    Name = "🗑️ Delete Selected Macro",
-    Callback = function()
-        local path = FolderName .. "/" .. currentMacroName .. ".json"
-        if delfile and isfile(path) then
-            delfile(path)
-            MacroData = {}
-            if macroDropdownRef then
-                macroDropdownRef:Refresh(GetSavedMacrosList())
+task.spawn(function()
+    while scriptAlive do
+        task.wait(1.5)
+        pcall(function()
+            local g = GetGameEnv()
+            if g.serverType == "Match" then
+                if ConfigData.AutoNextWave then
+                    FireGameNetwork("PlayerReadyForNextWave")
+                end
+                if ConfigData.Auto2xSpeed and g.root and g.root.gameSpeedMultiplier ~= 2 then
+                    FireGameNetwork("ClientRequestGameSpeed", "2")
+                end
             end
-            Rayfield:Notify({Title = "Deleted", Content = "Macro (" .. currentMacroName .. ") deleted successfully!", Duration = 3})
-        else
-            Rayfield:Notify({Title = "Error", Content = "File does not exist or cannot be deleted!", Duration = 3})
-        end
-    end,
-})
+        end)
+    end
+end)
+
+task.spawn(function()
+    while scriptAlive do
+        task.wait(2)
+        pcall(function()
+            local g = GetGameEnv()
+            if g.serverType == "Match" and g.gameover then
+                if ConfigData.AutoReplay then
+                    FireGameNetwork("PlayerVoteReplay")
+                elseif ConfigData.AutoVoteNext then
+                    FireGameNetwork("PlayerVoteNext")
+                end
+            end
+        end)
+    end
+end)
+
+-- ==================== Cleanup Handler ====================
+local function Cleanup()
+    scriptAlive = false
+    isRecording = false
+    isPlaying = false
+    StopRecorderWatchers()
+    pcall(function() ScreenGui:Destroy() end)
+    pcall(function() PreviewFolder:Destroy() end)
+    CaptureOn = false
+    if getgenv().UTDMacroLoaded == Cleanup then
+        getgenv().UTDMacroLoaded = nil
+    end
+end
+
+getgenv().UTDMacroLoaded = Cleanup
+Notify("UTD Smart Hub [U57]", "Loaded cleanly with 0 errors!", 4)
