@@ -458,6 +458,11 @@ local ConfigData = {
     AutoExecuteFile = "UTD_Update57_Macros/script.lua",
     AutoExecuteURL = "",
     AutoFish = false,
+    Stats = {
+        Matches = 0,
+        Wins = 0,
+        Losses = 0,
+    },
 
     -- Story
     AutoJoinEnabled = false,
@@ -998,6 +1003,7 @@ local function GetSavedMacrosList()
 end
 
 local RefreshMacroDropdownUI
+local OnMacroStepsChanged
 local function SaveCurrentMacro()
     if writefile then
         fixIdentity()
@@ -1021,6 +1027,7 @@ local function LoadMacroByName(name)
             currentMacroName = name
             ConfigData.SelectedMacro = name
             SaveConfig()
+            if OnMacroStepsChanged then pcall(OnMacroStepsChanged) end
             return true
         end
     end
@@ -1047,6 +1054,7 @@ local function AddRecordedStep(actionName, argsList, towerPosVec3, slotIdx)
         Time = currentTime,
         Cash = currentCash,
     })
+    if OnMacroStepsChanged then pcall(OnMacroStepsChanged) end
 end
 
 -- Install a single reusable __namecall hook (never stacks across reloads)
@@ -1937,6 +1945,7 @@ do
         or (syn and syn.queue_on_teleport)
         or (fluxus and fluxus.queue_on_teleport)
         or queueonteleport
+        or (getgenv and getgenv().queue_on_teleport)
 
     local function resolveLocalFile()
         if not isfile then return nil end
@@ -1945,6 +1954,8 @@ do
             tostring(ConfigData.AutoExecuteFile or ""),
             FolderName .. "/script.lua",
             "UTD_Smart_Hub_Fixed.lua",
+            "UTD_Smart_Hub.lua",
+            "utd.lua",
         }
         for _, p in ipairs(candidates) do
             if p ~= "" then
@@ -1952,23 +1963,74 @@ do
                 if ok and exists then return p end
             end
         end
+
+        -- Auto-scan workspace and macro folder for any saved copy of this hub
+        if listfiles and readfile then
+            for _, dir in ipairs({ FolderName, "" }) do
+                local okL, files = pcall(listfiles, dir)
+                if okL and type(files) == "table" then
+                    for _, f in ipairs(files) do
+                        local lf = tostring(f):lower()
+                        if lf:sub(-4) == ".lua" or lf:sub(-4) == ".txt" then
+                            local okR, content = pcall(readfile, f)
+                            if okR and type(content) == "string" and content:find("UTD ELITE SMART HUB", 1, true) then
+                                ConfigData.AutoExecuteFile = f
+                                SaveConfig()
+                                return f
+                            end
+                        end
+                    end
+                end
+            end
+        end
         return nil
+    end
+
+    function AutoExec.SaveFromClipboard()
+        if not writefile then return false, "Executor lacks writefile" end
+        local getClip = getclipboard or (syn and syn.getclipboard)
+        if not getClip then
+            return false, "Executor lacks getclipboard — save file manually to workspace/" .. FolderName .. "/script.lua"
+        end
+        fixIdentity()
+        local okC, clip = pcall(getClip)
+        if not okC or type(clip) ~= "string" or #clip < 500 or not clip:find("UTD ELITE SMART HUB", 1, true) then
+            return false, "Copy the full UTD Smart Hub script first, then click Save!"
+        end
+        local target = FolderName .. "/script.lua"
+        local okW, errW = pcall(writefile, target, clip)
+        if not okW then return false, "Write failed: " .. tostring(errW) end
+        ConfigData.AutoExecuteMode = "File"
+        ConfigData.AutoExecuteFile = target
+        ConfigData.AutoExecute = true
+        getgenv().UTD_SMARTHUB_QUEUED = false
+        SaveConfig()
+        local okQ, qMsg = AutoExec.Queue(true)
+        return okQ, okQ and ("Saved & " .. tostring(qMsg)) or ("Saved file, but " .. tostring(qMsg))
     end
 
     function AutoExec.BuildPayload()
         if ConfigData.AutoExecuteMode == "URL" then
             local url = tostring(ConfigData.AutoExecuteURL or ""):match("^%s*(.-)%s*$") or ""
             if url:match("^https?://") then
-                return string.format("loadstring(game:HttpGet(%q))()", url), "URL"
+                local stub = string.format(
+                    "task.spawn(function() if not game:IsLoaded() then game.Loaded:Wait() end task.wait(1.5) loadstring(game:HttpGet(%q))() end)",
+                    url
+                )
+                return stub, "URL"
             end
             return nil, "Enter a valid http(s) URL first"
         else
             local found = resolveLocalFile()
             if found then
-                return string.format("if isfile and isfile(%q) then loadstring(readfile(%q))() end", found, found), "File: " .. found
+                local stub = string.format(
+                    "task.spawn(function() if not game:IsLoaded() then game.Loaded:Wait() end task.wait(1.5) if isfile and isfile(%q) then loadstring(readfile(%q))() end end)",
+                    found, found
+                )
+                return stub, "File: " .. found
             end
             local target = tostring(ConfigData.AutoExecuteFile or (FolderName .. "/script.lua"))
-            return nil, "Save script to workspace/" .. target
+            return nil, "Click 'Save Script from Clipboard' or save to workspace/" .. target
         end
     end
 
@@ -2242,9 +2304,12 @@ do
                     local myCount = 0
                     for _ in pairs(GetMyTowers()) do myCount += 1 end
                     local ghosts = #GetMyPhantoms()
+                    local st = ConfigData.Stats or { Matches = 0, Wins = 0, Losses = 0 }
+                    local wr = (st.Matches or 0) > 0 and math.floor(((st.Wins or 0) / st.Matches) * 100 + 0.5) or 0
                     StatsBody.Text = string.format(
-                        "Playtime  :  %02d:%02d\nServer    :  %s (%s)\nWave      :  %d\nCash      :  %s\nTowers    :  %d (+%d ghosts)",
-                        mins, secs, tostring(g and g.serverType or "Lobby"), tostring(g and g.gamemode or "-"), wave, FormatCashShort(cash), myCount, ghosts
+                        "Playtime  :  %02d:%02d\nServer    :  %s (%s)\nWave      :  %d\nCash      :  %s\nTowers    :  %d (+%d ghosts)\nRecord    :  %dW / %dL (%d%%)",
+                        mins, secs, tostring(g and g.serverType or "Lobby"), tostring(g and g.gamemode or "-"), wave, FormatCashShort(cash), myCount, ghosts,
+                        st.Wins or 0, st.Losses or 0, wr
                     )
                 end)
             end
@@ -4089,6 +4154,7 @@ MakeToggle(MacroCard, "Manual Record", false, function(v)
         MacroData = {}
         recordStartTime = os.clock()
         StartRecorderWatchers()
+        if OnMacroStepsChanged then pcall(OnMacroStepsChanged) end
         Notify("Recording", "Recording by " .. (ConfigData.RecordMode or "Time") .. "...", 3)
     else
         StopRecorderWatchers()
@@ -4096,6 +4162,7 @@ MakeToggle(MacroCard, "Manual Record", false, function(v)
             SaveCurrentMacro()
             Notify("Saved", "Saved macro with " .. #MacroData .. " steps", 3)
         end
+        if OnMacroStepsChanged then pcall(OnMacroStepsChanged) end
     end
 end)
 MakeActionBtn(MacroCard, "💾 Force Save Current Macro", function()
@@ -4115,6 +4182,208 @@ MakeToggle(MacroCard, "Loop Macro (Every Match)", ConfigData.LoopMacro, function
     ConfigData.LoopMacro = v
     SaveConfig()
 end)
+
+-- Interactive Macro Step Editor
+local StepsCard = MakeCard(MacroPage, "📝 Step Editor (📍 click map to move · RMB cancels)")
+local stepsSummaryLbl = Instance.new("TextLabel")
+stepsSummaryLbl.Size = UDim2.new(1, 0, 0, 18)
+stepsSummaryLbl.BackgroundTransparency = 1
+stepsSummaryLbl.Font = AA.SubFont
+stepsSummaryLbl.TextSize = 10
+stepsSummaryLbl.TextColor3 = AA.Muted
+stepsSummaryLbl.TextXAlignment = Enum.TextXAlignment.Left
+stepsSummaryLbl.Text = "Macro: " .. tostring(currentMacroName) .. " (0 steps)"
+stepsSummaryLbl.Parent = StepsCard
+
+local stepsListFrame = Instance.new("Frame")
+stepsListFrame.Size = UDim2.new(1, 0, 0, 10)
+stepsListFrame.AutomaticSize = Enum.AutomaticSize.Y
+stepsListFrame.BackgroundTransparency = 1
+stepsListFrame.Parent = StepsCard
+local stepsListLayout = Instance.new("UIListLayout")
+stepsListLayout.Padding = UDim.new(0, 3)
+stepsListLayout.Parent = stepsListFrame
+
+local movingStep = nil
+local renderMacroSteps
+
+local function makeStepSmallBtn(parent, txt, bg, offsetX, width, cb)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(width or 22, 20)
+    b.Position = UDim2.new(1, offsetX, 0.5, -10)
+    b.BackgroundColor3 = bg or AA.Panel
+    b.Font = AA.BodyFont
+    b.TextSize = 10
+    b.TextColor3 = AA.Text
+    b.Text = txt
+    b.AutoButtonColor = false
+    b.Parent = parent
+    AddCorner(b, 5)
+    b.MouseEnter:Connect(function() Tween(b, { BackgroundColor3 = AA.Hover }, 0.1) end)
+    b.MouseLeave:Connect(function() Tween(b, { BackgroundColor3 = bg or AA.Panel }, 0.1) end)
+    b.Activated:Connect(cb)
+    return b
+end
+
+local function describeStep(st)
+    local r = tostring(st.RemoteName or "Step")
+    local when = (st.Mode == "Cash" and st.Cash) and ("$" .. tostring(st.Cash)) or (tostring(st.Time or 0) .. "s")
+    if r == "PlayerPlaceTower" then
+        local eq = GetEquippedTowers()
+        local tw = st.Slot and eq[st.Slot]
+        local uName = tw and GetUnitName(tw) or ("Slot " .. tostring(st.Slot or "?"))
+        return string.format("Place %s · %s", uName, when)
+    elseif r == "PlayerUpgradeTower" then
+        return "Upgrade · " .. when
+    elseif r == "PlayerSellTower" then
+        return "Sell · " .. when
+    elseif r == "PlayerActivateTowerAbility" then
+        return "Ability · " .. when
+    elseif r == "PlayerSetTowerTargetMode" then
+        return "Target · " .. when
+    end
+    return r .. " · " .. when
+end
+
+renderMacroSteps = function()
+    if not (stepsListFrame and stepsListFrame.Parent) then return end
+    for _, ch in ipairs(stepsListFrame:GetChildren()) do
+        if ch:IsA("GuiObject") then ch:Destroy() end
+    end
+
+    stepsSummaryLbl.Text = string.format("Macro: %s  ·  %d steps%s",
+        tostring(currentMacroName), #MacroData, movingStep and "  ·  [Click map to move 📍]" or "")
+
+    if #MacroData == 0 then
+        local empty = Instance.new("TextLabel")
+        empty.Size = UDim2.new(1, 0, 0, 22)
+        empty.BackgroundTransparency = 1
+        empty.Font = AA.SubFont
+        empty.TextSize = 11
+        empty.TextColor3 = AA.Muted
+        empty.TextXAlignment = Enum.TextXAlignment.Left
+        empty.Text = "No steps recorded yet. Turn on Manual Record or load a saved macro."
+        empty.Parent = stepsListFrame
+        return
+    end
+
+    local maxShow = math.min(#MacroData, 60)
+    for i = 1, maxShow do
+        local st = MacroData[i]
+        local isPlace = (st.RemoteName == "PlayerPlaceTower")
+        local isMovingThis = (movingStep == st)
+
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, 26)
+        row.BackgroundColor3 = isMovingThis and Color3.fromRGB(56, 46, 24) or AA.Main
+        row.Parent = stepsListFrame
+        AddCorner(row, 6)
+        AddStroke(row, isMovingThis and AA.Gold or AA.Border, 1, isMovingThis and 0.1 or 0.5)
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, isPlace and -140 or -84, 1, 0)
+        lbl.Position = UDim2.new(0, 8, 0, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Font = AA.SubFont
+        lbl.TextSize = 10
+        lbl.TextColor3 = isMovingThis and AA.Gold or AA.Text
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.TextTruncate = Enum.TextTruncate.AtEnd
+        lbl.Text = string.format("%d. %s", i, describeStep(st))
+        lbl.Parent = row
+
+        if isPlace then
+            makeStepSmallBtn(row, "S" .. tostring(st.Slot or "?"), AA.Back, -134, 28, function()
+                local nextSlot = ((tonumber(st.Slot) or 0) % 6) + 1
+                st.Slot = nextSlot
+                local eq = GetEquippedTowers()
+                if eq[nextSlot] and eq[nextSlot].id and type(st.Arguments) == "table" then
+                    st.Arguments[1] = eq[nextSlot].id
+                end
+                SaveCurrentMacro()
+                renderMacroSteps()
+            end)
+            makeStepSmallBtn(row, "📍", isMovingThis and AA.Gold or AA.Back, -102, 22, function()
+                movingStep = (movingStep == st) and nil or st
+                if movingStep then
+                    Notify("Move Step #" .. i, "Left-click on map ground · Right-click cancels", 3)
+                else
+                    Notify("Move Step", "Cancelled", 2)
+                end
+                renderMacroSteps()
+            end)
+        end
+
+        makeStepSmallBtn(row, "▲", AA.Panel, -76, 22, function()
+            if i > 1 then
+                MacroData[i], MacroData[i - 1] = MacroData[i - 1], MacroData[i]
+                SaveCurrentMacro()
+                renderMacroSteps()
+            end
+        end)
+        makeStepSmallBtn(row, "▼", AA.Panel, -51, 22, function()
+            if i < #MacroData then
+                MacroData[i], MacroData[i + 1] = MacroData[i + 1], MacroData[i]
+                SaveCurrentMacro()
+                renderMacroSteps()
+            end
+        end)
+        makeStepSmallBtn(row, "✕", Color3.fromRGB(72, 26, 36), -26, 22, function()
+            if movingStep == st then movingStep = nil end
+            table.remove(MacroData, i)
+            SaveCurrentMacro()
+            renderMacroSteps()
+        end)
+    end
+
+    if #MacroData > maxShow then
+        local more = Instance.new("TextLabel")
+        more.Size = UDim2.new(1, 0, 0, 18)
+        more.BackgroundTransparency = 1
+        more.Font = AA.SubFont
+        more.TextSize = 10
+        more.TextColor3 = AA.Muted
+        more.Text = "... and " .. tostring(#MacroData - maxShow) .. " more steps"
+        more.Parent = stepsListFrame
+    end
+end
+
+bind(UserInputService.InputBegan:Connect(function(inp, gp)
+    if not scriptAlive or not movingStep or gp then return end
+    if inp.UserInputType == Enum.UserInputType.MouseButton2 then
+        movingStep = nil
+        Notify("Move Step", "Cancelled", 2)
+        renderMacroSteps()
+    elseif inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+        local m = UserInputService:GetMouseLocation()
+        local ray = cam:ViewportPointToRay(m.X, m.Y)
+        placeRayParams.FilterDescendantsInstances = {
+            Workspace:FindFirstChild("EntityColliders"),
+            Workspace:FindFirstChild("EntityModels"),
+            Workspace:FindFirstChild("UTD_PositionHolograms"),
+        }
+        local hit = Workspace:Raycast(ray.Origin, ray.Direction * 1000, placeRayParams)
+        local pos = hit and FloorAt(hit.Position)
+        if not pos then
+            Notify("Move Step", "No valid ground there, try again", 2.5)
+            return
+        end
+        local cleanPos = CleanArg(pos)
+        movingStep.TowerPos = cleanPos
+        if type(movingStep.Arguments) == "table" then
+            movingStep.Arguments[2] = cleanPos
+        end
+        movingStep = nil
+        SaveCurrentMacro()
+        renderMacroSteps()
+        Notify("Move Step", "New ground position saved!", 2.5)
+    end
+end))
+
+OnMacroStepsChanged = renderMacroSteps
+renderMacroSteps()
 end
 
 -- ==================== Tab 7: Management ====================
@@ -4222,6 +4491,7 @@ MakeActionBtn(ManageCard, "📥 Import Macro JSON", function()
     if ok and type(dec) == "table" then
         MacroData = dec
         SaveCurrentMacro()
+        if OnMacroStepsChanged then pcall(OnMacroStepsChanged) end
         Notify("Imported!", "Imported " .. #MacroData .. " steps", 3)
     else
         Notify("Error", "Invalid JSON code", 3)
@@ -4235,6 +4505,7 @@ MakeActionBtn(ManageCard, "🗑️ Delete Current Macro", function()
         delfile(path)
         MacroData = {}
         RefreshMacroDropdownUI()
+        if OnMacroStepsChanged then pcall(OnMacroStepsChanged) end
         Notify("Deleted", "Deleted " .. currentMacroName, 3)
     end
 end)
@@ -4367,6 +4638,12 @@ MakeTextBoxRow(AutoExecCard, "Script URL", ConfigData.AutoExecuteURL or "", func
     refreshAutoExecStatus()
 end)
 
+MakeActionBtn(AutoExecCard, "💾 Save Script from Clipboard (One-Time Setup)", function()
+    local ok, msg = AutoExec.SaveFromClipboard()
+    Notify(ok and "Auto Execute Ready!" or "Auto Execute Setup", tostring(msg), 4)
+    refreshAutoExecStatus()
+end)
+
 MakeActionBtn(AutoExecCard, "⚡ Queue Auto Execute Now", function()
     local ok, msg = AutoExec.Queue(true)
     Notify(ok and "Auto Execute Queued" or "Auto Execute Warning", tostring(msg), 3.5)
@@ -4386,6 +4663,26 @@ MakeActionBtn(AutoExecCard, "📋 Copy Loader (for Executor AutoExec)", function
 end)
 
 refreshAutoExecStatus()
+
+local StatsPanelCard = MakeCard(ThemePage, "📊 Session & Lifetime Stats")
+local statsDisplayLbl = Instance.new("TextLabel")
+statsDisplayLbl.Size = UDim2.new(1, 0, 0, 28)
+statsDisplayLbl.BackgroundColor3 = AA.Back
+statsDisplayLbl.Font = AA.BodyFont
+statsDisplayLbl.TextSize = 11
+statsDisplayLbl.TextColor3 = AA.Gold
+statsDisplayLbl.Text = "Matches: 0  ·  Wins: 0  ·  Losses: 0  ·  Win Rate: 0%"
+statsDisplayLbl.Parent = StatsPanelCard
+AddCorner(statsDisplayLbl, 6)
+AddStroke(statsDisplayLbl, AA.Border, 1)
+UI.StatsDisplayLbl = statsDisplayLbl
+
+MakeActionBtn(StatsPanelCard, "↺ Reset Match Stats", function()
+    ConfigData.Stats = { Matches = 0, Wins = 0, Losses = 0 }
+    SaveConfig()
+    statsDisplayLbl.Text = "Matches: 0  ·  Wins: 0  ·  Losses: 0  ·  Win Rate: 0%"
+    Notify("Stats", "Match statistics reset", 2.5)
+end)
 end
 
 -- Default active page
@@ -4402,6 +4699,7 @@ task.spawn(function()
     local abilityTries = {}
     local lastHoloUpdate = 0
     local lastAbilityCheck = 0
+    local lastFloorNum = nil
 
     while scriptAlive do
         task.wait(0.6)
@@ -4409,8 +4707,24 @@ task.spawn(function()
             if not InMatch() or IsGameOver() then
                 table.clear(appliedTargets)
                 table.clear(abilityTries)
+                lastFloorNum = nil
                 ClearHolograms()
                 return
+            end
+
+            -- Infinite Tower floor transition reset
+            local curFloor = gameCall(function()
+                local g = GetGameEnv()
+                return g and g.root and g.root.currentFloor
+            end)
+            if curFloor ~= lastFloorNum then
+                if lastFloorNum ~= nil then
+                    table.clear(appliedTargets)
+                    table.clear(placeCooldown)
+                    table.clear(abilityTries)
+                    cachedEntities = nil
+                end
+                lastFloorNum = curFloor
             end
 
             if ConfigData.ShowPositionHologram and os.clock() - lastHoloUpdate >= 2.5 then
@@ -4627,12 +4941,21 @@ task.spawn(function()
                 end
             end
 
+            local st = ConfigData.Stats or { Matches = 0, Wins = 0, Losses = 0 }
             if UI.SidebarStatsLbl and UI.SidebarStatsLbl.Parent then
                 local t = math.floor(os.clock() - (UI.sessionStartClock or os.clock()))
                 UI.SidebarStatsLbl.Text = string.format(
-                    "Uptime: %02d:%02d\nTowers: %d%s\nKey: %s",
-                    t // 60, t % 60, myCount, ghosts > 0 and (" (+" .. ghosts .. "👻)") or "", tostring(ConfigData.ToggleKeybind or "RightShift")
+                    "Uptime: %02d:%02d · %dW/%dL\nTowers: %d%s\nKey: %s",
+                    t // 60, t % 60, st.Wins or 0, st.Losses or 0, myCount, ghosts > 0 and (" (+" .. ghosts .. "👻)") or "", tostring(ConfigData.ToggleKeybind or "RightShift")
                 )
+            end
+
+            if UI.StatsDisplayLbl and UI.StatsDisplayLbl.Parent then
+                local m = st.Matches or 0
+                local w = st.Wins or 0
+                local l = st.Losses or 0
+                local wr = m > 0 and math.floor((w / m) * 100 + 0.5) or 0
+                UI.StatsDisplayLbl.Text = string.format("Matches: %d  ·  Wins: %d  ·  Losses: %d  ·  Win Rate: %d%%", m, w, l, wr)
             end
 
             if UI.DungeonInfoLbl and UI.DungeonInfoLbl.Parent then
@@ -4689,6 +5012,7 @@ task.spawn(function()
                     if okB then
                         lastRun = os.clock()
                         if ConfigData.BountyAutoStart then
+                            if ConfigData.AutoExecute then AutoExec.Queue(false) end
                             local pad = StepIntoClassicTeleporter()
                             if pad then
                                 task.wait(2.0)
@@ -4701,6 +5025,7 @@ task.spawn(function()
                     end
 
                 elseif taskKey == "Dungeon" and ConfigData.AutoDungeon then
+                    if ConfigData.AutoExecute then AutoExec.Queue(false) end
                     local okD = RunDungeonLobbyStep()
                     if okD then
                         lastRun = os.clock()
@@ -4714,6 +5039,7 @@ task.spawn(function()
                     end
 
                 elseif taskKey == "Story" and ConfigData.AutoJoinEnabled then
+                    if ConfigData.AutoExecute then AutoExec.Queue(false) end
                     local pad = StepIntoClassicTeleporter()
                     if pad then
                         lastRun = os.clock()
@@ -4799,6 +5125,16 @@ task.spawn(function()
                 endVoteAt = os.clock() + 1
                 endStart = os.clock()
                 gameoverVotes = nil
+
+                ConfigData.Stats = ConfigData.Stats or { Matches = 0, Wins = 0, Losses = 0 }
+                ConfigData.Stats.Matches = (ConfigData.Stats.Matches or 0) + 1
+                local wonMatch = gameCall(function() return g.root and g.root.roundStats and g.root.roundStats.health > 0 end) == true
+                if wonMatch then
+                    ConfigData.Stats.Wins = (ConfigData.Stats.Wins or 0) + 1
+                else
+                    ConfigData.Stats.Losses = (ConfigData.Stats.Losses or 0) + 1
+                end
+                SaveConfig()
             end
 
             local action = nil
@@ -4878,4 +5214,14 @@ local function Cleanup()
 end
 
 getgenv().UTDMacroLoaded = Cleanup
-Notify("UTD Smart Hub [Fixed]", "All remotes, Dungeon, Cards & Paths ready!", 4)
+Notify("UTD Smart Hub [Fixed]", "All remotes, Dungeon, Cards & Paths ready!", 3.5)
+if ConfigData.AutoExecute and not getgenv().UTD_SMARTHUB_QUEUED then
+    task.delay(4, function()
+        if scriptAlive and ConfigData.AutoExecute and not getgenv().UTD_SMARTHUB_QUEUED then
+            local _, msg = AutoExec.Queue(false)
+            if not getgenv().UTD_SMARTHUB_QUEUED then
+                Notify("Auto Execute Setup", tostring(msg), 5)
+            end
+        end
+    end)
+end
