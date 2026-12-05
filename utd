@@ -453,7 +453,10 @@ local ConfigData = {
     ToggleKeybind = "RightShift",
     AutoHideInLobby = false,
     BlackScreen = false,
-    AutoReloadOnTeleport = true,
+    AutoExecute = true,
+    AutoExecuteMode = "File",
+    AutoExecuteFile = "UTD_Update57_Macros/script.lua",
+    AutoExecuteURL = "",
     AutoFish = false,
 
     -- Story
@@ -1927,14 +1930,95 @@ local function SetPriorityModeEnabled(key, val)
     SaveConfig()
 end
 
--- ==================== Optional Local Auto-Reload on Teleport ====================
-local queueTeleport = queue_on_teleport or (syn and syn.queue_on_teleport)
-if ConfigData.AutoReloadOnTeleport and queueTeleport and not getgenv().UTD_SMARTHUB_QUEUED then
-    local localScriptPath = FolderName .. "/script.lua"
-    if isfile and isfile(localScriptPath) then
-        getgenv().UTD_SMARTHUB_QUEUED = true
-        pcall(queueTeleport, 'if isfile("' .. localScriptPath .. '") then loadstring(readfile("' .. localScriptPath .. '"))() end')
+-- ==================== Auto Execute (Queue on Teleport) ====================
+local AutoExec = {}
+do
+    local queueFn = queue_on_teleport
+        or (syn and syn.queue_on_teleport)
+        or (fluxus and fluxus.queue_on_teleport)
+        or queueonteleport
+
+    local function resolveLocalFile()
+        if not isfile then return nil end
+        fixIdentity()
+        local candidates = {
+            tostring(ConfigData.AutoExecuteFile or ""),
+            FolderName .. "/script.lua",
+            "UTD_Smart_Hub_Fixed.lua",
+        }
+        for _, p in ipairs(candidates) do
+            if p ~= "" then
+                local ok, exists = pcall(isfile, p)
+                if ok and exists then return p end
+            end
+        end
+        return nil
     end
+
+    function AutoExec.BuildPayload()
+        if ConfigData.AutoExecuteMode == "URL" then
+            local url = tostring(ConfigData.AutoExecuteURL or ""):match("^%s*(.-)%s*$") or ""
+            if url:match("^https?://") then
+                return string.format("loadstring(game:HttpGet(%q))()", url), "URL"
+            end
+            return nil, "Enter a valid http(s) URL first"
+        else
+            local found = resolveLocalFile()
+            if found then
+                return string.format("if isfile and isfile(%q) then loadstring(readfile(%q))() end", found, found), "File: " .. found
+            end
+            local target = tostring(ConfigData.AutoExecuteFile or (FolderName .. "/script.lua"))
+            return nil, "Save script to workspace/" .. target
+        end
+    end
+
+    function AutoExec.GetStatus()
+        if not queueFn then
+            return "Executor does not support queue_on_teleport", AA.Red
+        end
+        if not ConfigData.AutoExecute then
+            return "Auto Execute: OFF", AA.Muted
+        end
+        local payload, info = AutoExec.BuildPayload()
+        if not payload then
+            return "⚠ " .. tostring(info), AA.Gold
+        end
+        if getgenv().UTD_SMARTHUB_QUEUED then
+            return "✓ Queued (" .. tostring(info) .. ")", AA.Green
+        end
+        return "Ready (" .. tostring(info) .. ")", AA.Cyan
+    end
+
+    function AutoExec.Queue(force)
+        if not ConfigData.AutoExecute then return false, "Auto Execute is OFF" end
+        if not queueFn then return false, "Executor lacks queue_on_teleport" end
+        if getgenv().UTD_SMARTHUB_QUEUED and not force then
+            return true, "Already queued for next teleport"
+        end
+        local payload, info = AutoExec.BuildPayload()
+        if not payload then return false, info end
+
+        fixIdentity()
+        local ok, err = pcall(queueFn, payload)
+        if ok then
+            getgenv().UTD_SMARTHUB_QUEUED = true
+            return true, "Queued (" .. tostring(info) .. ")"
+        end
+        return false, tostring(err)
+    end
+
+    -- Auto-queue at startup if enabled
+    if ConfigData.AutoExecute then
+        AutoExec.Queue(false)
+    end
+
+    -- Also hook OnTeleport so toggling ON mid-session always queues before leaving server
+    bind(LocalPlayer.OnTeleport:Connect(function(state)
+        if not scriptAlive or not ConfigData.AutoExecute then return end
+        if state == Enum.TeleportState.Started and not getgenv().UTD_SMARTHUB_QUEUED then
+            AutoExec.Queue(false)
+        end
+    end))
 end
 
 -- ==================== Custom Native UI ====================
@@ -4216,11 +4300,6 @@ MakeToggle(ThemeCard, "Auto Hide UI in Lobby", ConfigData.AutoHideInLobby, funct
     SaveConfig()
 end)
 
-MakeToggle(ThemeCard, "Auto Reload on Teleport (Local File)", ConfigData.AutoReloadOnTeleport, function(v)
-    ConfigData.AutoReloadOnTeleport = v
-    SaveConfig()
-end)
-
 MakeActionBtn(ThemeCard, "🔄 Rescan Equipped Team Cards", function()
     ScanEquippedTeam(true)
     if UI.RefreshCardsVisual then UI.RefreshCardsVisual() end
@@ -4232,6 +4311,81 @@ end)
 MakeActionBtn(ThemeCard, "❌ Unload Script", function()
     if getgenv().UTDMacroLoaded then pcall(getgenv().UTDMacroLoaded) end
 end)
+
+local AutoExecCard = MakeCard(ThemePage, "⚡ Auto Execute (On Teleport)")
+
+local autoExecStatusLbl = Instance.new("TextLabel")
+autoExecStatusLbl.Size = UDim2.new(1, 0, 0, 24)
+autoExecStatusLbl.BackgroundColor3 = AA.Back
+autoExecStatusLbl.Font = AA.BodyFont
+autoExecStatusLbl.TextSize = 10
+autoExecStatusLbl.TextColor3 = AA.Cyan
+autoExecStatusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+autoExecStatusLbl.Parent = AutoExecCard
+AddCorner(autoExecStatusLbl, 6)
+AddStroke(autoExecStatusLbl, AA.Border, 1)
+
+local function refreshAutoExecStatus()
+    local txt, col = AutoExec.GetStatus()
+    autoExecStatusLbl.Text = "  " .. tostring(txt)
+    autoExecStatusLbl.TextColor3 = col or AA.Text
+end
+
+MakeToggle(AutoExecCard, "Enable Auto Execute", ConfigData.AutoExecute, function(v)
+    ConfigData.AutoExecute = v
+    SaveConfig()
+    if v then
+        local ok, msg = AutoExec.Queue(false)
+        Notify("Auto Execute", tostring(msg), 3)
+    else
+        Notify("Auto Execute", "Disabled for future teleports", 2.5)
+    end
+    refreshAutoExecStatus()
+end)
+
+MakeChoiceRow(AutoExecCard, "Source", { "File", "URL" }, ConfigData.AutoExecuteMode or "File", function(v)
+    ConfigData.AutoExecuteMode = v
+    getgenv().UTD_SMARTHUB_QUEUED = false
+    SaveConfig()
+    if ConfigData.AutoExecute then AutoExec.Queue(true) end
+    refreshAutoExecStatus()
+end)
+
+MakeTextBoxRow(AutoExecCard, "Local File", ConfigData.AutoExecuteFile or "UTD_Update57_Macros/script.lua", function(v)
+    ConfigData.AutoExecuteFile = v
+    getgenv().UTD_SMARTHUB_QUEUED = false
+    SaveConfig()
+    if ConfigData.AutoExecute and ConfigData.AutoExecuteMode == "File" then AutoExec.Queue(true) end
+    refreshAutoExecStatus()
+end)
+
+MakeTextBoxRow(AutoExecCard, "Script URL", ConfigData.AutoExecuteURL or "", function(v)
+    ConfigData.AutoExecuteURL = v
+    getgenv().UTD_SMARTHUB_QUEUED = false
+    SaveConfig()
+    if ConfigData.AutoExecute and ConfigData.AutoExecuteMode == "URL" then AutoExec.Queue(true) end
+    refreshAutoExecStatus()
+end)
+
+MakeActionBtn(AutoExecCard, "⚡ Queue Auto Execute Now", function()
+    local ok, msg = AutoExec.Queue(true)
+    Notify(ok and "Auto Execute Queued" or "Auto Execute Warning", tostring(msg), 3.5)
+    refreshAutoExecStatus()
+end)
+
+MakeActionBtn(AutoExecCard, "📋 Copy Loader (for Executor AutoExec)", function()
+    local payload, info = AutoExec.BuildPayload()
+    if payload and setclipboard then
+        setclipboard(payload)
+        Notify("Copied Loader", tostring(info), 3)
+    elseif not setclipboard then
+        Notify("Auto Execute", "Executor does not support setclipboard", 3)
+    else
+        Notify("Auto Execute", tostring(info), 3)
+    end
+end)
+
+refreshAutoExecStatus()
 end
 
 -- Default active page
