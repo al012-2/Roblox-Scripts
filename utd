@@ -465,7 +465,7 @@ local ConfigData = {
     -- Bounty
     BountyAutoFarm = false,
     BountyAutoStart = true,
-    BountyOrder = "WeakToStrong",
+    BountyOrder = "StrongToWeak",
     BountySelected = {
         Easy = true,
         Hard = true,
@@ -1627,7 +1627,8 @@ end
 local function GetBountyInfo(i)
     return gameCall(function()
         local g = GetGameEnv()
-        return g and g.data and g.data.bountiesFinished and g.data.bountiesFinished[tostring(i)]
+        local bf = g and g.data and g.data.bountiesFinished
+        return bf and (bf[tostring(i)] or bf[i])
     end)
 end
 
@@ -1700,16 +1701,30 @@ local function PickNextAvailableBounty()
     local queue = GetOrderedBountyQueue()
     local curSelected = GetSelectedBounty()
 
+    -- If player already has an active unfinished bounty that is enabled in config, keep it!
+    if curSelected > 0 and not IsBountyFinished(curSelected) then
+        local curName = BOUNTY_NAMES[curSelected]
+        if curName and ConfigData.BountySelected and ConfigData.BountySelected[curName] == true then
+            local curMap = GetBountyMapId(curSelected)
+            if curMap then
+                return true, curName, curMap, "HardDifficulty", 30
+            end
+        end
+    end
+
     for _, diffName in ipairs(queue) do
         local meta = BountyDiffMeta[diffName]
         if meta and not IsBountyFinished(meta.id) then
             if curSelected > 0 and curSelected ~= meta.id then
                 FireGameNetwork("CancelBountyQuest")
-                task.wait(0.4)
+                task.wait(0.6)
             end
             if curSelected ~= meta.id then
                 FireGameNetwork("PlayerRequestSelectBounty", meta.id)
-                task.wait(1.2)
+                local t0 = os.clock()
+                repeat
+                    task.wait(0.2)
+                until GetSelectedBounty() == meta.id or (os.clock() - t0) >= 3 or not scriptAlive
             end
 
             local mapId = GetBountyMapId(meta.id)
@@ -1767,13 +1782,23 @@ local function SendStorySelection(overrideMapId, overrideDiff, overrideWaves)
     local waves = tonumber(overrideWaves) or tonumber(ConfigData.StoryWaves) or 20
 
     FireGameNetwork("PlayerSelectedStage", "Casual")
-    task.wait(0.35)
-    FireGameNetwork("PlayerSelectedMap", mapId)
-    task.wait(0.35)
-    FireGameNetwork("PlayerSelectedDifficulty", diff)
-    task.wait(0.35)
-    FireGameNetwork("PlayerSelectedWaveCount", waves)
     task.wait(0.45)
+    FireGameNetwork("PlayerSelectedMap", mapId)
+    task.wait(0.45)
+    FireGameNetwork("PlayerSelectedDifficulty", diff)
+    task.wait(0.45)
+    FireGameNetwork("PlayerSelectedWaveCount", waves)
+    task.wait(0.6)
+
+    -- Retry difficulty once if server hasn't applied it yet
+    local curDiff = gameCall(function()
+        local g = GetGameEnv()
+        return g and g.data and (g.data.selectedDifficultyId or g.data.selectedDifficulty)
+    end)
+    if curDiff and tostring(curDiff) ~= diff then
+        FireGameNetwork("PlayerSelectedDifficulty", diff)
+        task.wait(0.45)
+    end
 end
 
 local function StartQuickstartMatch(pad)
@@ -1986,15 +2011,17 @@ do
     AddStroke(ToastFrame, AA.Gold, 1.5, 0.25)
 
     local AccentBar = Instance.new("Frame")
-    AccentBar.Size = UDim2.new(0, 4, 1, 0)
+    AccentBar.Size = UDim2.new(0, 4, 1, -18)
+    AccentBar.Position = UDim2.new(0, 7, 0, 9)
     AccentBar.BackgroundColor3 = AA.Gold
     AccentBar.BorderSizePixel = 0
     AccentBar.ZIndex = 61
     AccentBar.Parent = ToastFrame
+    AddCorner(AccentBar, 2)
 
     local ToastTitle = Instance.new("TextLabel")
-    ToastTitle.Size = UDim2.new(1, -22, 0, 20)
-    ToastTitle.Position = UDim2.new(0, 14, 0, 7)
+    ToastTitle.Size = UDim2.new(1, -28, 0, 20)
+    ToastTitle.Position = UDim2.new(0, 18, 0, 7)
     ToastTitle.BackgroundTransparency = 1
     ToastTitle.Font = AA.BodyFont
     ToastTitle.TextSize = 12
@@ -2005,8 +2032,8 @@ do
     ToastTitle.Parent = ToastFrame
 
     local ToastDesc = Instance.new("TextLabel")
-    ToastDesc.Size = UDim2.new(1, -22, 0, 20)
-    ToastDesc.Position = UDim2.new(0, 14, 0, 28)
+    ToastDesc.Size = UDim2.new(1, -28, 0, 20)
+    ToastDesc.Position = UDim2.new(0, 18, 0, 28)
     ToastDesc.BackgroundTransparency = 1
     ToastDesc.Font = AA.SubFont
     ToastDesc.TextSize = 11
@@ -2245,7 +2272,16 @@ do
     TopBar.BackgroundColor3 = AA.Panel
     TopBar.BorderSizePixel = 0
     TopBar.Parent = MainWin
+    AddCorner(TopBar, 13)
     MakeDraggable(TopBar, MainWin)
+
+    local TopFlatBottom = Instance.new("Frame")
+    TopFlatBottom.Size = UDim2.new(1, 0, 0, 14)
+    TopFlatBottom.Position = UDim2.new(0, 0, 1, -14)
+    TopFlatBottom.BackgroundColor3 = AA.Panel
+    TopFlatBottom.BorderSizePixel = 0
+    TopFlatBottom.ZIndex = 0
+    TopFlatBottom.Parent = TopBar
 
     local TopAccentLine = Instance.new("Frame")
     TopAccentLine.Size = UDim2.new(1, 0, 0, 2)
@@ -3405,7 +3441,7 @@ MakeActionBtn(StoryCard, "📨 Step & Quickstart Story Now", function()
         Notify("Story Error", "No free teleporter found in lobby", 3)
         return
     end
-    task.wait(1.2)
+    task.wait(2.0)
     SendStorySelection()
     StartQuickstartMatch(pad)
     Notify("Story Quickstart", tostring(ConfigData.StoryStageId) .. " • " .. tostring(ConfigData.StoryWaves) .. "W", 3)
@@ -3498,10 +3534,10 @@ MakeActionBtn(BountyCard, "🎯 Claim & Run Next Bounty Now", function()
             Notify("Bounty AFK", "No free teleporter found", 3)
             return
         end
-        task.wait(1.2)
+        task.wait(2.0)
         SendStorySelection(bMap, bDiff, bWaves)
         StartQuickstartMatch(pad)
-        Notify("Bounty AFK", tostring(dName) .. " -> " .. tostring(bMap), 3)
+        Notify("Bounty " .. tostring(dName), tostring(bMap) .. " · Hard · " .. tostring(bWaves) .. "W", 3.5)
     else
         Notify("Bounty AFK", "No unfinished bounty in selected queue", 3)
     end
@@ -4481,12 +4517,15 @@ task.spawn(function()
     while scriptAlive do
         task.wait(2.5)
         pcall(function()
-            if not InLobby() then return end
-            if os.clock() - lastRun < 6 then return end
+            if not InLobby() then
+                lastRun = 0
+                return
+            end
+            if os.clock() - lastRun < 20 then return end
 
             -- Always claim finished bounty if ready
             if ClaimFinishedBounty() then
-                lastRun = os.clock()
+                lastRun = os.clock() - 16
                 return
             end
 
@@ -4498,10 +4537,10 @@ task.spawn(function()
                         if ConfigData.BountyAutoStart then
                             local pad = StepIntoClassicTeleporter()
                             if pad then
-                                task.wait(1.2)
+                                task.wait(2.0)
                                 SendStorySelection(bMap, bDiff, bWaves)
                                 StartQuickstartMatch(pad)
-                                Notify("Bounty AFK", tostring(dName) .. " -> " .. tostring(bMap), 3)
+                                Notify("Bounty " .. tostring(dName), tostring(bMap) .. " · Hard · " .. tostring(bWaves) .. "W", 3.5)
                             end
                         end
                         return
@@ -4516,7 +4555,7 @@ task.spawn(function()
 
                 elseif taskKey == "Summon" and ConfigData.SummonWhenCashReached then
                     if RunSummonStep() then
-                        lastRun = os.clock()
+                        lastRun = os.clock() - 14
                         return
                     end
 
@@ -4524,14 +4563,14 @@ task.spawn(function()
                     local pad = StepIntoClassicTeleporter()
                     if pad then
                         lastRun = os.clock()
-                        task.wait(1.2)
+                        task.wait(2.0)
                         SendStorySelection()
                         StartQuickstartMatch(pad)
                         return
                     end
 
                 elseif taskKey == "Macro" and ConfigData.AutoPlayMacro and not isPlaying then
-                    lastRun = os.clock()
+                    lastRun = os.clock() - 14
                     StartPlayingMacro()
                     return
                 end
