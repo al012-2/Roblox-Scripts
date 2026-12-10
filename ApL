@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (Final: Lobby Unequip + Smart Rush Sync + Gear/Pet/Crest)
+-- Anime Pixel Legends | Fast AFK Raid Hub (Lobby Unequip + Smart Rush Sync + Equip Best + Gear/Pet/Crest)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -269,6 +269,7 @@ local function getDefaultConfig()
         RushPowerGate = true,
         RushPriorityOverRaid = false,
         RushCooldownMinutes = 60,
+        AutoEquipBestForRush = true,
 
         -- World & Secret Boss
         AutoWorldBoss = false,
@@ -296,9 +297,9 @@ local function getDefaultConfig()
         AutoHatchBeastEggs = false,
         AutoUpgradeGear = false,
         AutoReforgeGear = false,
-        ReforgeTargetGrade = "S", -- "A" | "S"
+        ReforgeTargetGrade = "S",
         AutoRollCrests = false,
-        CrestTargetTier = 5,      -- 4 | 5
+        CrestTargetTier = 5,
     }
 end
 
@@ -722,6 +723,73 @@ local function equipSavedTeam(silent)
     return false
 end
 
+local function getUnitPowerScore(d, charKey, info)
+    if type(Meta) == "table" then
+        for _, fnName in ipairs({ "CharPower", "UnitPower", "Power", "GetPower" }) do
+            if type(Meta[fnName]) == "function" then
+                local ok, val = pcall(Meta[fnName], d, charKey)
+                if ok and tonumber(val) then return tonumber(val) end
+            end
+        end
+    end
+    if type(info) == "table" then
+        local lvl = tonumber(info.lvl or info.level or 1) or 1
+        local evo = (d.evo and d.evo[charKey]) and 5000 or 0
+        local shiny = info.shiny and 1000 or 0
+        return evo + shiny + lvl
+    end
+    return tonumber(info) or 1
+end
+
+local function equipBestUnits(silent)
+    local d = getPlayerData()
+    if type(d.owned) ~= "table" or next(d.owned) == nil then
+        return equipSavedTeam(silent)
+    end
+    local maxSlots = math.max(#(Config.SavedSubTeam or {}), #(d.team or {}), 4)
+    local list = {}
+    for charKey, info in pairs(d.owned) do
+        list[#list + 1] = { key = charKey, score = getUnitPowerScore(d, charKey, info) }
+    end
+    table.sort(list, function(a, b) return a.score > b.score end)
+
+    local bestTeam = {}
+    for i = 1, math.min(maxSlots, #list) do
+        bestTeam[i] = list[i].key
+    end
+    if #bestTeam > 0 then
+        Config.SavedSubTeam = bestTeam
+        saveConfigProfile()
+        pcall(function() SetTeamRemote:FireServer(bestTeam) end)
+        task.wait(0.45)
+        RuntimeState.SubUnequippedForRaid2 = false
+        if not silent then setStatus("Equipped Best Units (" .. #bestTeam .. ")") end
+        return true
+    end
+    return equipSavedTeam(silent)
+end
+
+local function equipBestGear()
+    if not GearFunc then return false end
+    for _, cmd in ipairs({ "equipBest", "autoEquip", "autoequip", "best" }) do
+        local res = safeInvoke(GearFunc, cmd)
+        if res and res.ok then
+            markProgress("gear_equip_best")
+            return true
+        end
+    end
+    return false
+end
+
+local function equipBestAll(silent)
+    if Config.AutoEquipBestForRush ~= false then
+        equipBestUnits(silent)
+        equipBestGear()
+    else
+        equipSavedTeam(silent)
+    end
+end
+
 local function unequipSubTeam(silent)
     if Config.RaidMode ~= "AutoJoinLeader" then return false end
     snapshotTeamIfEquipped()
@@ -941,7 +1009,7 @@ buildMainUI = function()
             end
         end))
         trackConn(UserInputService.InputChanged:Connect(function(inp)
-            if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+            if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch) then
                 local d = inp.Position - startInput
                 if math.abs(d.X) + math.abs(d.Y) > 6 then moved = true end
                 local sz = ScreenGui.AbsoluteSize
@@ -1527,6 +1595,9 @@ buildMainUI = function()
             Config.RushPriorityOverRaid = v
             if not v then RuntimeState.WantBossRush = false end
         end)
+        MakeToggle(card, ord, "Auto Equip Best Units & Gear for Rush", Config.AutoEquipBestForRush ~= false, function(v)
+            Config.AutoEquipBestForRush = v
+        end)
         MakeChoiceRow(card, ord, "Rush CD (Min)", { "30", "60", "90" }, tostring(Config.RushCooldownMinutes or 60), function(v)
             Config.RushCooldownMinutes = tonumber(v) or 60
         end)
@@ -1572,7 +1643,7 @@ buildMainUI = function()
         local card, ord = MakeCard(LootPage, "Auto Claims")
         MakeToggle(card, ord, "Auto Claim Daily, Quests & Index", Config.AutoClaimAll, function(v) Config.AutoClaimAll = v end)
         MakeToggle(card, ord, "Auto Open World & Guild Loot Bags", Config.AutoOpenLootBags, function(v) Config.AutoOpenLootBags = v end)
-        MakeActionBtn(card, ord, "Equip Saved Team Manually", TH.Green, function() equipSavedTeam(false) end)
+        MakeActionBtn(card, ord, "Equip Best Units & Gear Now", TH.Green, function() equipBestAll(false) end)
 
         local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest (Cobalt Verified)")
         MakeToggle(gCard, gOrd, "Auto Upgrade Equipped Gear", Config.AutoUpgradeGear, function(v) Config.AutoUpgradeGear = v end)
@@ -1737,7 +1808,7 @@ task.spawn(function()
                 else
                     setStatus("Running Boss Rush (Priority)...")
                 end
-                equipSavedTeam(true)
+                equipBestAll(true)
                 task.wait(2.0)
                 continue
             end
@@ -1839,9 +1910,9 @@ task.spawn(function()
                     equipSavedTeam(true)
                     markProgress("waiting_leader_online")
                 elseif inFight and hasFreshParty and (os.clock() - RuntimeState.FightStartedAt) > 6 and not leaderInMyParty then
-                    setStatus("Leader left raid -> Leaving & equipping team!")
+                    setStatus("Leader left raid -> Leaving & equipping best!")
                     leaveRaidNow()
-                    equipSavedTeam(true)
+                    equipBestAll(true)
                     if Config.AutoBossRush and Config.RushPriorityOverRaid then
                         local cdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
                         if (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec then
@@ -1918,7 +1989,6 @@ task.spawn(function()
                     local lastRec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, totalBosses)) or 0
                     local canFullClear = (Config.RushBankAfter >= totalBosses) and ((not Config.RushPowerGate) or (myPower >= lastRec))
 
-                    -- Smart rushAuto: ON for strong full-clear accounts, OFF for weak/banking accounts
                     if RuntimeState.LastRushAutoMode ~= canFullClear then
                         RuntimeState.LastRushAutoMode = canFullClear
                         pcall(function() SettingRemote:FireServer("opt", { "rushAuto", canFullClear }) end)
@@ -1959,7 +2029,7 @@ task.spawn(function()
                                 RuntimeState.LastRushRunAt = os.time()
                             end
                         elseif not mustBank then
-                            equipSavedTeam(true)
+                            equipBestAll(true)
                             local res = safeInvoke(RushFunc, "start", Config.RushId)
                             if res and res.ok then
                                 RuntimeState.RushActive = true
