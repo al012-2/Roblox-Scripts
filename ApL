@@ -226,6 +226,8 @@ local function getDefaultConfig()
         UIScale = 1.25,
         ToggleKeybind = "RightShift",
         ShowMobileButton = true,
+        StartHidden = true,       -- Auto Hold UI: hub window starts hidden after every (re)start
+        StartHiddenButton = true, -- ...and the floating APL button too
 
         -- Simple Raid Mode: "None" | "AutoCreateLeader" | "AutoJoinLeader" | "SoloRaid"
         RaidMode = "None",
@@ -266,8 +268,6 @@ local function getDefaultConfig()
         AutoRetry = false,
         AutoReviveToken = false,
         AutoGiveUp = true,
-        AutoHoldUI = false,
-        HoldSeconds = 10,
         AutoRoll = false,
         RollBanner = "cloverrivals",
         RollCount = 50,
@@ -456,10 +456,6 @@ local function safeInvoke(rf, ...)
     while not done and (os.clock() - t) < 10 and isAlive() do task.wait(0.05) end
     return result
 end
-
--- Auto Hold UI state for the Revive prompt:
---   0 = no prompt on screen, >0 = held since (os.clock), -1 = already released for this prompt
-local HoldState = { revive = 0 }
 
 local function invokeConfiguredRoll()
     if not RollFunc then return nil end
@@ -776,13 +772,16 @@ buildMainUI = function()
     uiScale.Scale = effectiveScale(Config.UIScale or 1.25)
     uiScale.Parent = MainWin
 
+    local MobileBtn
     local function toggleMainWindow()
         local pop = ScreenGui:FindFirstChild("APL_PopupDrop")
         if pop then pop:Destroy() end
         MainWin.Visible = not MainWin.Visible
+        -- once the hub is revealed, the floating button comes back too (if enabled)
+        if MainWin.Visible and MobileBtn then MobileBtn.Visible = (Config.ShowMobileButton ~= false) end
     end
 
-    local MobileBtn = Instance.new("TextButton")
+    MobileBtn = Instance.new("TextButton")
     MobileBtn.Size = UDim2.fromOffset(48, 48)
     MobileBtn.Position = UDim2.new(0, 14, 0.36, 0)
     MobileBtn.BackgroundColor3 = TH.Panel
@@ -797,6 +796,12 @@ buildMainUI = function()
     MobileBtn.Parent = ScreenGui
     AddCorner(MobileBtn, 14)
     AddStroke(MobileBtn, TH.Gold, 1.6, 0.25)
+
+    -- Auto Hold UI: after a crash/restart the game UI stays clean, the hub is hidden until you reveal it
+    if Config.StartHidden ~= false then
+        MainWin.Visible = false
+        if Config.StartHiddenButton ~= false then MobileBtn.Visible = false end
+    end
 
     do
         local dragging, moved, startPos, startInput
@@ -1358,25 +1363,6 @@ buildMainUI = function()
         MakeToggle(card, ord, "Auto Retry on Defeat", Config.AutoRetry, function(v) Config.AutoRetry = v end)
         MakeToggle(card, ord, "Auto Use Revive Tokens", Config.AutoReviveToken, function(v) Config.AutoReviveToken = v end)
         MakeToggle(card, ord, "Auto Give Up (No Token)", Config.AutoGiveUp, function(v) Config.AutoGiveUp = v end)
-        MakeToggle(card, ord, "Auto Hold UI (Freeze Revive Timer)", Config.AutoHoldUI, function(v)
-            Config.AutoHoldUI = v
-            if not v and HoldState.revive > 0 then
-                HoldState.revive = 0
-                task.spawn(function() safeInvoke(ReviveFunc, "unhold") end)
-            end
-        end)
-        MakeChoiceRow(card, ord, "Hold For", { "5s", "10s", "20s" }, tostring(Config.HoldSeconds) .. "s", function(v)
-            Config.HoldSeconds = tonumber(v:match("%d+")) or 10
-        end)
-        MakeActionBtn(card, ord, "Hold Revive Timer Now", TH.Cyan, function()
-            safeInvoke(ReviveFunc, "hold")
-            setStatus("Revive timer held")
-        end)
-        MakeActionBtn(card, ord, "Release Hold (Unhold)", TH.Green, function()
-            safeInvoke(ReviveFunc, "unhold")
-            HoldState.revive = 0
-            setStatus("Revive timer released")
-        end)
         MakeToggle(card, ord, "Auto Summon (Roll)", Config.AutoRoll, function(v) Config.AutoRoll = v end)
         MakeDropdownRow(card, ord, "Roll Banner", function()
             return RollBannersList
@@ -1408,6 +1394,12 @@ buildMainUI = function()
         end)
         MakeToggle(card, ord, "Show Mobile Floating Button (APL)", Config.ShowMobileButton ~= false, function(v)
             Config.ShowMobileButton = v MobileBtn.Visible = v
+        end)
+        MakeToggle(card, ord, "Auto Hold UI (Start Hidden After Restart)", Config.StartHidden ~= false, function(v)
+            Config.StartHidden = v
+        end)
+        MakeToggle(card, ord, "Hold: Also Hide APL Button At Start", Config.StartHiddenButton ~= false, function(v)
+            Config.StartHiddenButton = v
         end)
         local listening = false
         local keyBtn = MakeActionBtn(card, ord, "PC Hide/Show Key: " .. tostring(Config.ToggleKeybind or "RightShift"), TH.Gold, function(b)
@@ -1666,36 +1658,16 @@ task.spawn(function()
                 end
             end
             if isReviveVisible() then
-                -- Auto Hold UI: freeze the revive timer for a limited time, then release and decide as usual
-                local holding = false
-                if Config.AutoHoldUI and HoldState.revive ~= -1 then
-                    if HoldState.revive == 0 then
-                        HoldState.revive = os.clock()
-                        safeInvoke(ReviveFunc, "hold")
-                        markProgress("revive_hold")
-                    end
-                    holding = (os.clock() - HoldState.revive) < (tonumber(Config.HoldSeconds) or 10)
+                local tokens = tonumber(d.reviveTokens or d.tokens or 0) or 0
+                if Config.AutoReviveToken and tokens > Config.ReviveTokenReserve and RuntimeState.RevivesUsed < Config.ReviveSessionLimit then
+                    local res = safeInvoke(ReviveFunc, "token")
+                    if res and res.ok then RuntimeState.RevivesUsed += 1 markProgress("revive_token") end
+                elseif Config.AutoRetry then
+                    local res = safeInvoke(ReviveFunc, "again")
+                    if res and res.ok then markProgress("revive_retry") end
+                elseif Config.AutoGiveUp then
+                    safeInvoke(ReviveFunc, "giveup")
                 end
-
-                if not holding then
-                    if HoldState.revive > 0 then
-                        safeInvoke(ReviveFunc, "unhold")
-                    end
-                    HoldState.revive = -1 -- don't hold this same prompt again
-
-                    local tokens = tonumber(d.reviveTokens or d.tokens or 0) or 0
-                    if Config.AutoReviveToken and tokens > Config.ReviveTokenReserve and RuntimeState.RevivesUsed < Config.ReviveSessionLimit then
-                        local res = safeInvoke(ReviveFunc, "token")
-                        if res and res.ok then RuntimeState.RevivesUsed += 1 markProgress("revive_token") end
-                    elseif Config.AutoRetry then
-                        local res = safeInvoke(ReviveFunc, "again")
-                        if res and res.ok then markProgress("revive_retry") end
-                    elseif Config.AutoGiveUp then
-                        safeInvoke(ReviveFunc, "giveup")
-                    end
-                end
-            else
-                HoldState.revive = 0
             end
             if Config.AutoRoll and RollFunc then
                 local res = invokeConfiguredRoll()
