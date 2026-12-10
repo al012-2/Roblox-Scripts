@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Clean & Simple Raid Hub (Final + Members Refresh)
+-- Anime Pixel Legends | Clean & Simple Raid Hub (Banner + Target Roll Fix)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -151,6 +151,70 @@ local function getRaidOnlyList()
 end
 
 local RaidOnlyKeys = getRaidOnlyList()
+
+local TARGET_ROLL_KEYS = {
+    elias = true,
+}
+
+local function getRollBannersList()
+    local out, seen = {}, {}
+    local function addBanner(val, lbl)
+        local key = tostring(val or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if key == "" or seen[key] then return end
+        seen[key] = true
+        out[#out + 1] = {
+            label = lbl and (tostring(lbl) .. " (" .. key .. ")") or key,
+            value = key,
+        }
+    end
+
+    addBanner("cloverrivals", "Limited: Clover Rivals")
+    addBanner("standard", "Standard")
+    addBanner("elias", "Target: Elias")
+
+    for _, modChild in ipairs(Shared:GetChildren()) do
+        if modChild:IsA("ModuleScript") and modChild.Name:lower():find("summon", 1, true) then
+            pcall(function()
+                local m = require(modChild)
+                if type(m) == "table" then
+                    if type(m.Banners) == "table" then
+                        for k, v in pairs(m.Banners) do
+                            if type(v) == "table" then
+                                addBanner(v.id or k, v.name or k)
+                            else
+                                addBanner(k, tostring(v))
+                            end
+                        end
+                    end
+                    if type(m.List) == "table" then
+                        for _, item in ipairs(m.List) do
+                            if type(item) == "table" then
+                                addBanner(item.id or item.key or item.banner, item.name)
+                            elseif type(item) == "string" then
+                                addBanner(item, item)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+
+    return out
+end
+
+local RollBannersList = getRollBannersList()
+
+local function invokeConfiguredRoll()
+    if not RollFunc then return nil end
+    local count = tonumber(Config.RollCount) or 50
+    local mode = tostring(Config.RollMode or "normal")
+    local sel = tostring(Config.RollBanner or "cloverrivals")
+    if TARGET_ROLL_KEYS[sel:lower()] then
+        return safeInvoke(RollFunc, count, nil, nil, sel, mode)
+    end
+    return safeInvoke(RollFunc, count, sel, nil, nil, mode)
+end
 
 -- ==================== Config Manager ====================
 local ConfigFolder = "APL_SmartHub_Configs"
@@ -1176,6 +1240,12 @@ buildMainUI = function()
         MakeToggle(card, ord, "Auto Use Revive Tokens", Config.AutoReviveToken, function(v) Config.AutoReviveToken = v end)
         MakeToggle(card, ord, "Auto Give Up (No Token)", Config.AutoGiveUp, function(v) Config.AutoGiveUp = v end)
         MakeToggle(card, ord, "Auto Summon (Roll)", Config.AutoRoll, function(v) Config.AutoRoll = v end)
+        MakeDropdownRow(card, ord, "Roll Banner", function()
+            return RollBannersList
+        end, tostring(Config.RollBanner or "cloverrivals"), function(val, lbl, btn)
+            Config.RollBanner = tostring(val)
+            btn.Text = "  " .. lbl .. "  ▾"
+        end)
         MakeChoiceRow(card, ord, "Roll Count", { "1", "10", "50" }, tostring(Config.RollCount), function(v) Config.RollCount = tonumber(v) or 50 end)
         MakeChoiceRow(card, ord, "Roll Mode", { "normal", "free" }, tostring(Config.RollMode), function(v) Config.RollMode = tostring(v) end)
     end
@@ -1429,7 +1499,7 @@ task.spawn(function()
                 end
             end
             if Config.AutoRoll and RollFunc then
-                local res = safeInvoke(RollFunc, Config.RollCount or 50, Config.RollBanner or "cloverrivals", nil, nil, Config.RollMode or "normal")
+                local res = invokeConfiguredRoll()
                 if res and res.ok then markProgress("rolled_" .. tostring(Config.RollCount)) end
             end
         end
