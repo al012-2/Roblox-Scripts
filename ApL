@@ -66,6 +66,25 @@ local ClaimFunc = Remotes:WaitForChild("Claim")
 local GuildFunc = Remotes:WaitForChild("Guild")
 local PetFunc = Remotes:WaitForChild("Pet", 10)
 local RollFunc = Remotes:WaitForChild("Roll", 10)
+local PartyEv = Remotes:WaitForChild("Party", 10)
+
+-- Roster of the CURRENT raid party, pushed by the server (Remotes.Party -> "party", { id, members = {...} })
+local PartyState = { ids = {}, names = {}, count = 0, at = 0, id = nil }
+if PartyEv and PartyEv:IsA("RemoteEvent") then
+    bindGlobal(PartyEv.OnClientEvent:Connect(function(kind, data)
+        if kind ~= "party" or type(data) ~= "table" or type(data.members) ~= "table" then return end
+        local ids, names, c = {}, {}, 0
+        for _, m in pairs(data.members) do
+            if type(m) == "table" then
+                c += 1
+                if m.id ~= nil then ids[tonumber(m.id) or m.id] = true end
+                if m.name ~= nil then names[tostring(m.name):lower()] = true end
+            end
+        end
+        PartyState.ids, PartyState.names, PartyState.count = ids, names, c
+        PartyState.at, PartyState.id = os.clock(), data.id
+    end))
+end
 
 local RaidModule = require(Shared:WaitForChild("Raid"))
 local StoryModule = require(Shared:WaitForChild("Story"))
@@ -528,95 +547,24 @@ local function pressLeaveRaidButton()
     return false
 end
 
--- Members who ARE in the server but are NOT in the raid (not shown in the top HUD bar).
--- Members that are outside the server are ignored here (the raid keeps going without them).
+-- Members who ARE in the server but are NOT in the current raid party.
+-- Reads the roster the server sends (Remotes.Party), not the screen.
+-- Members outside the server are ignored here (the raid keeps going without them).
 local function getDroppedMembersInRaid()
     if Config.RaidMode == "SoloRaid" or #Config.Members == 0 then return {} end
+    -- no fresh roster from the server (not in a raid) -> nothing to judge
+    if PartyState.count == 0 or (os.clock() - PartyState.at) > 8 then return {} end
+
     local dropped = {}
-
-    -- Scan the top HUD bar: one label per party member (long names are cut off).
-    --    Labels are matched one-to-one with players, so names that are prefixes of each other still work.
-    do
-        local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        local rb = pgui and pgui:FindFirstChild("RollBrawl")
-        if rb then
-            local labels, seenLbl = {}, {}
-            for _, obj in ipairs(rb:GetDescendants()) do
-                if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and isEffectivelyVisible(obj) then
-                    local txt = tostring(obj.Text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
-                    if #txt >= 4 and #txt <= 24 and not txt:find("%s") then
-                        local k = txt .. "|" .. tostring(obj.Parent)
-                        if not seenLbl[k] then
-                            seenLbl[k] = true
-                            labels[#labels + 1] = txt
-                        end
-                    end
-                end
-            end
-
-            -- a label belongs to a player if it is a prefix of their name / display name
-            local function nameKeys(plrName)
-                local keys = { plrName:lower() }
-                local plr = Players:FindFirstChild(plrName)
-                if plr and plr.DisplayName and plr.DisplayName ~= "" then
-                    keys[#keys + 1] = plr.DisplayName:lower()
-                end
-                return keys
-            end
-            local function labelMatches(label, plrName)
-                for _, key in ipairs(nameKeys(plrName)) do
-                    if #label <= #key and key:sub(1, #label) == label then return true end
-                end
-                return false
-            end
-
-            local people = { LocalPlayer.Name }
-            for _, name in ipairs(Config.Members) do
-                if name ~= "" and name ~= LocalPlayer.Name and Players:FindFirstChild(name) then
-                    people[#people + 1] = name
-                end
-            end
-
-            -- candidates per person, then maximum one-to-one matching (augmenting paths)
-            local cands = {}
-            for _, person in ipairs(people) do
-                local list = {}
-                for i, lbl in ipairs(labels) do
-                    if labelMatches(lbl, person) then list[#list + 1] = i end
-                end
-                cands[person] = list
-            end
-
-            local ownerOfLabel = {}
-            local function tryAssign(person, seen)
-                for _, i in ipairs(cands[person]) do
-                    if not seen[i] then
-                        seen[i] = true
-                        if not ownerOfLabel[i] or tryAssign(ownerOfLabel[i], seen) then
-                            ownerOfLabel[i] = person
-                            return true
-                        end
-                    end
-                end
-                return false
-            end
-
-            local matched = {}
-            for _, person in ipairs(people) do -- leader (you) first
-                matched[person] = tryAssign(person, {})
-            end
-
-            -- only trust the bar when our own name is visible in it
-            if matched[LocalPlayer.Name] then
-                for _, name in ipairs(Config.Members) do
-                    if name ~= "" and name ~= LocalPlayer.Name and Players:FindFirstChild(name) and not matched[name] then
-                        dropped[#dropped + 1] = name
-                    end
-                end
+    for _, name in ipairs(Config.Members) do
+        if name ~= "" and name ~= LocalPlayer.Name then
+            local plr = Players:FindFirstChild(name)
+            if plr then
+                local inParty = PartyState.ids[plr.UserId] or PartyState.names[plr.Name:lower()]
+                if not inParty then dropped[#dropped + 1] = name end
             end
         end
     end
-
     return dropped
 end
 
