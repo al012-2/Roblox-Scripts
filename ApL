@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (Keep raidAuto ON + Party Leave)
+-- Anime Pixel Legends | Fast AFK Raid Hub (Keep raidAuto ON + Party Leave + Auto Hold UI)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -226,7 +226,6 @@ local function getDefaultConfig()
         UIScale = 1.25,
         ToggleKeybind = "RightShift",
         ShowMobileButton = true,
-        AutoHoldUI = false,
 
         -- Simple Raid Mode: "None" | "AutoCreateLeader" | "AutoJoinLeader" | "SoloRaid"
         RaidMode = "None",
@@ -267,6 +266,8 @@ local function getDefaultConfig()
         AutoRetry = false,
         AutoReviveToken = false,
         AutoGiveUp = true,
+        AutoHoldUI = false,
+        HoldSeconds = 10,
         AutoRoll = false,
         RollBanner = "cloverrivals",
         RollCount = 50,
@@ -455,6 +456,10 @@ local function safeInvoke(rf, ...)
     while not done and (os.clock() - t) < 10 and isAlive() do task.wait(0.05) end
     return result
 end
+
+-- Auto Hold UI state for the Revive prompt:
+--   0 = no prompt on screen, >0 = held since (os.clock), -1 = already released for this prompt
+local HoldState = { revive = 0 }
 
 local function invokeConfiguredRoll()
     if not RollFunc then return nil end
@@ -771,31 +776,11 @@ buildMainUI = function()
     uiScale.Scale = effectiveScale(Config.UIScale or 1.25)
     uiScale.Parent = MainWin
 
-    local function setWindowVisible(vis)
+    local function toggleMainWindow()
         local pop = ScreenGui:FindFirstChild("APL_PopupDrop")
         if pop then pop:Destroy() end
-        if MainWin and MainWin.Parent then
-            MainWin.Visible = (vis == true)
-        end
+        MainWin.Visible = not MainWin.Visible
     end
-
-    local function toggleMainWindow()
-        if Config.AutoHoldUI and not Config.Paused then
-            setWindowVisible(true)
-            return
-        end
-        setWindowVisible(not MainWin.Visible)
-    end
-
-    -- Auto Hold UI loop: keeps MainWin visible whenever AutoHoldUI is enabled
-    task.spawn(function()
-        while isAlive() and ScreenGui.Parent do
-            if Config.AutoHoldUI and not Config.Paused and MainWin and MainWin.Parent and not MainWin.Visible then
-                MainWin.Visible = true
-            end
-            task.wait(0.2)
-        end
-    end)
 
     local MobileBtn = Instance.new("TextButton")
     MobileBtn.Size = UDim2.fromOffset(48, 48)
@@ -1373,6 +1358,25 @@ buildMainUI = function()
         MakeToggle(card, ord, "Auto Retry on Defeat", Config.AutoRetry, function(v) Config.AutoRetry = v end)
         MakeToggle(card, ord, "Auto Use Revive Tokens", Config.AutoReviveToken, function(v) Config.AutoReviveToken = v end)
         MakeToggle(card, ord, "Auto Give Up (No Token)", Config.AutoGiveUp, function(v) Config.AutoGiveUp = v end)
+        MakeToggle(card, ord, "Auto Hold UI (Freeze Revive Timer)", Config.AutoHoldUI, function(v)
+            Config.AutoHoldUI = v
+            if not v and HoldState.revive > 0 then
+                HoldState.revive = 0
+                task.spawn(function() safeInvoke(ReviveFunc, "unhold") end)
+            end
+        end)
+        MakeChoiceRow(card, ord, "Hold For", { "5s", "10s", "20s" }, tostring(Config.HoldSeconds) .. "s", function(v)
+            Config.HoldSeconds = tonumber(v:match("%d+")) or 10
+        end)
+        MakeActionBtn(card, ord, "Hold Revive Timer Now", TH.Cyan, function()
+            safeInvoke(ReviveFunc, "hold")
+            setStatus("Revive timer held")
+        end)
+        MakeActionBtn(card, ord, "Release Hold (Unhold)", TH.Green, function()
+            safeInvoke(ReviveFunc, "unhold")
+            HoldState.revive = 0
+            setStatus("Revive timer released")
+        end)
         MakeToggle(card, ord, "Auto Summon (Roll)", Config.AutoRoll, function(v) Config.AutoRoll = v end)
         MakeDropdownRow(card, ord, "Roll Banner", function()
             return RollBannersList
@@ -1402,10 +1406,6 @@ buildMainUI = function()
             Tween(uiScale, { Scale = effectiveScale(Config.UIScale) }, 0.14)
             scaleBtn.Text = tostring(pct) .. "%"
         end)
-        MakeToggle(card, ord, "Auto Hold UI (Keep Open)", Config.AutoHoldUI == true, function(v)
-            Config.AutoHoldUI = v
-            if v and not Config.Paused then setWindowVisible(true) end
-        end)
         MakeToggle(card, ord, "Show Mobile Floating Button (APL)", Config.ShowMobileButton ~= false, function(v)
             Config.ShowMobileButton = v MobileBtn.Visible = v
         end)
@@ -1415,18 +1415,16 @@ buildMainUI = function()
         end)
         trackConn(UserInputService.InputBegan:Connect(function(inp, gp)
             if not isAlive() then return end
-            if inp.UserInputType == Enum.UserInputType.Keyboard then
-                if listening then
-                    listening = false
-                    Config.ToggleKeybind = inp.KeyCode.Name
-                    saveConfigProfile()
-                    keyBtn.Text = "PC Hide/Show Key: " .. Config.ToggleKeybind
-                    keyBtn.TextColor3 = TH.Gold
-                    return
-                end
-                if inp.KeyCode.Name == (Config.ToggleKeybind or "RightShift") then
-                    toggleMainWindow()
-                end
+            if listening and inp.UserInputType == Enum.UserInputType.Keyboard then
+                listening = false
+                Config.ToggleKeybind = inp.KeyCode.Name
+                saveConfigProfile()
+                keyBtn.Text = "PC Hide/Show Key: " .. Config.ToggleKeybind
+                keyBtn.TextColor3 = TH.Gold
+                return
+            end
+            if not gp and inp.UserInputType == Enum.UserInputType.Keyboard and inp.KeyCode.Name == (Config.ToggleKeybind or "RightShift") then
+                toggleMainWindow()
             end
         end))
     end
@@ -1668,16 +1666,36 @@ task.spawn(function()
                 end
             end
             if isReviveVisible() then
-                local tokens = tonumber(d.reviveTokens or d.tokens or 0) or 0
-                if Config.AutoReviveToken and tokens > Config.ReviveTokenReserve and RuntimeState.RevivesUsed < Config.ReviveSessionLimit then
-                    local res = safeInvoke(ReviveFunc, "token")
-                    if res and res.ok then RuntimeState.RevivesUsed += 1 markProgress("revive_token") end
-                elseif Config.AutoRetry then
-                    local res = safeInvoke(ReviveFunc, "again")
-                    if res and res.ok then markProgress("revive_retry") end
-                elseif Config.AutoGiveUp then
-                    safeInvoke(ReviveFunc, "giveup")
+                -- Auto Hold UI: freeze the revive timer for a limited time, then release and decide as usual
+                local holding = false
+                if Config.AutoHoldUI and HoldState.revive ~= -1 then
+                    if HoldState.revive == 0 then
+                        HoldState.revive = os.clock()
+                        safeInvoke(ReviveFunc, "hold")
+                        markProgress("revive_hold")
+                    end
+                    holding = (os.clock() - HoldState.revive) < (tonumber(Config.HoldSeconds) or 10)
                 end
+
+                if not holding then
+                    if HoldState.revive > 0 then
+                        safeInvoke(ReviveFunc, "unhold")
+                    end
+                    HoldState.revive = -1 -- don't hold this same prompt again
+
+                    local tokens = tonumber(d.reviveTokens or d.tokens or 0) or 0
+                    if Config.AutoReviveToken and tokens > Config.ReviveTokenReserve and RuntimeState.RevivesUsed < Config.ReviveSessionLimit then
+                        local res = safeInvoke(ReviveFunc, "token")
+                        if res and res.ok then RuntimeState.RevivesUsed += 1 markProgress("revive_token") end
+                    elseif Config.AutoRetry then
+                        local res = safeInvoke(ReviveFunc, "again")
+                        if res and res.ok then markProgress("revive_retry") end
+                    elseif Config.AutoGiveUp then
+                        safeInvoke(ReviveFunc, "giveup")
+                    end
+                end
+            else
+                HoldState.revive = 0
             end
             if Config.AutoRoll and RollFunc then
                 local res = invokeConfiguredRoll()
