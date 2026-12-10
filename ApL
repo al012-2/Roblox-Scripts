@@ -771,20 +771,19 @@ buildMainUI = function()
     uiScale.Scale = effectiveScale(Config.UIScale or 1.25)
     uiScale.Parent = MainWin
 
+    local manualHidden = false
+
     local function toggleMainWindow()
-        if Config.AutoHoldUI and not Config.Paused then
-            MainWin.Visible = true
-            return
-        end
         local pop = ScreenGui:FindFirstChild("APL_PopupDrop")
         if pop then pop:Destroy() end
         MainWin.Visible = not MainWin.Visible
+        manualHidden = not MainWin.Visible
     end
 
-    -- Auto Hold UI loop: keeps MainWin visible when enabled
+    -- Auto Hold UI loop: restores MainWin only if hidden externally while not manually hidden
     task.spawn(function()
-        while isAlive() and ScreenGui.Parent == ScreenGui do
-            if Config.AutoHoldUI and not Config.Paused and MainWin and MainWin.Parent and not MainWin.Visible then
+        while isAlive() and ScreenGui.Parent do
+            if Config.AutoHoldUI and not Config.Paused and not manualHidden and MainWin and MainWin.Parent and not MainWin.Visible then
                 MainWin.Visible = true
             end
             task.wait(0.35)
@@ -1398,7 +1397,7 @@ buildMainUI = function()
         end)
         MakeToggle(card, ord, "Auto Hold UI (Keep Open)", Config.AutoHoldUI == true, function(v)
             Config.AutoHoldUI = v
-            if v then MainWin.Visible = true end
+            if v and not manualHidden then MainWin.Visible = true end
         end)
         MakeToggle(card, ord, "Show Mobile Floating Button (APL)", Config.ShowMobileButton ~= false, function(v)
             Config.ShowMobileButton = v MobileBtn.Visible = v
