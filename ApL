@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (Lobby Unequip + Rush Priority + Gear/Pet/Crest)
+-- Anime Pixel Legends | Fast AFK Raid Hub (Final: Lobby Unequip + Smart Rush Sync + Gear/Pet/Crest)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -264,7 +264,7 @@ local function getDefaultConfig()
 
         -- Boss Rush
         AutoBossRush = false,
-        RushId = (BossRushModule.Rushes and BossRushModule.Rushes[1] and BossRushModule.Rushes[1].id) or "tailed",
+        RushId = (BossRushModule.Rushes and BossRushModule.Rushes[1] and BossRushModule.Rushes[1].id) or "bijuu",
         RushBankAfter = 5,
         RushPowerGate = true,
         RushPriorityOverRaid = false,
@@ -294,12 +294,11 @@ local function getDefaultConfig()
         AutoClaimAll = false,
         AutoOpenLootBags = false,
         AutoHatchBeastEggs = false,
-        AutoSellTrashGear = false,
-        GearKeepMinRarity = "Secret",
-        AutoLimitBreakGear = false,
+        AutoUpgradeGear = false,
         AutoReforgeGear = false,
-        AutoEquipBestPet = false,
+        ReforgeTargetGrade = "S", -- "A" | "S"
         AutoRollCrests = false,
+        CrestTargetTier = 5,      -- 4 | 5
     }
 end
 
@@ -319,7 +318,7 @@ local RuntimeState = {
     StoryActive = false,
     StoryRounds = 0,
     RushActive = false,
-    RushAutoOff = false,
+    LastRushAutoMode = nil,
     WantBossRush = false,
     LastRushRunAt = 0,
     LastWbAt = 0,
@@ -446,7 +445,7 @@ local function applyShareCode(code)
             n += 1
         end
     end
-    RuntimeState.StoryActive, RuntimeState.RushActive, RuntimeState.RushAutoOff, RuntimeState.WantBossRush = false, false, false, false
+    RuntimeState.StoryActive, RuntimeState.RushActive, RuntimeState.LastRushAutoMode, RuntimeState.WantBossRush = false, false, nil, false
     saveConfigProfile()
     pcall(function()
         SettingRemote:FireServer("auto", Config.GameAutoBattle)
@@ -1521,7 +1520,8 @@ buildMainUI = function()
     do
         local card, ord = MakeCard(BossesPage, "Boss Rush & World Boss")
         MakeToggle(card, ord, "Enable Auto Boss Rush", Config.AutoBossRush, function(v)
-            Config.AutoBossRush = v RuntimeState.RushActive = false if v then markProgress("rush_enabled") else RuntimeState.WantBossRush = false end
+            Config.AutoBossRush = v RuntimeState.RushActive = false RuntimeState.LastRushAutoMode = nil
+            if v then markProgress("rush_enabled") else RuntimeState.WantBossRush = false end
         end)
         MakeToggle(card, ord, "Priority: Leave Raid for Boss Rush", Config.RushPriorityOverRaid, function(v)
             Config.RushPriorityOverRaid = v
@@ -1574,14 +1574,13 @@ buildMainUI = function()
         MakeToggle(card, ord, "Auto Open World & Guild Loot Bags", Config.AutoOpenLootBags, function(v) Config.AutoOpenLootBags = v end)
         MakeActionBtn(card, ord, "Equip Saved Team Manually", TH.Green, function() equipSavedTeam(false) end)
 
-        local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest")
-        MakeToggle(gCard, gOrd, "Auto Sell Trash Gear (When Bag Full)", Config.AutoSellTrashGear, function(v) Config.AutoSellTrashGear = v end)
-        MakeChoiceRow(gCard, gOrd, "Keep Gear", { "Mythic", "Secret" }, Config.GearKeepMinRarity, function(v) Config.GearKeepMinRarity = v end)
-        MakeToggle(gCard, gOrd, "Auto Limit Break Gear", Config.AutoLimitBreakGear, function(v) Config.AutoLimitBreakGear = v end)
-        MakeToggle(gCard, gOrd, "Auto Reforge Gear (Spare Ore)", Config.AutoReforgeGear, function(v) Config.AutoReforgeGear = v end)
+        local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest (Cobalt Verified)")
+        MakeToggle(gCard, gOrd, "Auto Upgrade Equipped Gear", Config.AutoUpgradeGear, function(v) Config.AutoUpgradeGear = v end)
+        MakeToggle(gCard, gOrd, "Auto Reforge Equipped Gear", Config.AutoReforgeGear, function(v) Config.AutoReforgeGear = v end)
+        MakeChoiceRow(gCard, gOrd, "Reforge Grade", { "A", "S" }, tostring(Config.ReforgeTargetGrade or "S"), function(v) Config.ReforgeTargetGrade = tostring(v) end)
+        MakeToggle(gCard, gOrd, "Auto Roll Team Crests", Config.AutoRollCrests, function(v) Config.AutoRollCrests = v end)
+        MakeChoiceRow(gCard, gOrd, "Crest Tier", { "4", "5" }, tostring(Config.CrestTargetTier or 5), function(v) Config.CrestTargetTier = tonumber(v) or 5 end)
         MakeToggle(gCard, gOrd, "Auto Hatch Beast Eggs", Config.AutoHatchBeastEggs, function(v) Config.AutoHatchBeastEggs = v end)
-        MakeToggle(gCard, gOrd, "Auto Equip Best Pet", Config.AutoEquipBestPet, function(v) Config.AutoEquipBestPet = v end)
-        MakeToggle(gCard, gOrd, "Auto Roll Crests (Smart Pity)", Config.AutoRollCrests, function(v) Config.AutoRollCrests = v end)
     end
 
     -- ==================== 6. UI & Keys Tab ====================
@@ -1722,7 +1721,7 @@ end
 
 -- ==================== Automation Loops ====================
 
--- 1) Fast Raid Loop (Lobby Unequip + Always keep raidAuto ON + Party Leave + Boss Rush Priority)
+-- 1) Fast Raid Loop (Lobby Unequip + Always keep raidAuto ON + Party Leave + Boss Rush Priority + Member Sync)
 task.spawn(function()
     local dropConfirmCount = 0
     while isAlive() do
@@ -1827,6 +1826,8 @@ task.spawn(function()
             elseif Config.RaidMode == "AutoJoinLeader" then
                 local leaderPlr = Players:FindFirstChild(Config.LeaderName)
                 local pid = leaderPlr and findLeaderPartyId(Config.LeaderName) or nil
+                local hasFreshParty = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
+                local leaderInMyParty = leaderPlr and (PartyState.ids[leaderPlr.UserId] or PartyState.names[leaderPlr.Name:lower()])
 
                 if not leaderPlr then
                     if inFight or RuntimeState.InActiveParty then
@@ -1837,6 +1838,17 @@ task.spawn(function()
                     end
                     equipSavedTeam(true)
                     markProgress("waiting_leader_online")
+                elseif inFight and hasFreshParty and (os.clock() - RuntimeState.FightStartedAt) > 6 and not leaderInMyParty then
+                    setStatus("Leader left raid -> Leaving & equipping team!")
+                    leaveRaidNow()
+                    equipSavedTeam(true)
+                    if Config.AutoBossRush and Config.RushPriorityOverRaid then
+                        local cdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
+                        if (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec then
+                            RuntimeState.WantBossRush = true
+                        end
+                    end
+                    markProgress("leader_left_sync")
                 elseif inFight and pid ~= nil then
                     setStatus("Leader opened new room -> Leave Raid to join!")
                     leaveRaidNow()
@@ -1889,10 +1901,6 @@ task.spawn(function()
             local d, myPower, acted = getPlayerData(), getTeamPower(), false
             isRaidUiActive()
             if Config.AutoBossRush and RuntimeState.RushActive then refreshCachedGuis(2) end
-            if Config.AutoBossRush and not RuntimeState.RushAutoOff then
-                RuntimeState.RushAutoOff = true
-                pcall(function() SettingRemote:FireServer("opt", { "rushAuto", false }) end)
-            end
 
             if Config.AutoWorldBoss then
                 local wb = safeInvoke(WorldBossFunc, "view")
@@ -1906,6 +1914,16 @@ task.spawn(function()
             if Config.AutoBossRush and not acted then
                 local rushInfo = BossRushModule.Rush and BossRushModule.Rush(Config.RushId)
                 if rushInfo then
+                    local totalBosses = (type(rushInfo.bosses) == "table" and #rushInfo.bosses) or 10
+                    local lastRec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, totalBosses)) or 0
+                    local canFullClear = (Config.RushBankAfter >= totalBosses) and ((not Config.RushPowerGate) or (myPower >= lastRec))
+
+                    -- Smart rushAuto: ON for strong full-clear accounts, OFF for weak/banking accounts
+                    if RuntimeState.LastRushAutoMode ~= canFullClear then
+                        RuntimeState.LastRushAutoMode = canFullClear
+                        pcall(function() SettingRemote:FireServer("opt", { "rushAuto", canFullClear }) end)
+                    end
+
                     local cdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
                     local cdReady = (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec
 
@@ -1916,7 +1934,7 @@ task.spawn(function()
 
                     if not RuntimeState.WasInRaidFight and (not Config.RushPriorityOverRaid or RuntimeState.WantBossRush or RuntimeState.RushActive) then
                         local nextIdx = ((d.rush and d.rush[Config.RushId]) or 0) + 1
-                        local rec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, math.min(nextIdx, #rushInfo.bosses))) or 0
+                        local rec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, math.min(nextIdx, totalBosses))) or 0
                         local mustBank = nextIdx > Config.RushBankAfter or (Config.RushPowerGate and myPower < rec)
                         local rushRes = isResultOpen("rush")
                         if rushRes and not RuntimeState.RushActive then RuntimeState.RushActive = true end
@@ -2034,11 +2052,13 @@ task.spawn(function()
     end
 end)
 
--- 5) Gear, Pet & Crest Loop
+-- 5) Gear, Pet & Crest Loop (Cobalt Verified)
 task.spawn(function()
     while isAlive() do
         if not Config.Paused then
-            -- Pet: Hatch Beast Eggs
+            local d = getPlayerData()
+
+            -- 1. Pet: Hatch Beast Eggs
             if Config.AutoHatchBeastEggs and PetFunc then
                 for _ = 1, 10 do
                     local res = safeInvoke(PetFunc, "beast", 1, nil)
@@ -2051,20 +2071,41 @@ task.spawn(function()
                 end
             end
 
-            -- Gear & Crest hooks (ready to fill with exact SimpleSpy args)
-            if GearFunc then
-                if Config.AutoSellTrashGear then
-                    -- safeInvoke(GearFunc, "sellTrash", Config.GearKeepMinRarity)
-                end
-                if Config.AutoLimitBreakGear then
-                    -- safeInvoke(GearFunc, "limitBreak", itemId)
-                end
-                if Config.AutoReforgeGear then
-                    -- safeInvoke(GearFunc, "reforge", itemId)
+            -- 2. Gear: Upgrade & Auto Reforge on Equipped Team Gear
+            if GearFunc and type(d.team) == "table" and type(d.equip) == "table" then
+                for _, charId in ipairs(d.team) do
+                    local eq = d.equip[charId]
+                    if type(eq) == "table" then
+                        for slotIdx = 1, 4 do
+                            local gearId = eq[slotIdx]
+                            if type(gearId) == "string" and gearId ~= "" then
+                                if Config.AutoUpgradeGear then
+                                    local res = safeInvoke(GearFunc, "upgrade", gearId)
+                                    if res and res.ok then markProgress("gear_upgrade_" .. gearId) end
+                                    task.wait(0.35)
+                                end
+                                if Config.AutoReforgeGear then
+                                    local targetGrade = tostring(Config.ReforgeTargetGrade or "S")
+                                    local res = safeInvoke(GearFunc, "autoreforge", { gearId, targetGrade })
+                                    if res and res.ok then markProgress("gear_reforge_" .. gearId) end
+                                    task.wait(0.35)
+                                end
+                            end
+                        end
+                    end
                 end
             end
-            if Config.AutoRollCrests and CrestFunc then
-                -- safeInvoke(CrestFunc, "roll", targetCharId)
+
+            -- 3. Crest: Auto Roll on Team Units
+            if Config.AutoRollCrests and CrestFunc and type(d.team) == "table" then
+                local tier = tonumber(Config.CrestTargetTier) or 5
+                for _, charId in ipairs(d.team) do
+                    if type(charId) == "string" and charId ~= "" then
+                        local res = safeInvoke(CrestFunc, "auto", { charId, tier })
+                        if res and res.ok then markProgress("crest_auto_" .. charId) end
+                        task.wait(0.5)
+                    end
+                end
             end
         end
         task.wait(10)
