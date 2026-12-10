@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (Fixed Create/Join + Smart Auto-Equip)
+-- Anime Pixel Legends | Fast AFK Raid Hub (v3: Lobby Wait + Fast Join + Smart Auto-Equip)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -208,11 +208,9 @@ local function lookupBonus(map, key, info)
 end
 
 local function detectUnitRole(charKey, info)
+    -- FIX: the mapped role (Tank/Healer/DPS) used to be ignored, so every unit counted as DPS
     local mapped = lookupBonus(UNIT_ROLE_MAP, charKey, info)
-    if mapped == 0 and type(charKey) == "string" then
-        local m = UNIT_ROLE_MAP[normKey(charKey)]
-        if m then return m end
-    end
+    if mapped ~= 0 then return mapped end
     if type(info) == "table" then
         local raw = tostring(info.role or info.class or info.type or ""):lower()
         if raw:find("heal", 1, true) or raw:find("supp", 1, true) then return "Healer" end
@@ -381,6 +379,7 @@ local function getDefaultConfig()
         DifficultyIndex = 2,
         RaidMedalHunt = false,
         AutoVoteLeaderPet = true,
+        LobbyWait = 20, -- seconds the leader keeps the room open for members before Start
 
         -- Smart Auto-Equip & Anti-Overlap
         SmartAutoEquip = true,
@@ -466,6 +465,7 @@ local RuntimeState = {
     LastBestEquipAt = 0,
     DropStrikes = {},
     IgnoredUntil = {},
+    LastList = nil,
 }
 
 local function markProgress(reason)
@@ -681,9 +681,10 @@ local function isRaidUiActive()
         refreshCachedGuis(2)
     end
     local freshParty = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
+    -- the "party exists" fallback only counts as a fight AFTER the lobby wait is over
     local inFight = isEffectivelyVisible(cachedUi.leaveRaid)
         or isEffectivelyVisible(cachedUi.raidHud)
-        or (freshParty and RuntimeState.InActiveParty and (os.clock() - RuntimeState.PartyCreatedAt) > 3.5)
+        or (freshParty and RuntimeState.InActiveParty and (os.clock() - RuntimeState.PartyCreatedAt) > ((tonumber(Config.LobbyWait) or 20) + 4))
     return inFight, isResultOpen("raid")
 end
 
@@ -1140,20 +1141,21 @@ local function createAndStartRaid(isSolo)
         markProgress("raid_created")
 
         if not isSolo and #Config.Members > 0 then
-            setStatus("Waiting for members...")
+            -- keep the room open until every online member is in (or the lobby wait runs out)
+            local lobbyWait = tonumber(Config.LobbyWait) or 20
             local waitStart = os.clock()
-            while (os.clock() - waitStart) < 3.0 and isAlive() do
-                local allIn = true
+            while (os.clock() - waitStart) < lobbyWait and isAlive() do
+                local allIn, inCount, total = true, 0, 0
                 for _, name in ipairs(Config.Members) do
                     local plr = (not isIgnoredMember(name)) and Players:FindFirstChild(name) or nil
                     if plr then
+                        total += 1
                         local inP = PartyState.ids[plr.UserId] or PartyState.names[plr.Name:lower()]
-                        if not inP then
-                            allIn = false
-                            break
-                        end
+                        if inP then inCount += 1 else allIn = false end
                     end
                 end
+                setStatus("Lobby: " .. inCount .. "/" .. total .. " joined (" .. math.floor(lobbyWait - (os.clock() - waitStart)) .. "s left)")
+                markProgress("lobby_waiting")
                 if allIn then break end
                 task.wait(0.25)
             end
@@ -1171,6 +1173,7 @@ end
 
 local function findLeaderPartyId(leaderName)
     local res = safeInvoke(RaidRemote, "list")
+    RuntimeState.LastList = res
     if not (res and type(res.parties) == "table") then return nil end
     local target = tostring(leaderName):lower()
     for _, p in ipairs(res.parties) do
@@ -1925,12 +1928,22 @@ buildMainUI = function()
             btn.Text = "  " .. lbl .. "  v"
         end)
 
+        MakeChoiceRow(setCard, sOrd, "Lobby Wait", { "10s", "20s", "40s" }, tostring(Config.LobbyWait or 20) .. "s", function(v)
+            Config.LobbyWait = tonumber(v:match("%d+")) or 20
+        end)
+
         MakeToggle(setCard, sOrd, "Auto Vote Leader Pet", Config.AutoVoteLeaderPet ~= false, function(v) Config.AutoVoteLeaderPet = v end)
         MakeToggle(setCard, sOrd, "Stop When Awakening Medals Owned", Config.RaidMedalHunt, function(v) Config.RaidMedalHunt = v end)
 
         MakeActionBtn(setCard, sOrd, "Leave Raid Now", TH.Cyan, function()
             leaveRaidNow()
             setStatus("Left Raid")
+        end)
+
+        MakeActionBtn(setCard, sOrd, "Reset Ignored Members", TH.Gold, function()
+            table.clear(RuntimeState.IgnoredUntil)
+            table.clear(RuntimeState.DropStrikes)
+            setStatus("Ignored members cleared")
         end)
     end
 
@@ -2342,29 +2355,15 @@ task.spawn(function()
                         end
                     end
                     markProgress("leader_left_sync")
-                elseif inFight and pid ~= nil then
+                elseif inFight and pid ~= nil and tostring(pid) ~= tostring(PartyState.id) then
                     setStatus("Leader opened new room -> Leave Raid to join!")
                     leaveRaidNow()
                     equipSavedTeam(true)
                 elseif not inFight then
                     if not RuntimeState.InActiveParty then
-                        if pid then
-                            setStatus("Joining " .. Config.LeaderName .. "...")
-                            local res = safeInvoke(RaidRemote, "join", pid, nil)
-                            if isRemoteSuccess(res) then
-                                RuntimeState.InActiveParty = true
-                                RuntimeState.PartyCreatedAt = os.clock()
-                                markProgress("joined_leader")
-                                if Config.AutoSubTeamCycle then
-                                    task.wait(0.25)
-                                    unequipSubTeam(true)
-                                    setStatus("Joined & unequipped! Waiting for Start...")
-                                end
-                            end
-                        else
-                            setStatus("Waiting for " .. Config.LeaderName .. " room...")
-                            markProgress("waiting_leader_room")
-                        end
+                        -- joining is handled by the Fast Join loop (polls every ~0.6s so the short lobby is never missed)
+                        setStatus("Waiting for " .. Config.LeaderName .. " room...")
+                        markProgress("waiting_leader_room")
                     else
                         if Config.AutoSubTeamCycle and not RuntimeState.SubUnequippedForRaid2 then
                             unequipSubTeam(true)
@@ -2383,6 +2382,38 @@ task.spawn(function()
             dropConfirmCount = 0
         end
         task.wait(2.0)
+    end
+end)
+
+-- 1b) Fast Join Loop (members): polls the room list quickly so the leader's lobby is never missed
+task.spawn(function()
+    local lastDbg = 0
+    while isAlive() do
+        if not Config.Paused and Config.RaidMode == "AutoJoinLeader" and not RuntimeState.InActiveParty
+            and not RuntimeState.WasInRaidFight and Players:FindFirstChild(Config.LeaderName) then
+            local pid = findLeaderPartyId(Config.LeaderName)
+            if pid then
+                setStatus("Joining " .. Config.LeaderName .. "...")
+                local res = safeInvoke(RaidRemote, "join", pid, nil)
+                if isRemoteSuccess(res) then
+                    RuntimeState.InActiveParty = true
+                    RuntimeState.PartyCreatedAt = os.clock()
+                    markProgress("joined_leader")
+                    if Config.AutoSubTeamCycle then
+                        task.wait(0.25)
+                        unequipSubTeam(true)
+                    end
+                    setStatus("Joined! Waiting for Start...")
+                end
+            elseif os.clock() - lastDbg > 30 then
+                lastDbg = os.clock()
+                -- helps diagnose how the leader appears in the room list if joining never works
+                pcall(function() print("[APL] raid list:", HttpService:JSONEncode(RuntimeState.LastList or {})) end)
+            end
+            task.wait(0.6)
+        else
+            task.wait(1)
+        end
     end
 end)
 
