@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Clean & Simple Raid Hub (Banner + Target Roll Fix)
+-- Anime Pixel Legends | Fast Synced Raid Hub (Always raidAuto + Leave + Vote)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -151,10 +151,7 @@ local function getRaidOnlyList()
 end
 
 local RaidOnlyKeys = getRaidOnlyList()
-
-local TARGET_ROLL_KEYS = {
-    elias = true,
-}
+local TARGET_ROLL_KEYS = { elias = true }
 
 local function getRollBannersList()
     local out, seen = {}, {}
@@ -167,11 +164,9 @@ local function getRollBannersList()
             value = key,
         }
     end
-
     addBanner("cloverrivals", "Limited: Clover Rivals")
     addBanner("standard", "Standard")
     addBanner("elias", "Target: Elias")
-
     for _, modChild in ipairs(Shared:GetChildren()) do
         if modChild:IsA("ModuleScript") and modChild.Name:lower():find("summon", 1, true) then
             pcall(function()
@@ -179,42 +174,24 @@ local function getRollBannersList()
                 if type(m) == "table" then
                     if type(m.Banners) == "table" then
                         for k, v in pairs(m.Banners) do
-                            if type(v) == "table" then
-                                addBanner(v.id or k, v.name or k)
-                            else
-                                addBanner(k, tostring(v))
-                            end
+                            if type(v) == "table" then addBanner(v.id or k, v.name or k)
+                            else addBanner(k, tostring(v)) end
                         end
                     end
                     if type(m.List) == "table" then
                         for _, item in ipairs(m.List) do
-                            if type(item) == "table" then
-                                addBanner(item.id or item.key or item.banner, item.name)
-                            elseif type(item) == "string" then
-                                addBanner(item, item)
-                            end
+                            if type(item) == "table" then addBanner(item.id or item.key or item.banner, item.name)
+                            elseif type(item) == "string" then addBanner(item, item) end
                         end
                     end
                 end
             end)
         end
     end
-
     return out
 end
 
 local RollBannersList = getRollBannersList()
-
-local function invokeConfiguredRoll()
-    if not RollFunc then return nil end
-    local count = tonumber(Config.RollCount) or 50
-    local mode = tostring(Config.RollMode or "normal")
-    local sel = tostring(Config.RollBanner or "cloverrivals")
-    if TARGET_ROLL_KEYS[sel:lower()] then
-        return safeInvoke(RollFunc, count, nil, nil, sel, mode)
-    end
-    return safeInvoke(RollFunc, count, sel, nil, nil, mode)
-end
 
 -- ==================== Config Manager ====================
 local ConfigFolder = "APL_SmartHub_Configs"
@@ -236,6 +213,7 @@ local function getDefaultConfig()
         BossKey = RaidOnlyKeys[1] or "raid_gun",
         DifficultyIndex = 2,
         RaidMedalHunt = false,
+        AutoVoteLeaderPet = true,
 
         -- Sub Team Cycle
         AutoSubTeamCycle = true,
@@ -266,7 +244,7 @@ local function getDefaultConfig()
         AutoGearAbilities = true,
         AutoRetry = false,
         AutoReviveToken = false,
-        AutoGiveUp = false,
+        AutoGiveUp = true,
         AutoRoll = false,
         RollBanner = "cloverrivals",
         RollCount = 50,
@@ -299,6 +277,7 @@ local RuntimeState = {
     RushActive = false,
     RushAutoOff = false,
     LastWbAt = 0,
+    LastVoteRound = 0,
 }
 
 local function markProgress(reason)
@@ -365,7 +344,7 @@ local cachedUi = { leaveRaid = nil, raidHud = nil, results = { raid = {}, story 
 
 local function refreshCachedGuis(minInterval)
     local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if not pg or (os.clock() - cachedUi.lastFullScan) < (minInterval or 6) then return end
+    if not pg or (os.clock() - cachedUi.lastFullScan) < (minInterval or 5) then return end
     cachedUi.lastFullScan = os.clock()
     local found, contBtns = { raid = {}, story = {}, rush = {} }, {}
     for _, obj in ipairs(pg:GetDescendants()) do
@@ -439,15 +418,38 @@ local function safeInvoke(rf, ...)
     return result
 end
 
-local function enableGameRaidAuto()
+local function invokeConfiguredRoll()
+    if not RollFunc then return nil end
+    local count = tonumber(Config.RollCount) or 50
+    local mode = tostring(Config.RollMode or "normal")
+    local sel = tostring(Config.RollBanner or "cloverrivals")
+    if TARGET_ROLL_KEYS[sel:lower()] then
+        return safeInvoke(RollFunc, count, nil, nil, sel, mode)
+    end
+    return safeInvoke(RollFunc, count, sel, nil, nil, mode)
+end
+
+-- Keep in-game AUTO RAID always ON so rounds chain instantaneously with zero downtime
+local function keepGameRaidAutoOn()
     pcall(function() SettingRemote:FireServer("raidAuto", true) end)
     pcall(function() SettingRemote:FireServer("opt", { "raidAuto", true }) end)
 end
 
-local function backFromRaid()
+-- Leave raid/party only when members are missing or leader is gone
+local function leaveRaidNow()
     RuntimeState.InActiveParty = false
     RuntimeState.PartyCreatedAt = 0
-    return safeInvoke(RaidRemote, "back", nil, nil)
+    RuntimeState.RaidRoundCount = 0
+    RuntimeState.SubUnequippedForRaid2 = false
+    safeInvoke(RaidRemote, "leave", nil, nil)
+end
+
+local function voteLeaderPet()
+    if not Config.AutoVoteLeaderPet then return end
+    local leaderPlr = Players:FindFirstChild(Config.LeaderName)
+    if leaderPlr and leaderPlr.UserId then
+        safeInvoke(RaidRemote, "vote", leaderPlr.UserId, nil)
+    end
 end
 
 local function readCurrentTeamKeys()
@@ -535,7 +537,7 @@ end
 
 local function createAndStartRaid(isSolo)
     equipSavedTeam(true)
-    enableGameRaidAuto()
+    keepGameRaidAutoOn()
     local diffIdx = math.clamp(tonumber(Config.DifficultyIndex) or 2, 1, 3)
     local bossKey = Config.BossKey or RaidOnlyKeys[1] or "raid_gun"
     local res = safeInvoke(RaidRemote, "create", diffIdx, bossKey)
@@ -547,6 +549,11 @@ local function createAndStartRaid(isSolo)
         markProgress("raid_created")
         task.wait((isSolo or #Config.Members == 0) and 0.5 or 6)
         if not isAlive() then return false end
+        -- Double-check no member disconnected right before starting
+        if not isSolo and #getMissingMembers() > 0 then
+            leaveRaidNow()
+            return false
+        end
         safeInvoke(RaidRemote, "start", nil, nil)
         return true
     end
@@ -662,7 +669,6 @@ buildMainUI = function()
         MainWin.Visible = not MainWin.Visible
     end
 
-    -- Floating Mobile Button ("APL")
     local MobileBtn = Instance.new("TextButton")
     MobileBtn.Size = UDim2.fromOffset(48, 48)
     MobileBtn.Position = UDim2.new(0, 14, 0.36, 0)
@@ -702,7 +708,6 @@ buildMainUI = function()
         end))
     end
 
-    -- TopBar
     local TopBar = Instance.new("Frame")
     TopBar.Size = UDim2.new(1, 0, 0, 42)
     TopBar.BackgroundColor3 = TH.Panel
@@ -739,7 +744,7 @@ buildMainUI = function()
     winTitle.TextSize = 13
     winTitle.TextColor3 = TH.Text
     winTitle.TextXAlignment = Enum.TextXAlignment.Left
-    winTitle.Text = "APL HUB  •  " .. LocalPlayer.Name
+    winTitle.Text = "APL HUB [FAST AFK]  •  " .. LocalPlayer.Name
     winTitle.Parent = TopBar
 
     local scaleBtn = Instance.new("TextButton")
@@ -1015,7 +1020,7 @@ buildMainUI = function()
     end
 
     -- ==================== Tabs ====================
-    CreateTabBtn("Raid",    "Raid (Simple)")
+    CreateTabBtn("Raid",    "Raid (Fast)")
     CreateTabBtn("Story",   "Story Mode")
     CreateTabBtn("Bosses",  "Boss Modes")
     CreateTabBtn("Combat",  "Combat & Roll")
@@ -1029,9 +1034,9 @@ buildMainUI = function()
     local LootPage    = CreatePage("Loot")
     local ConfigsPage = CreatePage("Configs")
 
-    -- ==================== 1. Simple Raid Tab ====================
+    -- ==================== 1. Fast Raid Tab ====================
     do
-        local modeCard, mOrd = MakeCard(RaidPage, "1. Choose Role (One Toggle Only)")
+        local modeCard, mOrd = MakeCard(RaidPage, "1. Choose Role (Always Auto Replay)")
         local setLeaderVis, setJoinVis, setSoloVis
 
         local function setRaidMode(newMode)
@@ -1043,19 +1048,19 @@ buildMainUI = function()
             if newMode == "AutoCreateLeader" then
                 Config.LeaderName = LocalPlayer.Name
                 equipSavedTeam(true)
-                enableGameRaidAuto()
+                keepGameRaidAutoOn()
                 markProgress("mode_leader")
-                setStatus("Auto Create Leader ON")
+                setStatus("Auto Create Leader ON (Auto Replay ON)")
             elseif newMode == "AutoJoinLeader" then
                 RuntimeState.SubUnequippedForRaid2 = false
                 RuntimeState.RaidRoundCount = 0
                 equipSavedTeam(true)
-                enableGameRaidAuto()
+                keepGameRaidAutoOn()
                 markProgress("mode_join")
-                setStatus("Auto Join with Leader ON")
+                setStatus("Auto Join with Leader ON (Auto Replay ON)")
             elseif newMode == "SoloRaid" then
                 equipSavedTeam(true)
-                enableGameRaidAuto()
+                keepGameRaidAutoOn()
                 markProgress("mode_solo")
                 setStatus("Solo Raid ON")
             else
@@ -1064,11 +1069,11 @@ buildMainUI = function()
             saveConfigProfile()
         end
 
-        setLeaderVis = MakeToggle(modeCard, mOrd, "Auto Create Leader (Host & Start)", Config.RaidMode == "AutoCreateLeader", function(v)
+        setLeaderVis = MakeToggle(modeCard, mOrd, "Auto Create Leader (Host & Auto Replay)", Config.RaidMode == "AutoCreateLeader", function(v)
             setRaidMode(v and "AutoCreateLeader" or "None")
         end)
 
-        setJoinVis = MakeToggle(modeCard, mOrd, "Auto Join with Leader (Member + Auto Team Cycle)", Config.RaidMode == "AutoJoinLeader", function(v)
+        setJoinVis = MakeToggle(modeCard, mOrd, "Auto Join with Leader (Member + Team Cycle)", Config.RaidMode == "AutoJoinLeader", function(v)
             setRaidMode(v and "AutoJoinLeader" or "None")
         end)
 
@@ -1142,11 +1147,12 @@ buildMainUI = function()
             btn.Text = "  " .. lbl .. "  ▾"
         end)
 
+        MakeToggle(setCard, sOrd, "Auto Vote Leader Pet", Config.AutoVoteLeaderPet ~= false, function(v) Config.AutoVoteLeaderPet = v end)
         MakeToggle(setCard, sOrd, "Stop When Awakening Medals Owned", Config.RaidMedalHunt, function(v) Config.RaidMedalHunt = v end)
 
-        MakeActionBtn(setCard, sOrd, "Back from Raid Now", TH.Cyan, function()
-            backFromRaid()
-            setStatus("Sent Raid Back")
+        MakeActionBtn(setCard, sOrd, "Leave Raid Now", TH.Cyan, function()
+            leaveRaidNow()
+            setStatus("Left Raid")
         end)
 
         local stBox = Instance.new("Frame")
@@ -1306,44 +1312,51 @@ end
 
 -- ==================== Automation Loops ====================
 
--- 1) Raid Loop (AutoCreateLeader | AutoJoinLeader | SoloRaid)
+-- 1) Fast Raid Loop (Always keep raidAuto ON; leave ONLY if missing members or leader gone)
 task.spawn(function()
     while isAlive() do
         if not Config.Paused and Config.RaidMode ~= "None" then
-            enableGameRaidAuto()
+            keepGameRaidAutoOn()
             local inFight, resultOpen = isRaidUiActive()
 
+            -- Track round start & auto-vote leader's pet
             if inFight and not RuntimeState.WasInRaidFight then
                 RuntimeState.WasInRaidFight = true
                 RuntimeState.RaidRoundCount += 1
                 RuntimeState.RevivesUsed = 0
                 markProgress("raid_round_" .. tostring(RuntimeState.RaidRoundCount))
-                if Config.RaidMode == "AutoJoinLeader" then snapshotTeamIfEquipped() end
+                if Config.RaidMode == "AutoJoinLeader" then
+                    snapshotTeamIfEquipped()
+                end
+                if RuntimeState.LastVoteRound ~= RuntimeState.RaidRoundCount then
+                    RuntimeState.LastVoteRound = RuntimeState.RaidRoundCount
+                    task.delay(1.2, function()
+                        if isAlive() and Config.RaidMode ~= "None" then
+                            voteLeaderPet()
+                        end
+                    end)
+                end
             elseif RuntimeState.WasInRaidFight and not inFight then
                 RuntimeState.WasInRaidFight = false
                 markProgress("raid_ended_" .. tostring(RuntimeState.RaidRoundCount))
             end
 
-            if resultOpen and not inFight then
-                backFromRaid()
-            end
-
+            -- Auto Team Cycle for Members (unequip after Raid 1, keep raidAuto ON)
             if Config.RaidMode == "AutoJoinLeader" and Config.AutoSubTeamCycle then
-                if not inFight and not resultOpen then
-                    if RuntimeState.RaidRoundCount == 0 or not readCurrentTeamKeys() then
-                        equipSavedTeam(true)
-                    end
+                if not inFight and not resultOpen and RuntimeState.RaidRoundCount == 0 then
+                    equipSavedTeam(true)
                 elseif (resultOpen or not inFight) and RuntimeState.RaidRoundCount >= 1 and not RuntimeState.SubUnequippedForRaid2 and (os.clock() - RuntimeState.LastTeamAction) > 4 then
                     unequipSubTeam(true)
                 end
             end
 
+            -- Role Handling
             if Config.RaidMode == "SoloRaid" then
                 if not inFight and not RuntimeState.InActiveParty then
                     setStatus("Starting Solo Raid...")
                     createAndStartRaid(true)
                 else
-                    setStatus("Solo Raid active")
+                    setStatus("Solo Raid active (Auto Replay ON)")
                 end
             elseif Config.RaidMode == "AutoCreateLeader" then
                 if hasNeededRaidMedals() then
@@ -1353,46 +1366,61 @@ task.spawn(function()
                 else
                     local missing = getMissingMembers()
                     if #missing > 0 then
-                        setStatus("Waiting for: " .. table.concat(missing, ", "))
+                        -- Members are missing -> leave immediately and wait for them
+                        if inFight or RuntimeState.InActiveParty then
+                            setStatus("Missing: " .. table.concat(missing, ", ") .. " -> Leaving raid...")
+                            leaveRaidNow()
+                        else
+                            setStatus("Waiting for: " .. table.concat(missing, ", "))
+                        end
                         markProgress("waiting_members")
                     else
-                        if RuntimeState.InActiveParty and not inFight and not resultOpen and (os.clock() - RuntimeState.PartyCreatedAt) > 45 then
+                        -- All members present: never leave after victory, let raidAuto replay fast
+                        if RuntimeState.InActiveParty and not inFight and not resultOpen and (os.clock() - RuntimeState.PartyCreatedAt) > 40 then
                             RuntimeState.InActiveParty = false
                         end
                         if not RuntimeState.InActiveParty and not inFight then
                             setStatus("Creating room & starting...")
                             createAndStartRaid(false)
                         else
-                            setStatus("Leader Raid active")
+                            setStatus("Leader Raid active (Fast Auto Replay)")
                         end
                     end
                 end
             elseif Config.RaidMode == "AutoJoinLeader" then
-                if not inFight then
-                    equipSavedTeam(true)
-                    local leaderPlr = Players:FindFirstChild(Config.LeaderName)
-                    if leaderPlr then
-                        local pid = findLeaderPartyId(Config.LeaderName)
-                        if pid then
-                            setStatus("Joining " .. Config.LeaderName .. "...")
-                            local res = safeInvoke(RaidRemote, "join", pid)
-                            if res and res.ok then markProgress("joined_leader") end
-                        else
-                            setStatus("Waiting for " .. Config.LeaderName .. " room...")
-                            markProgress("waiting_leader_room")
-                        end
+                local leaderPlr = Players:FindFirstChild(Config.LeaderName)
+                if not leaderPlr then
+                    -- Leader disconnected/crashed -> leave raid immediately so we don't get stuck
+                    if inFight or RuntimeState.InActiveParty then
+                        setStatus("Leader offline -> Leaving raid...")
+                        leaveRaidNow()
                     else
                         setStatus("Waiting for " .. Config.LeaderName .. " online...")
-                        markProgress("waiting_leader_online")
+                    end
+                    equipSavedTeam(true)
+                    markProgress("waiting_leader_online")
+                elseif not inFight then
+                    equipSavedTeam(true)
+                    local pid = findLeaderPartyId(Config.LeaderName)
+                    if pid then
+                        setStatus("Joining " .. Config.LeaderName .. "...")
+                        local res = safeInvoke(RaidRemote, "join", pid, nil)
+                        if res and res.ok then
+                            RuntimeState.InActiveParty = true
+                            markProgress("joined_leader")
+                        end
+                    else
+                        setStatus("Waiting for " .. Config.LeaderName .. " room...")
+                        markProgress("waiting_leader_room")
                     end
                 else
-                    setStatus("In Raid with " .. Config.LeaderName)
+                    setStatus("In Raid with " .. Config.LeaderName .. " (Auto Replay ON)")
                 end
             end
         else
             RuntimeState.WasInRaidFight = false
         end
-        task.wait(2.5)
+        task.wait(2.0)
     end
 end)
 
