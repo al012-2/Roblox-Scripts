@@ -528,66 +528,13 @@ local function pressLeaveRaidButton()
     return false
 end
 
--- Checks if any selected member left the server OR dropped out of the active raid party
+-- Members who ARE in the server but are NOT in the raid (not shown in the top HUD bar).
+-- Members that are outside the server are ignored here (the raid keeps going without them).
 local function getDroppedMembersInRaid()
     if Config.RaidMode == "SoloRaid" or #Config.Members == 0 then return {} end
     local dropped = {}
 
-    -- 1) Anyone missing from the server
-    for _, name in ipairs(Config.Members) do
-        if name ~= "" and name ~= LocalPlayer.Name and not Players:FindFirstChild(name) then
-            dropped[#dropped + 1] = name
-        end
-    end
-    if #dropped > 0 then return dropped end
-
-    -- 2) Check RaidRemote("list") party members/count if leader has an active party entry
-    local listRes = safeInvoke(RaidRemote, "list")
-    if listRes and type(listRes.parties) == "table" then
-        local myLower = LocalPlayer.Name:lower()
-        for _, p in ipairs(listRes.parties) do
-            if tostring(p.leader or ""):lower() == myLower then
-                local cnt = tonumber(p.count or p.players or p.size)
-                if cnt and cnt < (1 + #Config.Members) then
-                    return { "PartyCount(" .. tostring(cnt) .. "/" .. tostring(1 + #Config.Members) .. ")" }
-                end
-                if type(p.members) == "table" then
-                    local blob = ""
-                    for k, v in pairs(p.members) do
-                        blob = blob .. " " .. tostring(k):lower() .. " " .. tostring(v):lower()
-                    end
-                    for _, name in ipairs(Config.Members) do
-                        if name ~= "" and name ~= LocalPlayer.Name and not blob:find(name:lower(), 1, true) then
-                            dropped[#dropped + 1] = name
-                        end
-                    end
-                    if #dropped > 0 then return dropped end
-                end
-            end
-        end
-    end
-
-    -- 3) Check PlayerData party table if present
-    local d = getPlayerData()
-    local pData = d.raidParty or d.party
-    if type(pData) == "table" then
-        local memberSet = {}
-        local count = 0
-        for k, v in pairs(pData.members or pData) do
-            count += 1
-            memberSet[tostring(k):lower()] = true
-            memberSet[tostring(v):lower()] = true
-        end
-        if count > 0 and count < (1 + #Config.Members) then
-            for _, name in ipairs(Config.Members) do
-                if not memberSet[name:lower()] then
-                    dropped[#dropped + 1] = name
-                end
-            end
-        end
-    end
-
-    -- 4) Scan the top HUD bar: one label per party member (long names are cut off).
+    -- Scan the top HUD bar: one label per party member (long names are cut off).
     --    Labels are matched one-to-one with players, so names that are prefixes of each other still work.
     do
         local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
@@ -625,7 +572,9 @@ local function getDroppedMembersInRaid()
 
             local people = { LocalPlayer.Name }
             for _, name in ipairs(Config.Members) do
-                if name ~= "" and name ~= LocalPlayer.Name then people[#people + 1] = name end
+                if name ~= "" and name ~= LocalPlayer.Name and Players:FindFirstChild(name) then
+                    people[#people + 1] = name
+                end
             end
 
             -- candidates per person, then maximum one-to-one matching (augmenting paths)
@@ -660,7 +609,7 @@ local function getDroppedMembersInRaid()
             -- only trust the bar when our own name is visible in it
             if matched[LocalPlayer.Name] then
                 for _, name in ipairs(Config.Members) do
-                    if name ~= "" and name ~= LocalPlayer.Name and not matched[name] then
+                    if name ~= "" and name ~= LocalPlayer.Name and Players:FindFirstChild(name) and not matched[name] then
                         dropped[#dropped + 1] = name
                     end
                 end
@@ -1590,29 +1539,33 @@ task.spawn(function()
                     local missingServer = getMissingServerMembers()
                     local droppedInFight = (inFight and (os.clock() - RuntimeState.FightStartedAt) > 3) and getDroppedMembersInRaid() or {}
 
-                    if #missingServer > 0 or #droppedInFight > 0 then
+                    if #droppedInFight > 0 then
+                        -- member is back in the server but NOT in the raid -> leave so he gets re-invited
                         dropConfirmCount += 1
-                        if #missingServer > 0 or dropConfirmCount >= 2 then
+                        if dropConfirmCount >= 2 then
                             dropConfirmCount = 0
-                            local who = (#missingServer > 0) and missingServer or droppedInFight
-                            if inFight or RuntimeState.InActiveParty then
-                                setStatus("Member left (" .. table.concat(who, ", ") .. ") -> Pressing Leave Raid!")
-                                pressLeaveRaidButton()
-                            else
-                                setStatus("Waiting for: " .. table.concat(who, ", "))
-                            end
-                            markProgress("waiting_members")
+                            setStatus("Member in server but not in raid (" .. table.concat(droppedInFight, ", ") .. ") -> Pressing Leave Raid!")
+                            pressLeaveRaidButton()
+                            markProgress("rejoin_members")
                         end
                     else
                         dropConfirmCount = 0
                         if RuntimeState.InActiveParty and not inFight and not resultOpen and (os.clock() - RuntimeState.PartyCreatedAt) > 40 then
                             RuntimeState.InActiveParty = false
                         end
-                        if not RuntimeState.InActiveParty and not inFight then
+                        if inFight or RuntimeState.InActiveParty then
+                            -- members outside the server (crashed) do NOT stop the farm
+                            if #missingServer > 0 then
+                                setStatus("Offline: " .. table.concat(missingServer, ", ") .. " -> continuing, will re-invite when back")
+                            else
+                                setStatus("Leader Raid active (Auto Raid ON)")
+                            end
+                        elseif #missingServer > 0 then
+                            setStatus("Waiting for: " .. table.concat(missingServer, ", "))
+                            markProgress("waiting_members")
+                        else
                             setStatus("Creating room & starting...")
                             createAndStartRaid(false)
-                        else
-                            setStatus("Leader Raid active (Auto Raid ON)")
                         end
                     end
                 end
