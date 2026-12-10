@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (Lobby Unequip + Auto Hold UI)
+-- Anime Pixel Legends | Fast AFK Raid Hub (Lobby Unequip + Rush Priority + Auto Hold UI)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -265,6 +265,8 @@ local function getDefaultConfig()
         RushId = (BossRushModule.Rushes and BossRushModule.Rushes[1] and BossRushModule.Rushes[1].id) or "tailed",
         RushBankAfter = 5,
         RushPowerGate = true,
+        RushPriorityOverRaid = false,
+        RushCooldownMinutes = 60,
 
         -- World & Secret Boss
         AutoWorldBoss = false,
@@ -310,6 +312,8 @@ local RuntimeState = {
     StoryRounds = 0,
     RushActive = false,
     RushAutoOff = false,
+    WantBossRush = false,
+    LastRushRunAt = 0,
     LastWbAt = 0,
     LastVoteRound = 0,
 }
@@ -434,7 +438,7 @@ local function applyShareCode(code)
             n += 1
         end
     end
-    RuntimeState.StoryActive, RuntimeState.RushActive, RuntimeState.RushAutoOff = false, false, false
+    RuntimeState.StoryActive, RuntimeState.RushActive, RuntimeState.RushAutoOff, RuntimeState.WantBossRush = false, false, false, false
     saveConfigProfile()
     pcall(function()
         SettingRemote:FireServer("auto", Config.GameAutoBattle)
@@ -568,7 +572,7 @@ local function keepGameRaidAutoOn()
     pcall(function() SettingRemote:FireServer("opt", { "raidAuto", true }) end)
 end
 
--- Press/invoke Leave Raid + Leave Party immediately when a member drops out
+-- Press/invoke Leave Raid + Leave Party immediately
 local function leaveRaidNow()
     RuntimeState.InActiveParty = false
     RuntimeState.PartyCreatedAt = 0
@@ -1510,7 +1514,14 @@ buildMainUI = function()
     do
         local card, ord = MakeCard(BossesPage, "Boss Rush & World Boss")
         MakeToggle(card, ord, "Enable Auto Boss Rush", Config.AutoBossRush, function(v)
-            Config.AutoBossRush = v RuntimeState.RushActive = false if v then markProgress("rush_enabled") end
+            Config.AutoBossRush = v RuntimeState.RushActive = false if v then markProgress("rush_enabled") else RuntimeState.WantBossRush = false end
+        end)
+        MakeToggle(card, ord, "Priority: Leave Raid for Boss Rush", Config.RushPriorityOverRaid, function(v)
+            Config.RushPriorityOverRaid = v
+            if not v then RuntimeState.WantBossRush = false end
+        end)
+        MakeChoiceRow(card, ord, "Rush CD (Min)", { "30", "60", "90" }, tostring(Config.RushCooldownMinutes or 60), function(v)
+            Config.RushCooldownMinutes = tonumber(v) or 60
         end)
         MakeDropdownRow(card, ord, "Rush Tier", function()
             local t = {}
@@ -1696,13 +1707,26 @@ end
 
 -- ==================== Automation Loops ====================
 
--- 1) Fast Raid Loop (Lobby Unequip + Always keep raidAuto ON + Party Leave)
+-- 1) Fast Raid Loop (Lobby Unequip + Always keep raidAuto ON + Party Leave + Boss Rush Priority)
 task.spawn(function()
     local dropConfirmCount = 0
     while isAlive() do
         if not Config.Paused and Config.RaidMode ~= "None" then
             keepGameRaidAutoOn()
             local inFight, resultOpen = isRaidUiActive()
+
+            -- Priority: Pause/Leave Raid when Boss Rush cooldown is ready
+            if Config.AutoBossRush and Config.RushPriorityOverRaid and (RuntimeState.WantBossRush or RuntimeState.RushActive) then
+                if inFight or RuntimeState.InActiveParty then
+                    setStatus("Boss Rush ready -> Leaving Raid...")
+                    leaveRaidNow()
+                else
+                    setStatus("Running Boss Rush (Priority)...")
+                end
+                equipSavedTeam(true)
+                task.wait(2.0)
+                continue
+            end
 
             if inFight and not RuntimeState.WasInRaidFight then
                 RuntimeState.WasInRaidFight = true
@@ -1864,31 +1888,58 @@ task.spawn(function()
                 end
             end
 
-            if Config.AutoBossRush and not acted and not RuntimeState.WasInRaidFight then
+            if Config.AutoBossRush and not acted then
                 local rushInfo = BossRushModule.Rush and BossRushModule.Rush(Config.RushId)
                 if rushInfo then
-                    local nextIdx = ((d.rush and d.rush[Config.RushId]) or 0) + 1
-                    local rec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, math.min(nextIdx, #rushInfo.bosses))) or 0
-                    local mustBank = nextIdx > Config.RushBankAfter or (Config.RushPowerGate and myPower < rec)
-                    local rushRes = isResultOpen("rush")
-                    if rushRes and not RuntimeState.RushActive then RuntimeState.RushActive = true end
-                    if RuntimeState.RushActive then
-                        if rushRes then
-                            if mustBank then
-                                local res = safeInvoke(RushFunc, "quit")
-                                if res and res.ok then RuntimeState.RushActive = false markProgress("rush_banked") end
-                            else
-                                local res = safeInvoke(RushFunc, "continue", nil)
-                                if res and res.ok then markProgress("rush_continue_" .. nextIdx) end
+                    local cdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
+                    local cdReady = (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec
+
+                    -- Trigger priority switch if cooldown is ready
+                    if Config.RushPriorityOverRaid and cdReady and not RuntimeState.RushActive and not RuntimeState.WantBossRush then
+                        RuntimeState.WantBossRush = true
+                        markProgress("rush_priority_triggered")
+                    end
+
+                    -- Run Boss Rush only when not inside a Raid fight
+                    if not RuntimeState.WasInRaidFight and (not Config.RushPriorityOverRaid or RuntimeState.WantBossRush or RuntimeState.RushActive) then
+                        local nextIdx = ((d.rush and d.rush[Config.RushId]) or 0) + 1
+                        local rec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, math.min(nextIdx, #rushInfo.bosses))) or 0
+                        local mustBank = nextIdx > Config.RushBankAfter or (Config.RushPowerGate and myPower < rec)
+                        local rushRes = isResultOpen("rush")
+                        if rushRes and not RuntimeState.RushActive then RuntimeState.RushActive = true end
+
+                        if RuntimeState.RushActive then
+                            if rushRes then
+                                if mustBank then
+                                    local res = safeInvoke(RushFunc, "quit")
+                                    if res and res.ok then
+                                        RuntimeState.RushActive = false
+                                        RuntimeState.WantBossRush = false
+                                        RuntimeState.LastRushRunAt = os.time()
+                                        markProgress("rush_banked")
+                                    end
+                                else
+                                    local res = safeInvoke(RushFunc, "continue", nil)
+                                    if res and res.ok then markProgress("rush_continue_" .. nextIdx) end
+                                end
+                            elseif (os.time() - RuntimeState.LastProgressAt) > 120 then
+                                RuntimeState.RushActive = false
+                                RuntimeState.WantBossRush = false
+                                RuntimeState.LastRushRunAt = os.time()
                             end
-                        elseif (os.time() - RuntimeState.LastProgressAt) > 120 then
-                            RuntimeState.RushActive = false
+                        elseif not mustBank then
+                            equipSavedTeam(true)
+                            local res = safeInvoke(RushFunc, "start", Config.RushId)
+                            if res and res.ok then
+                                RuntimeState.RushActive = true
+                                markProgress("rush_start_" .. nextIdx)
+                            end
+                        else
+                            -- Account too weak for Boss 1 -> skip Rush and return to Raid
+                            RuntimeState.WantBossRush = false
+                            RuntimeState.LastRushRunAt = os.time()
+                            markProgress("rush_power_wait")
                         end
-                    elseif not mustBank then
-                        local res = safeInvoke(RushFunc, "start", Config.RushId)
-                        if res and res.ok then RuntimeState.RushActive = true markProgress("rush_start_" .. nextIdx) end
-                    else
-                        markProgress("rush_power_wait")
                     end
                 end
             end
