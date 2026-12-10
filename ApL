@@ -1,14 +1,10 @@
 -- =========================================================================
--- Anime Pixel Legends | Smart Transparent Hub (PlaceId Locked + Single Instance)
+-- Anime Pixel Legends | Clean & Simple Raid Hub
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
--- PlaceId Check: Anime Pixel Legends only
 local ALLOWED_PLACE_ID = 127888232241302
-if game.PlaceId ~= ALLOWED_PLACE_ID then
-    warn("[APL Hub] Wrong game! Expected PlaceId:", ALLOWED_PLACE_ID, "Got:", game.PlaceId)
-    return
-end
+if game.PlaceId ~= ALLOWED_PLACE_ID then return end
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -20,7 +16,7 @@ local LocalPlayer = Players.LocalPlayer
 
 while not LocalPlayer do task.wait() end
 
--- ==================== Single Instance & Old Version Cleanup ====================
+-- ==================== Single Instance Cleanup ====================
 local env = (getgenv and getgenv()) or _G
 if type(env.APL_SmartHub_Cleanup) == "function" then
     pcall(env.APL_SmartHub_Cleanup)
@@ -30,20 +26,15 @@ end
 local scriptAlive = true
 local instanceToken = {}
 env.APL_SmartHub_Token = instanceToken
-
-local function isAlive()
-    return scriptAlive and env.APL_SmartHub_Token == instanceToken
-end
+local function isAlive() return scriptAlive and env.APL_SmartHub_Token == instanceToken end
 
 local globalConnections = {}
 local function bindGlobal(conn)
-    if conn then
-        globalConnections[#globalConnections + 1] = conn
-    end
+    if conn then globalConnections[#globalConnections + 1] = conn end
     return conn
 end
 
--- Anti-AFK: Roblox disconnects idle players (~20 min, error 278). Remote calls don't count as input.
+-- Anti-AFK
 do
     local okVU, VirtualUser = pcall(function() return game:GetService("VirtualUser") end)
     if okVU and VirtualUser then
@@ -67,14 +58,13 @@ local SetTeamRemote = Remotes:WaitForChild("SetTeam")
 local SettingRemote = Remotes:WaitForChild("Setting")
 local SpecialRemote = Remotes:WaitForChild("Special")
 local GearAbilityRemote = Remotes:WaitForChild("GearAbility")
-
 local StoryFunc = Remotes:WaitForChild("Story")
 local RushFunc = Remotes:WaitForChild("Rush")
 local WorldBossFunc = Remotes:WaitForChild("WorldBoss")
 local ReviveFunc = Remotes:WaitForChild("Revive")
 local ClaimFunc = Remotes:WaitForChild("Claim")
 local GuildFunc = Remotes:WaitForChild("Guild")
-local PetFunc = Remotes:WaitForChild("Pet", 10) -- optional, only used by Auto Hatch
+local PetFunc = Remotes:WaitForChild("Pet", 10)
 
 local RaidModule = require(Shared:WaitForChild("Raid"))
 local StoryModule = require(Shared:WaitForChild("Story"))
@@ -82,7 +72,7 @@ local BossRushModule = require(Shared:WaitForChild("BossRush"))
 local Defs = require(Shared:WaitForChild("Defs"))
 local Meta = require(Shared:WaitForChild("Meta"))
 
--- ==================== High-Contrast Theme ====================
+-- ==================== Theme ====================
 local TH = {
     Font = Enum.Font.GothamBlack,
     BodyFont = Enum.Font.GothamBold,
@@ -106,11 +96,9 @@ local TH = {
     ItemTrans = 0.24,
 }
 
--- ==================== Player Data & Startup Data Wait ====================
+-- ==================== Player Data ====================
 local ClientUI = nil
-pcall(function()
-    ClientUI = require(ReplicatedStorage:WaitForChild("Client"):WaitForChild("UI"))
-end)
+pcall(function() ClientUI = require(ReplicatedStorage:WaitForChild("Client"):WaitForChild("UI")) end)
 
 local function getPlayerData()
     if ClientUI and type(ClientUI.Data) == "function" then
@@ -120,7 +108,6 @@ local function getPlayerData()
     return {}
 end
 
--- Wait for player data (team or owned) before any power/team check runs
 do
     local t0 = os.clock()
     local hasTeam, hasOwned = false, false
@@ -131,19 +118,15 @@ do
         hasOwned = type(d.owned) == "table" and next(d.owned) ~= nil
     until hasTeam or hasOwned or (os.clock() - t0 > 30) or not isAlive()
 end
-
 if not isAlive() then return end
 
 local function getTeamPower()
-    local d = getPlayerData()
-    local ok, pwr = pcall(Meta.TeamPower, d)
+    local ok, pwr = pcall(Meta.TeamPower, getPlayerData())
     return (ok and tonumber(pwr)) or 0
 end
 
 local function getRaidOnlyList()
-    if type(RaidModule.Refresh) == "function" then
-        pcall(RaidModule.Refresh)
-    end
+    if type(RaidModule.Refresh) == "function" then pcall(RaidModule.Refresh) end
     local out, seen = {}, {}
     if type(RaidModule.List) == "table" then
         for _, key in ipairs(RaidModule.List) do
@@ -168,37 +151,28 @@ end
 
 local RaidOnlyKeys = getRaidOnlyList()
 
--- ==================== Configuration & Multi-Config Manager ====================
+-- ==================== Config Manager ====================
 local ConfigFolder = "APL_SmartHub_Configs"
 if writefile and isfolder and makefolder then
-    pcall(function()
-        if not isfolder(ConfigFolder) then
-            makefolder(ConfigFolder)
-        end
-    end)
+    pcall(function() if not isfolder(ConfigFolder) then makefolder(ConfigFolder) end end)
 end
 
 local function getDefaultConfig()
     return {
         Paused = false,
         UIScale = 1.25,
-        ToggleKeybind = "RightShift", -- PC keyboard hide/show key
-        ShowMobileButton = true,      -- Floating mobile/touch hide/show button
+        ToggleKeybind = "RightShift",
+        ShowMobileButton = true,
 
-        -- Raid & Party
-        RaidEnabled = false,
-        SoloRaid = false,
-        GameAutoRaid = true,
+        -- Simple Raid Mode: "None" | "AutoCreateLeader" | "AutoJoinLeader" | "SoloRaid"
+        RaidMode = "None",
         LeaderName = LocalPlayer.Name,
         Members = {},
         BossKey = RaidOnlyKeys[1] or "raid_gun",
         DifficultyIndex = 2,
-        CheckInterval = 30,
-        RejoinTimeout = 120,
-        PartyStartDelay = 8,
         RaidMedalHunt = false,
 
-        -- Smart Auto Team
+        -- Sub Team Cycle
         AutoSubTeamCycle = true,
         SavedSubTeam = {},
 
@@ -232,7 +206,7 @@ local function getDefaultConfig()
         ReviveSessionLimit = 5,
         ActionDelay = 1.0,
 
-        -- Claims & Bags
+        -- Claims
         AutoClaimAll = false,
         AutoOpenLootBags = false,
         AutoHatchBeastEggs = false,
@@ -254,7 +228,6 @@ local RuntimeState = {
     StoryActive = false,
     StoryRounds = 0,
     RushActive = false,
-    LastQuitAt = 0,
     RushAutoOff = false,
     LastWbAt = 0,
 }
@@ -271,181 +244,79 @@ local function setStatus(txt)
     end
 end
 
+local ACCOUNT_PROFILE = "Account_" .. LocalPlayer.Name
 local function sanitizeProfileName(name)
     local clean = tostring(name or ""):gsub("[^%w_%-%s]", ""):gsub("^%s+", ""):gsub("%s+$", "")
-    return clean ~= "" and clean or ("Account_" .. LocalPlayer.Name)
+    return clean ~= "" and clean or ACCOUNT_PROFILE
 end
-
-local function getProfilePath(profileName)
-    return ConfigFolder .. "/" .. sanitizeProfileName(profileName) .. ".json"
-end
-
-local ACCOUNT_PROFILE = "Account_" .. LocalPlayer.Name
-local PRESET_SKIP = { Paused = true, SavedSubTeam = true, UIScale = true }
-
-local function writeJson(path, tbl)
-    if not writefile then return false end
-    local ok, encoded = pcall(function()
-        return HttpService:JSONEncode(tbl)
-    end)
-    if not (ok and encoded) then return false end
-    return (pcall(writefile, path, encoded))
-end
+local function getProfilePath(name) return ConfigFolder .. "/" .. sanitizeProfileName(name) .. ".json" end
 
 local function saveConfigProfile()
-    RuntimeState.ActiveProfile = ACCOUNT_PROFILE
-    return writeJson(getProfilePath(ACCOUNT_PROFILE), Config)
+    if not writefile then return false end
+    local ok, encoded = pcall(function() return HttpService:JSONEncode(Config) end)
+    if not (ok and encoded) then return false end
+    return pcall(writefile, getProfilePath(ACCOUNT_PROFILE), encoded)
 end
 
-local function savePreset(name)
-    local target = sanitizeProfileName(name)
-    if target:lower():sub(1, 8) == "account_" then
-        return false, "Preset names can't start with Account_"
-    end
-    local copy = {}
-    for k, v in pairs(Config) do
-        if not PRESET_SKIP[k] then copy[k] = v end
-    end
-    if not writeJson(getProfilePath(target), copy) then
-        return false, "Failed to save preset"
-    end
-    return true, target
-end
-
-local function normalizeConfig()
-    if Config.SecretBossMode ~= "Fight" and Config.SecretBossMode ~= "Ignore" then
-        Config.SecretBossMode = "Fight"
-    end
-    if type(Config.ToggleKeybind) ~= "string" or Config.ToggleKeybind == "" then
-        Config.ToggleKeybind = "RightShift"
-    end
-end
-
-local function loadConfigProfile(profileName, isPreset)
+local function loadConfigProfile(name)
     if not (readfile and isfile) then return false end
-    local target = sanitizeProfileName(profileName)
-    local path = getProfilePath(target)
-    local existsOk, exists = pcall(isfile, path)
-    if not (existsOk and exists) then return false end
-
-    local rOk, raw = pcall(readfile, path)
-    if not (rOk and type(raw) == "string") then return false end
-
-    local dOk, decoded = pcall(function()
-        return HttpService:JSONDecode(raw)
-    end)
-    if not (dOk and type(decoded) == "table") then return false end
-
-    local defaults = getDefaultConfig()
-    for k, defVal in pairs(defaults) do
-        if isPreset and PRESET_SKIP[k] then
-            -- keep this account's own value
-        elseif decoded[k] ~= nil and type(decoded[k]) == type(defVal) then
-            Config[k] = decoded[k]
-        else
-            Config[k] = defVal
-        end
+    local path = getProfilePath(name)
+    local okEx, ex = pcall(isfile, path)
+    if not (okEx and ex) then return false end
+    local okR, raw = pcall(readfile, path)
+    if not (okR and type(raw) == "string") then return false end
+    local okD, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not (okD and type(decoded) == "table") then return false end
+    local def = getDefaultConfig()
+    for k, v in pairs(def) do
+        Config[k] = (decoded[k] ~= nil and type(decoded[k]) == type(v)) and decoded[k] or v
     end
-    normalizeConfig()
-    RuntimeState.ActiveProfile = ACCOUNT_PROFILE
-    RuntimeState.InActiveParty = false
-    RuntimeState.PartyCreatedAt = 0
-    RuntimeState.StoryActive = false
-    RuntimeState.RushActive = false
-    if isPreset then saveConfigProfile() end
     return true
 end
 
-local function listSavedProfiles()
-    local profiles = {
-        "Account_" .. LocalPlayer.Name,
-        "Leader_Preset",
-        "SubAccount_Preset",
-    }
-    local seen = {}
-    for _, p in ipairs(profiles) do seen[p] = true end
-
-    if listfiles then
-        local ok, files = pcall(listfiles, ConfigFolder)
-        if ok and type(files) == "table" then
-            for _, filePath in ipairs(files) do
-                local fname = tostring(filePath):match("([^/\\]+)%.json$")
-                if fname and not seen[fname] and fname:lower():sub(1, 8) ~= "account_" then
-                    seen[fname] = true
-                    profiles[#profiles + 1] = fname
-                end
-            end
-        end
-    end
-    return profiles
-end
-
-loadConfigProfile("Account_" .. LocalPlayer.Name)
+loadConfigProfile(ACCOUNT_PROFILE)
 Config.Paused = false
-normalizeConfig()
 
--- Heartbeat file writer (timestamp|reason) for the external restart tool
+-- Heartbeat writer
 task.spawn(function()
     local hbFile = "APL_heartbeat_" .. LocalPlayer.Name .. ".txt"
     while isAlive() do
         if writefile then
-            local anyModeOn = Config.RaidEnabled or Config.AutoStory or Config.AutoBossRush or Config.AutoWorldBoss
-            local stamp = anyModeOn and RuntimeState.LastProgressAt or os.time()
-            local reason = anyModeOn and RuntimeState.LastReason or "idle"
+            local active = (Config.RaidMode ~= "None") or Config.AutoStory or Config.AutoBossRush or Config.AutoWorldBoss
+            local stamp = active and RuntimeState.LastProgressAt or os.time()
+            local reason = active and RuntimeState.LastReason or "idle"
             pcall(writefile, hbFile, tostring(stamp) .. "|" .. reason)
         end
         task.wait(10)
     end
 end)
 
--- ==================== Cached GUI Lookups ====================
-local cachedUi = {
-    leaveRaid = nil,
-    raidHud = nil,
-    results = { raid = {}, story = {}, rush = {} },
-    genericResult = nil,
-    continueButtons = {},
-    reviveGui = nil,
-    lastFullScan = 0,
-}
+-- ==================== Cached UI Checks ====================
+local cachedUi = { leaveRaid = nil, raidHud = nil, results = { raid = {}, story = {}, rush = {} }, genericResult = nil, continueButtons = {}, reviveGui = nil, lastFullScan = 0 }
 
 local function refreshCachedGuis(minInterval)
     local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if not pg then return end
-    if (os.clock() - cachedUi.lastFullScan) < (minInterval or 6) then return end
+    if not pg or (os.clock() - cachedUi.lastFullScan) < (minInterval or 6) then return end
     cachedUi.lastFullScan = os.clock()
-
-    local found = { raid = {}, story = {}, rush = {} }
-    local contBtns = {}
+    local found, contBtns = { raid = {}, story = {}, rush = {} }, {}
     for _, obj in ipairs(pg:GetDescendants()) do
         if obj:IsA("GuiObject") then
             local n = obj.Name
-            if n == "LeaveRaid" then
-                cachedUi.leaveRaid = obj
-            elseif n == "RaidHUD" then
-                cachedUi.raidHud = obj
-            elseif n == "RaidResult" then
-                found.raid[#found.raid + 1] = obj
-            elseif n == "StoryResult" then
-                found.story[#found.story + 1] = obj
-            elseif n == "RushResult" then
-                found.rush[#found.rush + 1] = obj
-            elseif n == "Result" then
-                cachedUi.genericResult = obj
-            elseif n == "Revive" then
-                cachedUi.reviveGui = obj
+            if n == "LeaveRaid" then cachedUi.leaveRaid = obj
+            elseif n == "RaidHUD" then cachedUi.raidHud = obj
+            elseif n == "RaidResult" then found.raid[#found.raid + 1] = obj
+            elseif n == "StoryResult" then found.story[#found.story + 1] = obj
+            elseif n == "RushResult" then found.rush[#found.rush + 1] = obj
+            elseif n == "Result" then cachedUi.genericResult = obj
+            elseif n == "Revive" then cachedUi.reviveGui = obj
             end
-
             if obj:IsA("TextButton") or obj:IsA("TextLabel") then
                 local up = string.upper(tostring(obj.Text or ""))
-                if up:find("CONTINUE!", 1, true) and not up:find("AUTO", 1, true) then
-                    contBtns[#contBtns + 1] = obj
-                end
+                if up:find("CONTINUE!", 1, true) and not up:find("AUTO", 1, true) then contBtns[#contBtns + 1] = obj end
             end
         end
     end
-    cachedUi.results = found
-    cachedUi.continueButtons = contBtns
+    cachedUi.results, cachedUi.continueButtons = found, contBtns
 end
 
 local function isEffectivelyVisible(obj)
@@ -459,77 +330,44 @@ local function isEffectivelyVisible(obj)
     return true
 end
 
-local function anyVisible(list)
-    for _, o in ipairs(list) do
-        if isEffectivelyVisible(o) then return true end
-    end
-    return false
-end
-
 local function isResultOpen(kind)
-    if kind == "rush" and anyVisible(cachedUi.continueButtons) then
-        return true
+    if kind == "rush" then
+        for _, o in ipairs(cachedUi.continueButtons) do if isEffectivelyVisible(o) then return true end end
     end
     local list = cachedUi.results[kind]
     if list and #list > 0 then
-        return anyVisible(list)
+        for _, o in ipairs(list) do if isEffectivelyVisible(o) then return true end end
+        return false
     end
     return isEffectivelyVisible(cachedUi.genericResult)
 end
 
 local function isRaidUiActive()
-    local missing = (not cachedUi.leaveRaid or not cachedUi.leaveRaid.Parent)
-        and (not cachedUi.raidHud or not cachedUi.raidHud.Parent)
-    if missing or (os.clock() - cachedUi.lastFullScan) > 15 then
+    if (not cachedUi.leaveRaid or not cachedUi.leaveRaid.Parent) or (os.clock() - cachedUi.lastFullScan) > 15 then
         refreshCachedGuis()
     end
-
     local inFight = (cachedUi.leaveRaid and cachedUi.leaveRaid.Parent and cachedUi.leaveRaid.Visible)
-        or (cachedUi.raidHud and cachedUi.raidHud.Parent and cachedUi.raidHud.Visible)
-        or false
-
+        or (cachedUi.raidHud and cachedUi.raidHud.Parent and cachedUi.raidHud.Visible) or false
     return inFight, isResultOpen("raid")
 end
 
 local function isReviveVisible()
-    if not cachedUi.reviveGui or not cachedUi.reviveGui.Parent then
-        refreshCachedGuis()
-    end
+    if not cachedUi.reviveGui or not cachedUi.reviveGui.Parent then refreshCachedGuis() end
     return (cachedUi.reviveGui and cachedUi.reviveGui.Parent and cachedUi.reviveGui.Visible) == true
 end
 
--- ==================== Remote Wrappers & Team Automation ====================
+-- ==================== Remotes & Team Helpers ====================
 local function safeInvoke(rf, ...)
     local args = table.pack(...)
     local done, result = false, nil
     task.spawn(function()
-        local ok, res = pcall(function()
-            return rf:InvokeServer(table.unpack(args, 1, args.n))
-        end)
+        local ok, res = pcall(function() return rf:InvokeServer(table.unpack(args, 1, args.n)) end)
         result = (ok and type(res) == "table") and res or nil
         done = true
     end)
     local t = os.clock()
-    while not done and (os.clock() - t) < 10 and isAlive() do
-        task.wait(0.05)
-    end
+    while not done and (os.clock() - t) < 10 and isAlive() do task.wait(0.05) end
     return result
-end
-
-local function isLeader()
-    return Config.LeaderName ~= "" and LocalPlayer.Name == Config.LeaderName
-end
-
-local function isSoloMode()
-    if Config.SoloRaid then return true end
-    local count = 0
-    for _, name in ipairs(Config.Members) do
-        local clean = tostring(name):gsub("^%s+", ""):gsub("%s+$", "")
-        if clean ~= "" and clean ~= Config.LeaderName then
-            count += 1
-        end
-    end
-    return count == 0
 end
 
 local function readCurrentTeamKeys()
@@ -542,110 +380,54 @@ local function readCurrentTeamKeys()
     return nil
 end
 
-local function sameList(a, b)
-    if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
-    for i = 1, #a do
-        if a[i] ~= b[i] then return false end
-    end
-    return true
-end
-
 local function snapshotTeamIfEquipped()
     local cur = readCurrentTeamKeys()
-    if cur and #cur > 0 and not sameList(cur, Config.SavedSubTeam) then
+    if cur and #cur > 0 then
         Config.SavedSubTeam = cur
-        saveConfigProfile(RuntimeState.ActiveProfile)
+        saveConfigProfile()
     end
 end
-
 snapshotTeamIfEquipped()
 
-local function verifyTeam(wantEmpty, timeout)
-    local t = os.clock()
-    repeat
-        local cur = readCurrentTeamKeys()
-        if wantEmpty and not cur then return true end
-        if (not wantEmpty) and cur then return true end
-        task.wait(0.4)
-    until (os.clock() - t) > timeout or not isAlive()
-    return false
-end
-
-local function equipSavedTeam(silent, force)
-    if isLeader() then
-        local cur = readCurrentTeamKeys()
-        if (not cur or #cur == 0) and type(Config.SavedSubTeam) == "table" and #Config.SavedSubTeam > 0 then
-            pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
-        end
-        return true
-    end
-
-    if type(Config.SavedSubTeam) ~= "table" or #Config.SavedSubTeam == 0 then
-        if not silent then setStatus("No saved team in config to equip") end
-        return false
-    end
-
-    if not force and readCurrentTeamKeys() then
-        RuntimeState.SubUnequippedForRaid2 = false
-        return true
-    end
-
+local function equipSavedTeam(silent)
+    if type(Config.SavedSubTeam) ~= "table" or #Config.SavedSubTeam == 0 then return false end
+    if readCurrentTeamKeys() then RuntimeState.SubUnequippedForRaid2 = false return true end
     RuntimeState.LastTeamAction = os.clock()
-    local ok, err = pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
-    if not ok then
-        if not silent then setStatus("Equip error: " .. tostring(err)) end
-        return false
-    end
-
-    if verifyTeam(false, 3) then
+    pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
+    task.wait(0.5)
+    if readCurrentTeamKeys() then
         RuntimeState.SubUnequippedForRaid2 = false
-        if not silent then setStatus("Equipped team (" .. #Config.SavedSubTeam .. " units)") end
+        if not silent then setStatus("Equipped team") end
         return true
     end
-    if not silent then setStatus("Equip ignored by game (in fight?), will retry") end
     return false
 end
 
 local function unequipSubTeam(silent)
-    if isLeader() then
-        if not silent then setStatus("Leader account: keeping units equipped") end
-        return false
-    end
-
+    if Config.RaidMode ~= "AutoJoinLeader" then return false end
     snapshotTeamIfEquipped()
     RuntimeState.LastTeamAction = os.clock()
-    local ok, err = pcall(function() SetTeamRemote:FireServer({}) end)
-    if not ok then
-        if not silent then setStatus("Unequip error: " .. tostring(err)) end
-        return false
-    end
-
-    if verifyTeam(true, 3) then
+    pcall(function() SetTeamRemote:FireServer({}) end)
+    task.wait(0.5)
+    if not readCurrentTeamKeys() then
         RuntimeState.SubUnequippedForRaid2 = true
-        if not silent then setStatus("Unequipped sub team for Raid 2+ (backup saved)") end
+        if not silent then setStatus("Unequipped sub team for Raid 2+") end
         return true
     end
-    if not silent then setStatus("Unequip ignored by game (in fight?), will retry") end
     return false
 end
 
 local function hasNeededRaidMedals()
     if not Config.RaidMedalHunt then return false end
     local d = getPlayerData()
-    local owned = d.owned or {}
-    local evo = d.evo or {}
-    local medals = d.medals or {}
     local foundTarget = false
-
-    for charKey in pairs(owned) do
-        if not evo[charKey] then
+    for charKey in pairs(d.owned or {}) do
+        if not (d.evo and d.evo[charKey]) then
             local req = Defs.AwakenReq and Defs.AwakenReq(charKey)
             local boss = Defs.MedalBoss and Defs.MedalBoss(charKey)
             if req and req.medal and boss == Config.BossKey then
                 foundTarget = true
-                if (medals[charKey] or 0) < req.medal then
-                    return false
-                end
+                if ((d.medals and d.medals[charKey]) or 0) < req.medal then return false end
             end
         end
     end
@@ -653,45 +435,21 @@ local function hasNeededRaidMedals()
 end
 
 local function getMissingMembers()
-    if isSoloMode() then return {} end
+    if Config.RaidMode == "SoloRaid" or #Config.Members == 0 then return {} end
     local missing = {}
     for _, name in ipairs(Config.Members) do
-        local clean = tostring(name):gsub("^%s+", ""):gsub("%s+$", "")
-        if clean ~= "" and clean ~= Config.LeaderName and not Players:FindFirstChild(clean) then
-            missing[#missing + 1] = clean
+        if name ~= "" and name ~= LocalPlayer.Name and not Players:FindFirstChild(name) then
+            missing[#missing + 1] = name
         end
     end
     return missing
 end
 
-local function waitForMembers(list, timeout)
-    local deadline = os.clock() + timeout
-    while Config.RaidEnabled and not Config.Paused and isAlive() and os.clock() < deadline do
-        local still = {}
-        for _, name in ipairs(list) do
-            if not Players:FindFirstChild(name) then
-                still[#still + 1] = name
-            end
-        end
-        if #still == 0 then return true end
-        markProgress("waiting_members")
-        task.wait(2)
-    end
-    return false
-end
-
-local function createAndStartRaid()
-    if isLeader() then
-        equipSavedTeam(true)
-    end
-
-    pcall(function()
-        SettingRemote:FireServer("opt", { "raidAuto", Config.GameAutoRaid })
-    end)
-
+local function createAndStartRaid(isSolo)
+    equipSavedTeam(true)
+    pcall(function() SettingRemote:FireServer("opt", { "raidAuto", true }) end)
     local diffIdx = math.clamp(tonumber(Config.DifficultyIndex) or 2, 1, 3)
-    local bossKey = (Config.BossKey and Config.BossKey ~= "" and Config.BossKey) or RaidOnlyKeys[1] or "raid_gun"
-
+    local bossKey = Config.BossKey or RaidOnlyKeys[1] or "raid_gun"
     local res = safeInvoke(RaidRemote, "create", diffIdx, bossKey)
     if res and res.ok then
         RuntimeState.InActiveParty = true
@@ -699,7 +457,7 @@ local function createAndStartRaid()
         RuntimeState.RaidRoundCount = 0
         RuntimeState.RevivesUsed = 0
         markProgress("raid_created")
-        task.wait(isSoloMode() and 0.35 or math.max(0.35, tonumber(Config.PartyStartDelay) or 8))
+        task.wait((isSolo or #Config.Members == 0) and 0.5 or 6)
         if not isAlive() then return false end
         safeInvoke(RaidRemote, "start", nil, nil)
         return true
@@ -707,42 +465,30 @@ local function createAndStartRaid()
     return false
 end
 
-local function leaveOrBackRaid()
-    safeInvoke(RaidRemote, "back", nil, nil)
-    safeInvoke(RaidRemote, "leave", nil, nil)
-    RuntimeState.InActiveParty = false
-    RuntimeState.PartyCreatedAt = 0
-end
-
 local function findLeaderPartyId(leaderName)
     local res = safeInvoke(RaidRemote, "list")
     if not (res and type(res.parties) == "table") then return nil end
     local target = tostring(leaderName):lower()
     for _, p in ipairs(res.parties) do
-        if tostring(p.leader or ""):lower() == target and p.id ~= nil then
-            return p.id
-        end
+        if tostring(p.leader or ""):lower() == target and p.id ~= nil then return p.id end
     end
     return nil
 end
 
 local function getBestClearedStory()
     local d = getPlayerData()
-    local bestStage, bestDiff = 1, 1
     for diffIdx = #StoryModule.Diffs, 1, -1 do
         if StoryModule.DiffUnlocked(d, diffIdx) then
             local prog = StoryModule.Prog(d, diffIdx)
             for stg = StoryModule.Count, 1, -1 do
-                if (prog[stg] or 0) > 0 then
-                    return stg, diffIdx
-                end
+                if (prog[stg] or 0) > 0 then return stg, diffIdx end
             end
         end
     end
-    return bestStage, bestDiff
+    return 1, 1
 end
 
--- ==================== UI Framework (PC Keybind + Mobile Floating Button) ====================
+-- ==================== UI Framework ====================
 local function GetGuiRoot()
     if gethui then
         local ok, h = pcall(gethui)
@@ -751,17 +497,14 @@ local function GetGuiRoot()
     local ok, cg = pcall(function() return CoreGui end)
     if ok and typeof(cg) == "Instance" then
         local probe = Instance.new("Folder")
-        local canUse = pcall(function() probe.Parent = cg end)
-        pcall(function() probe:Destroy() end)
-        if canUse then return cg end
+        if pcall(function() probe.Parent = cg end) then pcall(function() probe:Destroy() end) return cg end
     end
     return LocalPlayer:WaitForChild("PlayerGui")
 end
 
 local guiRoot = GetGuiRoot()
-local GUI_NAME = "APL_SmartHub_Final"
-local oldGui = guiRoot:FindFirstChild(GUI_NAME)
-if oldGui then oldGui:Destroy() end
+local GUI_NAME = "APL_SmartHub_Simple"
+if guiRoot:FindFirstChild(GUI_NAME) then guiRoot:FindFirstChild(GUI_NAME):Destroy() end
 
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = GUI_NAME
@@ -770,47 +513,24 @@ ScreenGui.DisplayOrder = 999
 ScreenGui.Parent = guiRoot
 
 local uiConnections = {}
-local function trackConn(conn)
-    if conn then
-        uiConnections[#uiConnections + 1] = conn
-    end
-    return conn
-end
+local function trackConn(c) if c then uiConnections[#uiConnections + 1] = c end return c end
+local function clearUiConnections() for _, c in ipairs(uiConnections) do pcall(function() c:Disconnect() end) end table.clear(uiConnections) end
 
-local function clearUiConnections()
-    for _, conn in ipairs(uiConnections) do
-        pcall(function() conn:Disconnect() end)
-    end
-    table.clear(uiConnections)
-end
-
-local function AddCorner(inst, r)
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, r or 8)
-    c.Parent = inst
-    return c
-end
-
+local function AddCorner(inst, r) local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, r or 8) c.Parent = inst end
 local function AddStroke(inst, color, thick, trans)
     local s = Instance.new("UIStroke")
-    s.Color = color or TH.Border
-    s.Thickness = thick or 1.3
-    s.Transparency = trans or 0.18
+    s.Color, s.Thickness, s.Transparency = color or TH.Border, thick or 1.3, trans or 0.18
     s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     s.Parent = inst
-    return s
 end
-
 local function Tween(obj, props, dur)
-    if not (obj and obj.Parent) then return end
-    TweenService:Create(obj, TweenInfo.new(dur or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+    if obj and obj.Parent then TweenService:Create(obj, TweenInfo.new(dur or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play() end
 end
 
 local buildMainUI
 local function rebuildUI()
     clearUiConnections()
-    local old = guiRoot:FindFirstChild(GUI_NAME)
-    if old then old:Destroy() end
+    if guiRoot:FindFirstChild(GUI_NAME) then guiRoot:FindFirstChild(GUI_NAME):Destroy() end
     ScreenGui = Instance.new("ScreenGui")
     ScreenGui.Name = GUI_NAME
     ScreenGui.ResetOnSpawn = false
@@ -820,15 +540,14 @@ local function rebuildUI()
 end
 
 buildMainUI = function()
-    local BASE_W, BASE_H = 685, 476
+    local BASE_W, BASE_H = 660, 450
     local SCALE_STEPS = { 1.00, 1.15, 1.25, 1.40, 1.55 }
 
     local function effectiveScale(s)
         local cam = workspace.CurrentCamera
         if cam then
             local vp = cam.ViewportSize
-            local maxS = math.min((vp.X - 20) / BASE_W, (vp.Y - 20) / BASE_H)
-            return math.clamp(s, 0.5, math.max(0.5, maxS))
+            return math.clamp(s, 0.5, math.max(0.5, math.min((vp.X - 20) / BASE_W, (vp.Y - 20) / BASE_H)))
         end
         return s
     end
@@ -846,25 +565,17 @@ buildMainUI = function()
     AddStroke(MainWin, TH.Gold, 1.5, 0.35)
 
     local uiScale = Instance.new("UIScale")
-    uiScale.Scale = effectiveScale(math.clamp(tonumber(Config.UIScale) or 1.25, 0.85, 1.65))
+    uiScale.Scale = effectiveScale(Config.UIScale or 1.25)
     uiScale.Parent = MainWin
 
-    local function applyUIScale(newScale)
-        local s = math.clamp(tonumber(newScale) or 1.25, 0.85, 1.65)
-        Config.UIScale = s
-        Tween(uiScale, { Scale = effectiveScale(s) }, 0.14)
-        saveConfigProfile(RuntimeState.ActiveProfile)
-    end
-
     local function toggleMainWindow()
-        local oldMenu = ScreenGui:FindFirstChild("APL_PopupDrop")
-        if oldMenu then oldMenu:Destroy() end
+        local pop = ScreenGui:FindFirstChild("APL_PopupDrop")
+        if pop then pop:Destroy() end
         MainWin.Visible = not MainWin.Visible
     end
 
-    -- Floating Mobile / Touch Button ("APL") to hide/show UI with a tap (also draggable)
+    -- Floating Mobile Button ("APL")
     local MobileBtn = Instance.new("TextButton")
-    MobileBtn.Name = "APL_MobileToggle"
     MobileBtn.Size = UDim2.fromOffset(48, 48)
     MobileBtn.Position = UDim2.new(0, 14, 0.36, 0)
     MobileBtn.BackgroundColor3 = TH.Panel
@@ -884,9 +595,7 @@ buildMainUI = function()
         local dragging, moved, startPos, startInput
         trackConn(MobileBtn.InputBegan:Connect(function(inp)
             if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-                dragging, moved = true, false
-                startInput = inp.Position
-                startPos = MobileBtn.Position
+                dragging, moved, startInput, startPos = true, false, inp.Position, MobileBtn.Position
             end
         end))
         trackConn(UserInputService.InputChanged:Connect(function(inp)
@@ -894,17 +603,12 @@ buildMainUI = function()
                 local d = inp.Position - startInput
                 if math.abs(d.X) + math.abs(d.Y) > 6 then moved = true end
                 local sz = ScreenGui.AbsoluteSize
-                MobileBtn.Position = UDim2.new(
-                    0, math.clamp(startPos.X.Offset + d.X, 4, math.max(4, sz.X - 52)),
-                    startPos.Y.Scale, math.clamp(startPos.Y.Offset + d.Y, -sz.Y * 0.36 + 4, sz.Y * 0.64 - 52)
-                )
+                MobileBtn.Position = UDim2.new(0, math.clamp(startPos.X.Offset + d.X, 4, math.max(4, sz.X - 52)), startPos.Y.Scale, math.clamp(startPos.Y.Offset + d.Y, -sz.Y * 0.36 + 4, sz.Y * 0.64 - 52))
             end
         end))
         trackConn(UserInputService.InputEnded:Connect(function(inp)
             if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-                if dragging and not moved then
-                    toggleMainWindow()
-                end
+                if dragging and not moved then toggleMainWindow() end
                 dragging = false
             end
         end))
@@ -923,66 +627,36 @@ buildMainUI = function()
         local dragging, startPos, startInput
         trackConn(TopBar.InputBegan:Connect(function(inp)
             if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-                dragging = true
-                startInput = inp.Position
-                startPos = MainWin.Position
+                dragging, startInput, startPos = true, inp.Position, MainWin.Position
             end
         end))
         trackConn(UserInputService.InputChanged:Connect(function(inp)
             if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
                 local d = inp.Position - startInput
                 local sz, half = ScreenGui.AbsoluteSize, MainWin.AbsoluteSize / 2
-                local maxX = math.max(0, sz.X / 2 - half.X)
-                local maxY = math.max(0, sz.Y / 2 - half.Y)
-                MainWin.Position = UDim2.new(
-                    startPos.X.Scale, math.clamp(startPos.X.Offset + d.X, -maxX, maxX),
-                    startPos.Y.Scale, math.clamp(startPos.Y.Offset + d.Y, -maxY, maxY)
-                )
+                local maxX, maxY = math.max(0, sz.X / 2 - half.X), math.max(0, sz.Y / 2 - half.Y)
+                MainWin.Position = UDim2.new(startPos.X.Scale, math.clamp(startPos.X.Offset + d.X, -maxX, maxX), startPos.Y.Scale, math.clamp(startPos.Y.Offset + d.Y, -maxY, maxY))
             end
         end))
         trackConn(UserInputService.InputEnded:Connect(function(inp)
-            if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-                dragging = false
-            end
+            if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then dragging = false end
         end))
     end
 
-    local accentLine = Instance.new("Frame")
-    accentLine.Size = UDim2.new(1, 0, 0, 2)
-    accentLine.Position = UDim2.new(0, 0, 1, -2)
-    accentLine.BackgroundColor3 = Color3.new(1, 1, 1)
-    accentLine.BorderSizePixel = 0
-    accentLine.Parent = TopBar
-    local grad = Instance.new("UIGradient")
-    grad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, TH.Gold),
-        ColorSequenceKeypoint.new(0.5, TH.Cyan),
-        ColorSequenceKeypoint.new(1, TH.Purple),
-    })
-    grad.Parent = accentLine
-
-    local roleTag = isLeader() and (isSoloMode() and "SOLO" or "LEADER") or "SUB"
     local winTitle = Instance.new("TextLabel")
-    winTitle.Size = UDim2.new(1, -285, 1, 0)
+    winTitle.Size = UDim2.new(1, -240, 1, 0)
     winTitle.Position = UDim2.new(0, 14, 0, 0)
     winTitle.BackgroundTransparency = 1
     winTitle.Font = TH.Font
     winTitle.TextSize = 13
     winTitle.TextColor3 = TH.Text
     winTitle.TextXAlignment = Enum.TextXAlignment.Left
-    winTitle.TextTruncate = Enum.TextTruncate.AtEnd
-    winTitle.Text = "APL HUB [" .. roleTag .. "]  •  " .. LocalPlayer.Name
+    winTitle.Text = "APL HUB  •  " .. LocalPlayer.Name
     winTitle.Parent = TopBar
 
-    local function updateTitleTag()
-        if not winTitle.Parent then return end
-        local tag = isLeader() and (isSoloMode() and "SOLO" or "LEADER") or "SUB"
-        winTitle.Text = "APL HUB [" .. tag .. "]  •  " .. LocalPlayer.Name
-    end
-
     local scaleBtn = Instance.new("TextButton")
-    scaleBtn.Size = UDim2.fromOffset(56, 26)
-    scaleBtn.Position = UDim2.new(1, -222, 0.5, -13)
+    scaleBtn.Size = UDim2.fromOffset(54, 26)
+    scaleBtn.Position = UDim2.new(1, -186, 0.5, -13)
     scaleBtn.BackgroundColor3 = TH.Main
     scaleBtn.BackgroundTransparency = 0.2
     scaleBtn.Font = TH.BodyFont
@@ -992,23 +666,19 @@ buildMainUI = function()
     scaleBtn.Parent = TopBar
     AddCorner(scaleBtn, 7)
     AddStroke(scaleBtn, TH.Gold, 1, 0.35)
-
     scaleBtn.Activated:Connect(function()
         local cur = Config.UIScale or 1.25
         local nxt = SCALE_STEPS[1]
-        for i, v in ipairs(SCALE_STEPS) do
-            if math.abs(v - cur) < 0.03 then
-                nxt = SCALE_STEPS[(i % #SCALE_STEPS) + 1]
-                break
-            end
-        end
-        applyUIScale(nxt)
+        for i, v in ipairs(SCALE_STEPS) do if math.abs(v - cur) < 0.03 then nxt = SCALE_STEPS[(i % #SCALE_STEPS) + 1] break end end
+        Config.UIScale = nxt
+        Tween(uiScale, { Scale = effectiveScale(nxt) }, 0.14)
         scaleBtn.Text = tostring(math.floor(nxt * 100 + 0.5)) .. "%"
+        saveConfigProfile()
     end)
 
     local pauseBtn = Instance.new("TextButton")
-    pauseBtn.Size = UDim2.fromOffset(88, 26)
-    pauseBtn.Position = UDim2.new(1, -160, 0.5, -13)
+    pauseBtn.Size = UDim2.fromOffset(82, 26)
+    pauseBtn.Position = UDim2.new(1, -126, 0.5, -13)
     pauseBtn.BackgroundColor3 = TH.Main
     pauseBtn.BackgroundTransparency = 0.2
     pauseBtn.Font = TH.BodyFont
@@ -1018,31 +688,16 @@ buildMainUI = function()
     pauseBtn.Parent = TopBar
     AddCorner(pauseBtn, 7)
     AddStroke(pauseBtn, Config.Paused and TH.Red or TH.Green, 1, 0.3)
-
     pauseBtn.Activated:Connect(function()
         Config.Paused = not Config.Paused
         pauseBtn.Text = Config.Paused and "PAUSED" or "ACTIVE"
         pauseBtn.TextColor3 = Config.Paused and TH.Red or TH.Green
         if not Config.Paused then markProgress("resumed") end
-        setStatus(Config.Paused and "All automation paused" or "Automation resumed")
     end)
 
-    local minBtn = Instance.new("TextButton")
-    minBtn.Size = UDim2.fromOffset(26, 26)
-    minBtn.Position = UDim2.new(1, -66, 0.5, -13)
-    minBtn.BackgroundColor3 = TH.Main
-    minBtn.BackgroundTransparency = 0.25
-    minBtn.Font = TH.BodyFont
-    minBtn.TextSize = 13
-    minBtn.TextColor3 = TH.Text
-    minBtn.Text = "-"
-    minBtn.Parent = TopBar
-    AddCorner(minBtn, 7)
-    AddStroke(minBtn, TH.Border, 1, 0.3)
-
     local hideBtn = Instance.new("TextButton")
-    hideBtn.Size = UDim2.fromOffset(26, 26)
-    hideBtn.Position = UDim2.new(1, -36, 0.5, -13)
+    hideBtn.Size = UDim2.fromOffset(28, 26)
+    hideBtn.Position = UDim2.new(1, -38, 0.5, -13)
     hideBtn.BackgroundColor3 = Color3.fromRGB(68, 26, 36)
     hideBtn.BackgroundTransparency = 0.2
     hideBtn.Font = TH.BodyFont
@@ -1052,10 +707,7 @@ buildMainUI = function()
     hideBtn.Parent = TopBar
     AddCorner(hideBtn, 7)
     AddStroke(hideBtn, TH.Red, 1, 0.35)
-
-    hideBtn.Activated:Connect(function()
-        toggleMainWindow()
-    end)
+    hideBtn.Activated:Connect(toggleMainWindow)
 
     local Body = Instance.new("Frame")
     Body.Size = UDim2.new(1, 0, 1, -42)
@@ -1063,500 +715,266 @@ buildMainUI = function()
     Body.BackgroundTransparency = 1
     Body.Parent = MainWin
 
-    local collapsed = false
-    minBtn.Activated:Connect(function()
-        local oldMenu = ScreenGui:FindFirstChild("APL_PopupDrop")
-        if oldMenu then oldMenu:Destroy() end
-        collapsed = not collapsed
-        Body.Visible = not collapsed
-        MainWin.Size = collapsed and UDim2.fromOffset(BASE_W, 42) or UDim2.fromOffset(BASE_W, BASE_H)
-        minBtn.Text = collapsed and "+" or "-"
-    end)
-
-    -- Sidebar & Content Area
     local Sidebar = Instance.new("Frame")
-    Sidebar.Size = UDim2.new(0, 156, 1, -14)
+    Sidebar.Size = UDim2.new(0, 146, 1, -14)
     Sidebar.Position = UDim2.new(0, 8, 0, 7)
     Sidebar.BackgroundColor3 = TH.Panel
     Sidebar.BackgroundTransparency = TH.PanelTrans
     Sidebar.Parent = Body
     AddCorner(Sidebar, 10)
     AddStroke(Sidebar, TH.Border, 1, 0.3)
-
-    local sideList = Instance.new("UIListLayout")
-    sideList.SortOrder = Enum.SortOrder.LayoutOrder
-    sideList.Padding = UDim.new(0, 5)
-    sideList.Parent = Sidebar
-    local sidePad = Instance.new("UIPadding")
-    sidePad.PaddingTop = UDim.new(0, 8)
-    sidePad.PaddingLeft = UDim.new(0, 8)
-    sidePad.PaddingRight = UDim.new(0, 8)
-    sidePad.Parent = Sidebar
+    local sideList = Instance.new("UIListLayout") sideList.SortOrder = Enum.SortOrder.LayoutOrder sideList.Padding = UDim.new(0, 5) sideList.Parent = Sidebar
+    local sidePad = Instance.new("UIPadding") sidePad.PaddingTop = UDim.new(0, 8) sidePad.PaddingLeft = UDim.new(0, 8) sidePad.PaddingRight = UDim.new(0, 8) sidePad.Parent = Sidebar
 
     local ContentArea = Instance.new("Frame")
-    ContentArea.Size = UDim2.new(1, -178, 1, -14)
-    ContentArea.Position = UDim2.new(0, 170, 0, 7)
+    ContentArea.Size = UDim2.new(1, -168, 1, -14)
+    ContentArea.Position = UDim2.new(0, 160, 0, 7)
     ContentArea.BackgroundTransparency = 1
     ContentArea.Parent = Body
 
-    local Pages, TabButtons = {}, {}
-    local tabOrderCounter = 0
-
+    local Pages, TabButtons, tabOrder = {}, {}, 0
     local function CreatePage(name)
         local p = Instance.new("ScrollingFrame")
-        p.Size = UDim2.fromScale(1, 1)
-        p.BackgroundTransparency = 1
-        p.ScrollBarThickness = 4
-        p.ScrollBarImageColor3 = TH.Gold
-        p.CanvasSize = UDim2.new(0, 0, 0, 0)
-        p.AutomaticCanvasSize = Enum.AutomaticSize.Y
-        p.BorderSizePixel = 0
-        p.Visible = false
-        p.Parent = ContentArea
-
-        local l = Instance.new("UIListLayout")
-        l.SortOrder = Enum.SortOrder.LayoutOrder
-        l.Padding = UDim.new(0, 8)
-        l.Parent = p
-        local pad = Instance.new("UIPadding")
-        pad.PaddingBottom = UDim.new(0, 10)
-        pad.PaddingRight = UDim.new(0, 6)
-        pad.Parent = p
+        p.Size = UDim2.fromScale(1, 1) p.BackgroundTransparency = 1 p.ScrollBarThickness = 4 p.ScrollBarImageColor3 = TH.Gold
+        p.CanvasSize = UDim2.new(0, 0, 0, 0) p.AutomaticCanvasSize = Enum.AutomaticSize.Y p.BorderSizePixel = 0 p.Visible = false p.Parent = ContentArea
+        local l = Instance.new("UIListLayout") l.SortOrder = Enum.SortOrder.LayoutOrder l.Padding = UDim.new(0, 8) l.Parent = p
+        local pad = Instance.new("UIPadding") pad.PaddingBottom = UDim.new(0, 10) pad.PaddingRight = UDim.new(0, 6) pad.Parent = p
         Pages[name] = p
         return p
     end
 
     local function SetActiveTab(name)
-        local oldMenu = ScreenGui:FindFirstChild("APL_PopupDrop")
-        if oldMenu then oldMenu:Destroy() end
+        local pop = ScreenGui:FindFirstChild("APL_PopupDrop") if pop then pop:Destroy() end
         for k, pg in pairs(Pages) do pg.Visible = (k == name) end
         for k, b in pairs(TabButtons) do
             local sel = (k == name)
-            Tween(b, {
-                BackgroundColor3 = sel and Color3.fromRGB(58, 48, 24) or TH.Main,
-                BackgroundTransparency = sel and 0.18 or TH.ItemTrans,
-                TextColor3 = sel and TH.Gold or TH.SubText,
-            }, 0.12)
+            Tween(b, { BackgroundColor3 = sel and Color3.fromRGB(58, 48, 24) or TH.Main, BackgroundTransparency = sel and 0.18 or TH.ItemTrans, TextColor3 = sel and TH.Gold or TH.SubText }, 0.12)
         end
     end
 
     local function CreateTabBtn(name, text)
-        tabOrderCounter += 1
+        tabOrder += 1
         local b = Instance.new("TextButton")
-        b.LayoutOrder = tabOrderCounter
-        b.Size = UDim2.new(1, 0, 0, 33)
-        b.BackgroundColor3 = TH.Main
-        b.BackgroundTransparency = TH.ItemTrans
-        b.Font = TH.BodyFont
-        b.TextSize = 12
-        b.TextColor3 = TH.SubText
-        b.Text = "  " .. text
-        b.TextXAlignment = Enum.TextXAlignment.Left
-        b.AutoButtonColor = false
-        b.Parent = Sidebar
-        AddCorner(b, 8)
-        AddStroke(b, TH.Border, 1, 0.35)
+        b.LayoutOrder = tabOrder b.Size = UDim2.new(1, 0, 0, 33) b.BackgroundColor3 = TH.Main b.BackgroundTransparency = TH.ItemTrans
+        b.Font = TH.BodyFont b.TextSize = 12 b.TextColor3 = TH.SubText b.Text = "  " .. text b.TextXAlignment = Enum.TextXAlignment.Left b.AutoButtonColor = false b.Parent = Sidebar
+        AddCorner(b, 8) AddStroke(b, TH.Border, 1, 0.35)
         TabButtons[name] = b
         b.Activated:Connect(function() SetActiveTab(name) end)
     end
 
-    local cardOrderCounter = 0
+    local cardOrder = 0
     local function MakeCard(parent, titleText)
-        cardOrderCounter += 1
+        cardOrder += 1
         local card = Instance.new("Frame")
-        card.LayoutOrder = cardOrderCounter
-        card.Size = UDim2.new(1, 0, 0, 38)
-        card.AutomaticSize = Enum.AutomaticSize.Y
-        card.BackgroundColor3 = TH.Panel
-        card.BackgroundTransparency = TH.PanelTrans
-        card.Parent = parent
-        AddCorner(card, 10)
-        AddStroke(card, TH.Border, 1, 0.3)
-
-        local list = Instance.new("UIListLayout")
-        list.SortOrder = Enum.SortOrder.LayoutOrder
-        list.Padding = UDim.new(0, 7)
-        list.Parent = card
-        local pad = Instance.new("UIPadding")
-        pad.PaddingTop = UDim.new(0, 10)
-        pad.PaddingBottom = UDim.new(0, 10)
-        pad.PaddingLeft = UDim.new(0, 11)
-        pad.PaddingRight = UDim.new(0, 11)
-        pad.Parent = card
-
+        card.LayoutOrder = cardOrder card.Size = UDim2.new(1, 0, 0, 38) card.AutomaticSize = Enum.AutomaticSize.Y
+        card.BackgroundColor3 = TH.Panel card.BackgroundTransparency = TH.PanelTrans card.Parent = parent
+        AddCorner(card, 10) AddStroke(card, TH.Border, 1, 0.3)
+        local list = Instance.new("UIListLayout") list.SortOrder = Enum.SortOrder.LayoutOrder list.Padding = UDim.new(0, 7) list.Parent = card
+        local pad = Instance.new("UIPadding") pad.PaddingTop = UDim.new(0, 10) pad.PaddingBottom = UDim.new(0, 10) pad.PaddingLeft = UDim.new(0, 11) pad.PaddingRight = UDim.new(0, 11) pad.Parent = card
         local itemOrder = 0
-        local function nextOrder()
-            itemOrder += 1
-            return itemOrder
-        end
-
+        local function nextOrder() itemOrder += 1 return itemOrder end
         if titleText then
             local hdr = Instance.new("TextLabel")
-            hdr.LayoutOrder = nextOrder()
-            hdr.Size = UDim2.new(1, 0, 0, 20)
-            hdr.BackgroundTransparency = 1
-            hdr.Font = TH.BodyFont
-            hdr.TextSize = 13
-            hdr.TextColor3 = TH.Gold
-            hdr.TextXAlignment = Enum.TextXAlignment.Left
-            hdr.Text = titleText
-            hdr.Parent = card
+            hdr.LayoutOrder = nextOrder() hdr.Size = UDim2.new(1, 0, 0, 20) hdr.BackgroundTransparency = 1
+            hdr.Font = TH.BodyFont hdr.TextSize = 13 hdr.TextColor3 = TH.Gold hdr.TextXAlignment = Enum.TextXAlignment.Left hdr.Text = titleText hdr.Parent = card
         end
-
         return card, nextOrder
     end
 
     local function MakeToggle(parent, orderFn, text, initial, onChanged)
         local row = Instance.new("TextButton")
-        row.LayoutOrder = orderFn()
-        row.Size = UDim2.new(1, 0, 0, 32)
-        row.BackgroundColor3 = TH.Main
-        row.BackgroundTransparency = TH.ItemTrans
-        row.Text = ""
-        row.AutoButtonColor = false
-        row.Parent = parent
-        AddCorner(row, 8)
-        AddStroke(row, TH.Border, 1, 0.35)
-
+        row.LayoutOrder = orderFn() row.Size = UDim2.new(1, 0, 0, 32) row.BackgroundColor3 = TH.Main row.BackgroundTransparency = TH.ItemTrans row.Text = "" row.AutoButtonColor = false row.Parent = parent
+        AddCorner(row, 8) AddStroke(row, TH.Border, 1, 0.35)
         local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -60, 1, 0)
-        lbl.Position = UDim2.new(0, 10, 0, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Font = TH.SubFont
-        lbl.TextSize = 12
-        lbl.TextColor3 = TH.Text
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Text = text
-        lbl.Parent = row
-
+        lbl.Size = UDim2.new(1, -60, 1, 0) lbl.Position = UDim2.new(0, 10, 0, 0) lbl.BackgroundTransparency = 1
+        lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = text lbl.Parent = row
         local state = initial == true
         local track = Instance.new("Frame")
-        track.Size = UDim2.fromOffset(42, 22)
-        track.Position = UDim2.new(1, -50, 0.5, -11)
-        track.BackgroundColor3 = state and TH.Green or Color3.fromRGB(58, 64, 86)
-        track.BackgroundTransparency = 0.15
-        track.Parent = row
+        track.Size = UDim2.fromOffset(42, 22) track.Position = UDim2.new(1, -50, 0.5, -11)
+        track.BackgroundColor3 = state and TH.Green or Color3.fromRGB(58, 64, 86) track.BackgroundTransparency = 0.15 track.Parent = row
         AddCorner(track, 11)
-
         local knob = Instance.new("Frame")
-        knob.Size = UDim2.fromOffset(16, 16)
-        knob.Position = state and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
-        knob.BackgroundColor3 = Color3.new(1, 1, 1)
-        knob.Parent = track
+        knob.Size = UDim2.fromOffset(16, 16) knob.Position = state and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+        knob.BackgroundColor3 = Color3.new(1, 1, 1) knob.Parent = track
         AddCorner(knob, 8)
-
-        row.Activated:Connect(function()
-            state = not state
+        local function setVisual(s)
+            state = s
             Tween(track, { BackgroundColor3 = state and TH.Green or Color3.fromRGB(58, 64, 86) }, 0.14)
             Tween(knob, { Position = state and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8) }, 0.14)
-            if onChanged then onChanged(state) end
-            saveConfigProfile(RuntimeState.ActiveProfile)
+        end
+        row.Activated:Connect(function()
+            setVisual(not state)
+            if onChanged then onChanged(state, setVisual) end
+            saveConfigProfile()
         end)
+        return setVisual
     end
 
     local function MakeChoiceRow(parent, orderFn, labelText, choices, initial, onChanged)
-        local row = Instance.new("Frame")
-        row.LayoutOrder = orderFn()
-        row.Size = UDim2.new(1, 0, 0, 30)
-        row.BackgroundTransparency = 1
-        row.Parent = parent
-
+        local row = Instance.new("Frame") row.LayoutOrder = orderFn() row.Size = UDim2.new(1, 0, 0, 30) row.BackgroundTransparency = 1 row.Parent = parent
         local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(0.28, 0, 1, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Font = TH.SubFont
-        lbl.TextSize = 12
-        lbl.TextColor3 = TH.Text
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Text = labelText
-        lbl.Parent = row
-
+        lbl.Size = UDim2.new(0.28, 0, 1, 0) lbl.BackgroundTransparency = 1 lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = labelText lbl.Parent = row
         local holder = Instance.new("Frame")
-        holder.Size = UDim2.new(0.72, 0, 1, 0)
-        holder.Position = UDim2.new(0.28, 0, 0, 0)
-        holder.BackgroundColor3 = TH.Back
-        holder.BackgroundTransparency = 0.3
-        holder.Parent = row
-        AddCorner(holder, 8)
-        AddStroke(holder, TH.Border, 1, 0.35)
-
-        local grid = Instance.new("UIGridLayout")
-        grid.CellSize = UDim2.new(1 / math.max(#choices, 1), -3, 1, -4)
-        grid.CellPadding = UDim2.new(0, 3, 0, 0)
-        grid.Parent = holder
-        local pad = Instance.new("UIPadding")
-        pad.PaddingTop = UDim.new(0, 2)
-        pad.PaddingLeft = UDim.new(0, 2)
-        pad.PaddingRight = UDim.new(0, 2)
-        pad.Parent = holder
-
-        local btns = {}
-        local cur = initial or choices[1]
-
-        local function selectVal(v)
-            cur = v
-            for k, b in pairs(btns) do
-                local sel = (k == cur)
-                Tween(b, {
-                    BackgroundColor3 = sel and TH.Gold or TH.Main,
-                    BackgroundTransparency = sel and 0.1 or 0.35,
-                    TextColor3 = sel and TH.Line or TH.Text,
-                }, 0.12)
-            end
-            if onChanged then onChanged(cur) end
-            saveConfigProfile(RuntimeState.ActiveProfile)
-        end
-
+        holder.Size = UDim2.new(0.72, 0, 1, 0) holder.Position = UDim2.new(0.28, 0, 0, 0) holder.BackgroundColor3 = TH.Back holder.BackgroundTransparency = 0.3 holder.Parent = row
+        AddCorner(holder, 8) AddStroke(holder, TH.Border, 1, 0.35)
+        local grid = Instance.new("UIGridLayout") grid.CellSize = UDim2.new(1 / math.max(#choices, 1), -3, 1, -4) grid.CellPadding = UDim2.new(0, 3, 0, 0) grid.Parent = holder
+        local pad = Instance.new("UIPadding") pad.PaddingTop = UDim.new(0, 2) pad.PaddingLeft = UDim.new(0, 2) pad.PaddingRight = UDim.new(0, 2) pad.Parent = holder
+        local btns, cur = {}, initial or choices[1]
         for _, cVal in ipairs(choices) do
             local b = Instance.new("TextButton")
             local sel = (cVal == cur)
-            b.BackgroundColor3 = sel and TH.Gold or TH.Main
-            b.BackgroundTransparency = sel and 0.1 or 0.35
-            b.Font = TH.BodyFont
-            b.TextSize = 11
-            b.TextColor3 = sel and TH.Line or TH.Text
-            b.Text = tostring(cVal)
-            b.AutoButtonColor = false
-            b.Parent = holder
+            b.BackgroundColor3 = sel and TH.Gold or TH.Main b.BackgroundTransparency = sel and 0.1 or 0.35
+            b.Font = TH.BodyFont b.TextSize = 11 b.TextColor3 = sel and TH.Line or TH.Text b.Text = tostring(cVal) b.AutoButtonColor = false b.Parent = holder
             AddCorner(b, 6)
             btns[cVal] = b
-            b.Activated:Connect(function() selectVal(cVal) end)
+            b.Activated:Connect(function()
+                cur = cVal
+                for k, btn in pairs(btns) do
+                    local s = (k == cur)
+                    Tween(btn, { BackgroundColor3 = s and TH.Gold or TH.Main, BackgroundTransparency = s and 0.1 or 0.35, TextColor3 = s and TH.Line or TH.Text }, 0.12)
+                end
+                if onChanged then onChanged(cur) end
+                saveConfigProfile()
+            end)
         end
     end
 
-    local function MakeTextBoxRow(parent, orderFn, labelText, initial, onChanged)
-        local row = Instance.new("Frame")
-        row.LayoutOrder = orderFn()
-        row.Size = UDim2.new(1, 0, 0, 32)
-        row.BackgroundTransparency = 1
-        row.Parent = parent
-
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(0.28, 0, 1, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Font = TH.SubFont
-        lbl.TextSize = 12
-        lbl.TextColor3 = TH.Text
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Text = labelText
-        lbl.Parent = row
-
-        local box = Instance.new("TextBox")
-        box.Size = UDim2.new(0.72, 0, 1, 0)
-        box.Position = UDim2.new(0.28, 0, 0, 0)
-        box.BackgroundColor3 = TH.Main
-        box.BackgroundTransparency = TH.ItemTrans
-        box.Font = TH.BodyFont
-        box.TextSize = 12
-        box.TextColor3 = TH.Text
-        box.PlaceholderText = labelText
-        box.PlaceholderColor3 = TH.Muted
-        box.ClearTextOnFocus = false
-        box.Text = tostring(initial or "")
-        box.Parent = row
-        AddCorner(box, 8)
-        AddStroke(box, TH.Border, 1, 0.35)
-
-        box.FocusLost:Connect(function()
-            if onChanged then onChanged(box.Text) end
-        end)
-        return box
-    end
-
     local function MakeDropdownRow(parent, orderFn, labelText, getOptions, currentText, onPicked, extraBtnText, onExtraBtn)
-        local row = Instance.new("Frame")
-        row.LayoutOrder = orderFn()
-        row.Size = UDim2.new(1, 0, 0, 32)
-        row.BackgroundTransparency = 1
-        row.Parent = parent
-
+        local row = Instance.new("Frame") row.LayoutOrder = orderFn() row.Size = UDim2.new(1, 0, 0, 32) row.BackgroundTransparency = 1 row.Parent = parent
         local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(0.28, 0, 1, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Font = TH.SubFont
-        lbl.TextSize = 12
-        lbl.TextColor3 = TH.Text
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Text = labelText
-        lbl.Parent = row
-
+        lbl.Size = UDim2.new(0.28, 0, 1, 0) lbl.BackgroundTransparency = 1 lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = labelText lbl.Parent = row
         local hasExtra = (extraBtnText ~= nil)
         local dropBtn = Instance.new("TextButton")
         dropBtn.Size = hasExtra and UDim2.new(0.52, -4, 1, 0) or UDim2.new(0.72, 0, 1, 0)
         dropBtn.Position = UDim2.new(0.28, 0, 0, 0)
-        dropBtn.BackgroundColor3 = TH.Main
-        dropBtn.BackgroundTransparency = TH.ItemTrans
-        dropBtn.Font = TH.BodyFont
-        dropBtn.TextSize = 12
-        dropBtn.TextColor3 = TH.Gold
-        dropBtn.TextXAlignment = Enum.TextXAlignment.Left
-        dropBtn.TextTruncate = Enum.TextTruncate.AtEnd
-        dropBtn.Text = "  " .. tostring(currentText) .. "  ▾"
-        dropBtn.AutoButtonColor = false
-        dropBtn.Parent = row
-        AddCorner(dropBtn, 8)
-        AddStroke(dropBtn, TH.Border, 1, 0.35)
-
+        dropBtn.BackgroundColor3 = TH.Main dropBtn.BackgroundTransparency = TH.ItemTrans
+        dropBtn.Font = TH.BodyFont dropBtn.TextSize = 12 dropBtn.TextColor3 = TH.Gold dropBtn.TextXAlignment = Enum.TextXAlignment.Left dropBtn.TextTruncate = Enum.TextTruncate.AtEnd
+        dropBtn.Text = "  " .. tostring(currentText) .. "  ▾" dropBtn.AutoButtonColor = false dropBtn.Parent = row
+        AddCorner(dropBtn, 8) AddStroke(dropBtn, TH.Border, 1, 0.35)
         if hasExtra then
             local exBtn = Instance.new("TextButton")
-            exBtn.Size = UDim2.new(0.20, 0, 1, 0)
-            exBtn.Position = UDim2.new(0.80, 0, 0, 0)
-            exBtn.BackgroundColor3 = TH.Main
-            exBtn.BackgroundTransparency = 0.2
-            exBtn.Font = TH.BodyFont
-            exBtn.TextSize = 11
-            exBtn.TextColor3 = TH.Cyan
-            exBtn.Text = extraBtnText
-            exBtn.AutoButtonColor = false
-            exBtn.Parent = row
-            AddCorner(exBtn, 8)
-            AddStroke(exBtn, TH.Cyan, 1, 0.4)
-            exBtn.Activated:Connect(function()
-                if onExtraBtn then onExtraBtn() end
-            end)
+            exBtn.Size = UDim2.new(0.20, 0, 1, 0) exBtn.Position = UDim2.new(0.80, 0, 0, 0)
+            exBtn.BackgroundColor3 = TH.Main exBtn.BackgroundTransparency = 0.2
+            exBtn.Font = TH.BodyFont exBtn.TextSize = 11 exBtn.TextColor3 = TH.Cyan exBtn.Text = extraBtnText exBtn.AutoButtonColor = false exBtn.Parent = row
+            AddCorner(exBtn, 8) AddStroke(exBtn, TH.Cyan, 1, 0.4)
+            exBtn.Activated:Connect(function() if onExtraBtn then onExtraBtn() end end)
         end
-
         dropBtn.Activated:Connect(function()
             local oldMenu = ScreenGui:FindFirstChild("APL_PopupDrop")
-            if oldMenu then
-                local same = (oldMenu:GetAttribute("Owner") == labelText)
-                oldMenu:Destroy()
-                if same then return end
-            end
-
+            if oldMenu then local same = (oldMenu:GetAttribute("Owner") == labelText) oldMenu:Destroy() if same then return end end
             local pop = Instance.new("Frame")
-            pop.Name = "APL_PopupDrop"
-            pop:SetAttribute("Owner", labelText)
-            pop.Size = UDim2.fromOffset(275, 206)
-            local ap = dropBtn.AbsolutePosition
-            local asz = dropBtn.AbsoluteSize
-            pop.Position = UDim2.fromOffset(
-                math.clamp(ap.X, 10, math.max(10, ScreenGui.AbsoluteSize.X - 285)),
-                math.clamp(ap.Y + asz.Y + 4, 10, math.max(10, ScreenGui.AbsoluteSize.Y - 216))
-            )
-            pop.BackgroundColor3 = TH.Panel
-            pop.BackgroundTransparency = 0.08
-            pop.BorderSizePixel = 0
-            pop.ZIndex = 120
-            pop.Parent = ScreenGui
-            AddCorner(pop, 9)
-            AddStroke(pop, TH.Gold, 1.4, 0.25)
+            pop.Name = "APL_PopupDrop" pop:SetAttribute("Owner", labelText) pop.Size = UDim2.fromOffset(265, 195)
+            local ap, asz = dropBtn.AbsolutePosition, dropBtn.AbsoluteSize
+            pop.Position = UDim2.fromOffset(math.clamp(ap.X, 10, math.max(10, ScreenGui.AbsoluteSize.X - 275)), math.clamp(ap.Y + asz.Y + 4, 10, math.max(10, ScreenGui.AbsoluteSize.Y - 205)))
+            pop.BackgroundColor3 = TH.Panel pop.BackgroundTransparency = 0.08 pop.ZIndex = 120 pop.Parent = ScreenGui
+            AddCorner(pop, 9) AddStroke(pop, TH.Gold, 1.4, 0.25)
 
             local searchBox = Instance.new("TextBox")
-            searchBox.Size = UDim2.new(1, -12, 0, 28)
-            searchBox.Position = UDim2.fromOffset(6, 6)
-            searchBox.BackgroundColor3 = TH.Back
-            searchBox.BackgroundTransparency = 0.15
-            searchBox.Font = TH.SubFont
-            searchBox.TextSize = 12
-            searchBox.TextColor3 = TH.Text
-            searchBox.PlaceholderText = "Search by name..."
-            searchBox.PlaceholderColor3 = TH.Muted
-            searchBox.ClearTextOnFocus = false
-            searchBox.Text = ""
-            searchBox.ZIndex = 121
-            searchBox.Parent = pop
+            searchBox.Size = UDim2.new(1, -12, 0, 26) searchBox.Position = UDim2.fromOffset(6, 6)
+            searchBox.BackgroundColor3 = TH.Back searchBox.BackgroundTransparency = 0.15
+            searchBox.Font = TH.SubFont searchBox.TextSize = 12 searchBox.TextColor3 = TH.Text searchBox.PlaceholderText = "Search by name..." searchBox.PlaceholderColor3 = TH.Muted
+            searchBox.ClearTextOnFocus = false searchBox.Text = "" searchBox.ZIndex = 121 searchBox.Parent = pop
             AddCorner(searchBox, 7)
-            AddStroke(searchBox, TH.Border, 1, 0.3)
 
             local scroll = Instance.new("ScrollingFrame")
-            scroll.Size = UDim2.new(1, -12, 1, -44)
-            scroll.Position = UDim2.fromOffset(6, 38)
-            scroll.BackgroundTransparency = 1
-            scroll.BorderSizePixel = 0
-            scroll.ScrollBarThickness = 3
-            scroll.ScrollBarImageColor3 = TH.Gold
-            scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-            scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-            scroll.ZIndex = 121
-            scroll.Parent = pop
+            scroll.Size = UDim2.new(1, -12, 1, -40) scroll.Position = UDim2.fromOffset(6, 36) scroll.BackgroundTransparency = 1 scroll.BorderSizePixel = 0
+            scroll.ScrollBarThickness = 3 scroll.ScrollBarImageColor3 = TH.Gold scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y scroll.ZIndex = 121 scroll.Parent = pop
+            local l = Instance.new("UIListLayout") l.Padding = UDim.new(0, 3) l.Parent = scroll
 
-            local l = Instance.new("UIListLayout")
-            l.Padding = UDim.new(0, 3)
-            l.Parent = scroll
-
-            local function renderFiltered(query)
-                for _, ch in ipairs(scroll:GetChildren()) do
-                    if ch:IsA("TextButton") then ch:Destroy() end
-                end
-                local q = tostring(query or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
-                local opts = getOptions() or {}
-                for _, item in ipairs(opts) do
-                    local lblStr = tostring(item.label)
-                    local valStr = tostring(item.value)
-                    if q == "" or lblStr:lower():find(q, 1, true) or valStr:lower():find(q, 1, true) then
+            local function render(q)
+                for _, ch in ipairs(scroll:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end
+                q = tostring(q or ""):lower()
+                for _, item in ipairs(getOptions() or {}) do
+                    if q == "" or tostring(item.label):lower():find(q, 1, true) then
                         local b = Instance.new("TextButton")
-                        b.Size = UDim2.new(1, -2, 0, 27)
-                        b.BackgroundColor3 = TH.Main
-                        b.BackgroundTransparency = 0.25
-                        b.Font = TH.SubFont
-                        b.TextSize = 12
-                        b.TextColor3 = TH.Text
-                        b.TextXAlignment = Enum.TextXAlignment.Left
-                        b.Text = "  " .. lblStr
-                        b.ZIndex = 122
-                        b.Parent = scroll
+                        b.Size = UDim2.new(1, -2, 0, 26) b.BackgroundColor3 = TH.Main b.BackgroundTransparency = 0.25
+                        b.Font = TH.SubFont b.TextSize = 12 b.TextColor3 = TH.Text b.TextXAlignment = Enum.TextXAlignment.Left b.Text = "  " .. tostring(item.label)
+                        b.ZIndex = 122 b.Parent = scroll
                         AddCorner(b, 6)
                         b.Activated:Connect(function()
                             onPicked(item.value, item.label, dropBtn)
-                            saveConfigProfile(RuntimeState.ActiveProfile)
+                            saveConfigProfile()
                             if pop and pop.Parent then pop:Destroy() end
                         end)
                     end
                 end
             end
-
-            renderFiltered("")
-            searchBox:GetPropertyChangedSignal("Text"):Connect(function()
-                renderFiltered(searchBox.Text)
-            end)
+            render("")
+            searchBox:GetPropertyChangedSignal("Text"):Connect(function() render(searchBox.Text) end)
         end)
-
         return dropBtn
     end
 
     local function MakeActionBtn(parent, orderFn, text, accentColor, onClick)
         local b = Instance.new("TextButton")
-        b.LayoutOrder = orderFn()
-        b.Size = UDim2.new(1, 0, 0, 34)
-        b.BackgroundColor3 = TH.Main
-        b.BackgroundTransparency = 0.22
-        b.Font = TH.BodyFont
-        b.TextSize = 12
-        b.TextColor3 = accentColor or TH.Text
-        b.Text = text
-        b.AutoButtonColor = false
-        b.Parent = parent
-        AddCorner(b, 8)
-        AddStroke(b, accentColor or TH.Border, 1.2, 0.35)
-        b.MouseEnter:Connect(function() Tween(b, { BackgroundColor3 = TH.Hover, BackgroundTransparency = 0.12 }, 0.12) end)
-        b.MouseLeave:Connect(function() Tween(b, { BackgroundColor3 = TH.Main, BackgroundTransparency = 0.22 }, 0.12) end)
+        b.LayoutOrder = orderFn() b.Size = UDim2.new(1, 0, 0, 32) b.BackgroundColor3 = TH.Main b.BackgroundTransparency = 0.22
+        b.Font = TH.BodyFont b.TextSize = 12 b.TextColor3 = accentColor or TH.Text b.Text = text b.AutoButtonColor = false b.Parent = parent
+        AddCorner(b, 8) AddStroke(b, accentColor or TH.Border, 1.2, 0.35)
         b.Activated:Connect(function() if onClick then onClick(b) end end)
         return b
     end
 
     -- ==================== Tabs ====================
-    CreateTabBtn("Raid",    "Raid & Party")
+    CreateTabBtn("Raid",    "Raid (Simple)")
     CreateTabBtn("Story",   "Story Mode")
     CreateTabBtn("Bosses",  "Boss Modes")
     CreateTabBtn("Combat",  "Combat & Revive")
-    CreateTabBtn("Team",    "Sub Team")
     CreateTabBtn("Loot",    "Claims & Loot")
-    CreateTabBtn("Configs", "Configs & UI")
+    CreateTabBtn("Configs", "UI & Keys")
 
     local RaidPage    = CreatePage("Raid")
     local StoryPage   = CreatePage("Story")
     local BossesPage  = CreatePage("Bosses")
     local CombatPage  = CreatePage("Combat")
-    local TeamPage    = CreatePage("Team")
     local LootPage    = CreatePage("Loot")
     local ConfigsPage = CreatePage("Configs")
 
-    -- ==================== 1. Raid & Party Tab ====================
+    -- ==================== 1. Simple Raid Tab ====================
     do
-        local card, ord = MakeCard(RaidPage, "Raid Setup")
-        local leaderBtn
-        leaderBtn = MakeDropdownRow(card, ord, "Leader", function()
+        local modeCard, mOrd = MakeCard(RaidPage, "1. Choose Role (One Toggle Only)")
+        local setLeaderVis, setJoinVis, setSoloVis
+
+        local function setRaidMode(newMode)
+            Config.RaidMode = newMode
+            if setLeaderVis then setLeaderVis(newMode == "AutoCreateLeader") end
+            if setJoinVis   then setJoinVis(newMode == "AutoJoinLeader") end
+            if setSoloVis   then setSoloVis(newMode == "SoloRaid") end
+
+            if newMode == "AutoCreateLeader" then
+                Config.LeaderName = LocalPlayer.Name
+                equipSavedTeam(true)
+                markProgress("mode_leader")
+                setStatus("Auto Create Leader ON")
+            elseif newMode == "AutoJoinLeader" then
+                RuntimeState.SubUnequippedForRaid2 = false
+                RuntimeState.RaidRoundCount = 0
+                equipSavedTeam(true)
+                markProgress("mode_join")
+                setStatus("Auto Join with Leader ON")
+            elseif newMode == "SoloRaid" then
+                equipSavedTeam(true)
+                markProgress("mode_solo")
+                setStatus("Solo Raid ON")
+            else
+                setStatus("Idle")
+            end
+            saveConfigProfile()
+        end
+
+        setLeaderVis = MakeToggle(modeCard, mOrd, "Auto Create Leader (Host & Start)", Config.RaidMode == "AutoCreateLeader", function(v)
+            setRaidMode(v and "AutoCreateLeader" or "None")
+        end)
+
+        setJoinVis = MakeToggle(modeCard, mOrd, "Auto Join with Leader (Member + Auto Team Cycle)", Config.RaidMode == "AutoJoinLeader", function(v)
+            setRaidMode(v and "AutoJoinLeader" or "None")
+        end)
+
+        setSoloVis = MakeToggle(modeCard, mOrd, "Solo Raid (Enter Alone)", Config.RaidMode == "SoloRaid", function(v)
+            setRaidMode(v and "SoloRaid" or "None")
+        end)
+
+        local setCard, sOrd = MakeCard(RaidPage, "2. Raid Settings")
+        MakeDropdownRow(setCard, sOrd, "Leader Name", function()
             local t = {}
             for _, plr in ipairs(Players:GetPlayers()) do
                 t[#t + 1] = { label = plr.Name .. (plr == LocalPlayer and " (You)" or ""), value = plr.Name }
@@ -1565,52 +983,36 @@ buildMainUI = function()
         end, Config.LeaderName, function(val, _, btn)
             Config.LeaderName = tostring(val)
             btn.Text = "  " .. Config.LeaderName .. "  ▾"
-            updateTitleTag()
-        end, "Me", function()
-            Config.LeaderName = LocalPlayer.Name
-            leaderBtn.Text = "  " .. LocalPlayer.Name .. "  ▾"
-            updateTitleTag()
-            saveConfigProfile(RuntimeState.ActiveProfile)
-            setStatus("Leader set to " .. LocalPlayer.Name)
         end)
 
         local membersBtn
-        local function refreshMembersText()
-            if not membersBtn or not membersBtn.Parent then return end
-            membersBtn.Text = (#Config.Members == 0)
-                and "  Solo / Select Members (0)  ▾"
-                or ("  Members (" .. #Config.Members .. "): " .. table.concat(Config.Members, ", ") .. "  ▾")
-            updateTitleTag()
+        local function refreshMembers()
+            if membersBtn and membersBtn.Parent then
+                membersBtn.Text = (#Config.Members == 0) and "  Optional: Wait Members (0)  ▾" or ("  Members (" .. #Config.Members .. "): " .. table.concat(Config.Members, ", ") .. "  ▾")
+            end
         end
-
-        membersBtn = MakeDropdownRow(card, ord, "Members", function()
+        membersBtn = MakeDropdownRow(setCard, sOrd, "Members", function()
             local t = {}
             for _, plr in ipairs(Players:GetPlayers()) do
-                local picked = false
-                for _, m in ipairs(Config.Members) do
-                    if m == plr.Name then picked = true break end
+                if plr ~= LocalPlayer then
+                    local picked = table.find(Config.Members, plr.Name) ~= nil
+                    t[#t + 1] = { label = (picked and "[x] " or "[ ] ") .. plr.Name, value = plr.Name }
                 end
-                t[#t + 1] = { label = (picked and "[x] " or "[ ] ") .. plr.Name, value = plr.Name }
             end
             return t
-        end, (#Config.Members == 0 and "Solo / Select Members (0)" or ("Members (" .. #Config.Members .. "): " .. table.concat(Config.Members, ", "))), function(val)
+        end, (#Config.Members == 0 and "Optional: Wait Members (0)" or ("Members (" .. #Config.Members .. ")")), function(val)
             local name = tostring(val)
-            local idx = nil
-            for i, m in ipairs(Config.Members) do
-                if m == name then idx = i break end
-            end
+            local idx = table.find(Config.Members, name)
             if idx then table.remove(Config.Members, idx) else table.insert(Config.Members, name) end
-            refreshMembersText()
-        end, "Refresh", function()
-            refreshMembersText()
-            setStatus("Player list refreshed (" .. #Players:GetPlayers() .. " in server)")
+            refreshMembers()
+        end, "Clear", function()
+            table.clear(Config.Members)
+            refreshMembers()
+            saveConfigProfile()
         end)
 
-        trackConn(Players.PlayerAdded:Connect(refreshMembersText))
-        trackConn(Players.PlayerRemoving:Connect(refreshMembersText))
-
         local initDiffLabel = tostring(Config.DifficultyIndex) .. " - " .. tostring(RaidModule.Diffs[Config.DifficultyIndex] and RaidModule.Diffs[Config.DifficultyIndex].name or "NIGHTMARE")
-        MakeDropdownRow(card, ord, "Difficulty", function()
+        MakeDropdownRow(setCard, sOrd, "Difficulty", function()
             local t = {}
             for i = 1, math.min(3, #RaidModule.Diffs) do
                 t[#t + 1] = { label = tostring(i) .. " - " .. tostring(RaidModule.Diffs[i].name), value = i }
@@ -1622,377 +1024,158 @@ buildMainUI = function()
         end)
 
         local initBossDef = RaidModule.Bosses and RaidModule.Bosses[Config.BossKey]
-        MakeDropdownRow(card, ord, "Raid Boss", function()
+        MakeDropdownRow(setCard, sOrd, "Raid Boss", function()
             local t = {}
             for _, k in ipairs(RaidOnlyKeys) do
                 local def = RaidModule.Bosses and RaidModule.Bosses[k]
                 t[#t + 1] = { label = tostring(def and def.name or k) .. " (" .. k .. ")", value = k }
             end
             return t
-        end, tostring(initBossDef and initBossDef.name or Config.BossKey) .. " (" .. tostring(Config.BossKey) .. ")", function(val, lbl, btn)
+        end, tostring(initBossDef and initBossDef.name or Config.BossKey), function(val, lbl, btn)
             Config.BossKey = tostring(val)
             btn.Text = "  " .. lbl .. "  ▾"
         end)
 
-        MakeChoiceRow(card, ord, "Check", { "10s", "15s", "30s", "60s" }, tostring(Config.CheckInterval) .. "s", function(v)
-            Config.CheckInterval = tonumber(v:match("%d+")) or 30
-        end)
+        MakeToggle(setCard, sOrd, "Stop When Awakening Medals Owned", Config.RaidMedalHunt, function(v) Config.RaidMedalHunt = v end)
 
-        MakeChoiceRow(card, ord, "Party Delay", { "3s", "8s", "15s" }, tostring(Config.PartyStartDelay) .. "s", function(v)
-            Config.PartyStartDelay = tonumber(v:match("%d+")) or 8
-        end)
-
-        MakeToggle(card, ord, "Solo Raid (Enter Alone via Create -> Start)", Config.SoloRaid, function(v)
-            Config.SoloRaid = v
-            updateTitleTag()
-        end)
-
-        MakeToggle(card, ord, "Game Auto Raid (AUTO RAID: ON)", Config.GameAutoRaid, function(v)
-            Config.GameAutoRaid = v
-            pcall(function() SettingRemote:FireServer("opt", { "raidAuto", v }) end)
-        end)
-
-        MakeToggle(card, ord, "Raid Medal Hunt (Stop When Medals Owned)", Config.RaidMedalHunt, function(v)
-            Config.RaidMedalHunt = v
-        end)
-
-        local runCard, runOrd = MakeCard(RaidPage, "Control & Live Status")
-        MakeActionBtn(runCard, runOrd, Config.RaidEnabled and "Stop Raid Automation" or "Start Raid Automation", Config.RaidEnabled and TH.Red or TH.Green, function(btn)
-            Config.RaidEnabled = not Config.RaidEnabled
-            btn.Text = Config.RaidEnabled and "Stop Raid Automation" or "Start Raid Automation"
-            btn.TextColor3 = Config.RaidEnabled and TH.Red or TH.Green
-            saveConfigProfile(RuntimeState.ActiveProfile)
-            if Config.RaidEnabled then
-                markProgress("raid_enabled")
-                RuntimeState.SubUnequippedForRaid2 = false
-                RuntimeState.RaidRoundCount = 0
-                RuntimeState.WasInRaidFight = false
-                if isLeader() then
-                    equipSavedTeam(true)
-                elseif Config.AutoSubTeamCycle then
-                    equipSavedTeam(true)
-                end
-                local modeLabel = isLeader() and (isSoloMode() and "Solo Leader" or "Party Leader") or "Member"
-                setStatus("Raid running (" .. modeLabel .. ")")
-            else
-                setStatus("Stopped")
-            end
-        end)
-
-        MakeActionBtn(runCard, runOrd, "Back / Leave Raid Now", TH.Cyan, function()
-            leaveOrBackRaid()
-            setStatus("Sent Raid Back / Leave")
+        MakeActionBtn(setCard, sOrd, "Leave / Back from Raid Now", TH.Cyan, function()
+            safeInvoke(RaidRemote, "back", nil, nil)
+            safeInvoke(RaidRemote, "leave", nil, nil)
+            RuntimeState.InActiveParty = false
+            setStatus("Left Raid")
         end)
 
         local stBox = Instance.new("Frame")
-        stBox.LayoutOrder = runOrd()
-        stBox.Size = UDim2.new(1, 0, 0, 56)
-        stBox.BackgroundColor3 = TH.Back
-        stBox.BackgroundTransparency = 0.35
-        stBox.Parent = runCard
-        AddCorner(stBox, 8)
-        AddStroke(stBox, TH.Border, 1, 0.35)
-
+        stBox.LayoutOrder = sOrd() stBox.Size = UDim2.new(1, 0, 0, 42) stBox.BackgroundColor3 = TH.Back stBox.BackgroundTransparency = 0.35 stBox.Parent = setCard
+        AddCorner(stBox, 8) AddStroke(stBox, TH.Border, 1, 0.35)
         statusLabel = Instance.new("TextLabel")
-        statusLabel.Size = UDim2.new(1, -12, 1, -8)
-        statusLabel.Position = UDim2.fromOffset(6, 4)
-        statusLabel.BackgroundTransparency = 1
-        statusLabel.Font = TH.SubFont
-        statusLabel.TextSize = 12
-        statusLabel.TextColor3 = TH.Text
-        statusLabel.TextWrapped = true
-        statusLabel.TextYAlignment = Enum.TextYAlignment.Top
-        statusLabel.Text = "Status: Idle"
+        statusLabel.Size = UDim2.new(1, -12, 1, -6) statusLabel.Position = UDim2.fromOffset(6, 3) statusLabel.BackgroundTransparency = 1
+        statusLabel.Font = TH.SubFont statusLabel.TextSize = 12 statusLabel.TextColor3 = TH.Text statusLabel.TextWrapped = true statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+        statusLabel.Text = "Status: " .. (Config.RaidMode == "None" and "Idle" or Config.RaidMode)
         statusLabel.Parent = stBox
     end
 
-    -- ==================== 2. Story Mode Tab ====================
+    -- ==================== 2. Story Tab ====================
     do
         local card, ord = MakeCard(StoryPage, "Auto Story")
         MakeToggle(card, ord, "Enable Auto Story", Config.AutoStory, function(v)
             Config.AutoStory = v
             RuntimeState.StoryActive = false
             if v then markProgress("story_enabled") end
-            local autoVal = v and (Config.StoryMode == "Progress" and true or "repeat") or false
-            pcall(function() SettingRemote:FireServer("storyAuto", autoVal) end)
+            pcall(function() SettingRemote:FireServer("storyAuto", v and (Config.StoryMode == "Progress" and true or "repeat") or false) end)
         end)
-
-        MakeChoiceRow(card, ord, "Mode", { "Progress", "RepeatSelected", "BestCleared" }, Config.StoryMode, function(v)
-            Config.StoryMode = v
-            if Config.AutoStory then
-                local autoVal = (v == "Progress") and true or "repeat"
-                pcall(function() SettingRemote:FireServer("storyAuto", autoVal) end)
-            end
-        end)
-
+        MakeChoiceRow(card, ord, "Mode", { "Progress", "RepeatSelected", "BestCleared" }, Config.StoryMode, function(v) Config.StoryMode = v end)
         local initCh = StoryModule.Chapters and StoryModule.Chapters[Config.StoryChapter]
         MakeDropdownRow(card, ord, "Chapter", function()
             local t = {}
-            for i, ch in ipairs(StoryModule.Chapters or {}) do
-                t[#t + 1] = { label = "Ch " .. i .. " - " .. tostring(ch.name), value = i }
-            end
+            for i, ch in ipairs(StoryModule.Chapters or {}) do t[#t + 1] = { label = "Ch " .. i .. " - " .. tostring(ch.name), value = i } end
             return t
         end, "Ch " .. tostring(Config.StoryChapter) .. " - " .. tostring(initCh and initCh.name or "Chapter"), function(val, lbl, btn)
             Config.StoryChapter = tonumber(val) or 1
             Config.StoryStage = (Config.StoryChapter - 1) * (StoryModule.PerChapter or 5) + 1
             btn.Text = "  " .. lbl .. "  ▾"
         end)
-
         local initStg = StoryModule.Stage(Config.StoryStage)
         MakeDropdownRow(card, ord, "Stage", function()
             local t = {}
             local per = StoryModule.PerChapter or 5
             local startIdx = (Config.StoryChapter - 1) * per + 1
             for i = 0, per - 1 do
-                local stgIdx = startIdx + i
-                local stg = StoryModule.Stage(stgIdx)
-                if stg then
-                    t[#t + 1] = { label = tostring(stg.code) .. " - " .. tostring(stg.name), value = stgIdx }
-                end
+                local stg = StoryModule.Stage(startIdx + i)
+                if stg then t[#t + 1] = { label = tostring(stg.code) .. " - " .. tostring(stg.name), value = startIdx + i } end
             end
             return t
         end, initStg and (tostring(initStg.code) .. " - " .. tostring(initStg.name)) or "1-1", function(val, lbl, btn)
             Config.StoryStage = tonumber(val) or 1
             btn.Text = "  " .. lbl .. "  ▾"
         end)
-
         local initSDiff = StoryModule.Diffs and StoryModule.Diffs[Config.StoryDiff]
         MakeDropdownRow(card, ord, "Difficulty", function()
-            local t = {}
-            local d = getPlayerData()
+            local t, d = {}, getPlayerData()
             for i, diff in ipairs(StoryModule.Diffs or {}) do
-                local unlocked = StoryModule.DiffUnlocked(d, i)
-                t[#t + 1] = {
-                    label = tostring(i) .. " - " .. tostring(diff.name) .. (unlocked and "" or " [Locked]"),
-                    value = i,
-                }
+                t[#t + 1] = { label = tostring(i) .. " - " .. tostring(diff.name) .. (StoryModule.DiffUnlocked(d, i) and "" or " [Locked]"), value = i }
             end
             return t
         end, tostring(Config.StoryDiff) .. " - " .. tostring(initSDiff and initSDiff.name or "NORMAL"), function(val, lbl, btn)
             Config.StoryDiff = tonumber(val) or 1
             btn.Text = "  " .. lbl .. "  ▾"
         end)
-
-        MakeToggle(card, ord, "Story Power Gate (Check Recommended Power)", Config.StoryPowerGate, function(v)
-            Config.StoryPowerGate = v
-        end)
+        MakeToggle(card, ord, "Story Power Gate", Config.StoryPowerGate, function(v) Config.StoryPowerGate = v end)
     end
 
     -- ==================== 3. Boss Modes Tab ====================
     do
-        local rushCard, rOrd = MakeCard(BossesPage, "Auto Boss Rush")
-        MakeToggle(rushCard, rOrd, "Enable Auto Boss Rush", Config.AutoBossRush, function(v)
-            Config.AutoBossRush = v
-            RuntimeState.RushActive = false
-            if v then markProgress("rush_enabled") end
+        local card, ord = MakeCard(BossesPage, "Boss Rush & World Boss")
+        MakeToggle(card, ord, "Enable Auto Boss Rush", Config.AutoBossRush, function(v)
+            Config.AutoBossRush = v RuntimeState.RushActive = false if v then markProgress("rush_enabled") end
         end)
-
-        MakeDropdownRow(rushCard, rOrd, "Rush Tier", function()
+        MakeDropdownRow(card, ord, "Rush Tier", function()
             local t = {}
-            for _, r in ipairs(BossRushModule.Rushes or {}) do
-                t[#t + 1] = { label = tostring(r.name) .. " (" .. tostring(r.id) .. ")", value = r.id }
-            end
+            for _, r in ipairs(BossRushModule.Rushes or {}) do t[#t + 1] = { label = tostring(r.name), value = r.id } end
             return t
-        end, tostring(Config.RushId), function(val, lbl, btn)
-            Config.RushId = tostring(val)
-            RuntimeState.RushActive = false
-            btn.Text = "  " .. lbl .. "  ▾"
-        end)
-
-        MakeChoiceRow(rushCard, rOrd, "Bank After", { "3", "5", "7", "10" }, tostring(Config.RushBankAfter), function(v)
-            Config.RushBankAfter = tonumber(v) or 5
-        end)
-
-        MakeToggle(rushCard, rOrd, "Power-Gated Climb (Bank If Under Power)", Config.RushPowerGate, function(v)
-            Config.RushPowerGate = v
-        end)
-
-        local wbCard, wOrd = MakeCard(BossesPage, "World Boss & Secret Boss")
-        MakeToggle(wbCard, wOrd, "Auto World Boss (Join When Active)", Config.AutoWorldBoss, function(v)
-            Config.AutoWorldBoss = v
-            if v then markProgress("wb_enabled") end
-        end)
-
-        MakeChoiceRow(wbCard, wOrd, "Secret Boss", { "Fight", "Ignore" }, Config.SecretBossMode, function(v)
+        end, tostring(Config.RushId), function(val, lbl, btn) Config.RushId = tostring(val) btn.Text = "  " .. lbl .. "  ▾" end)
+        MakeChoiceRow(card, ord, "Bank After", { "3", "5", "7", "10" }, tostring(Config.RushBankAfter), function(v) Config.RushBankAfter = tonumber(v) or 5 end)
+        MakeToggle(card, ord, "Rush Power Gate", Config.RushPowerGate, function(v) Config.RushPowerGate = v end)
+        MakeToggle(card, ord, "Auto World Boss", Config.AutoWorldBoss, function(v) Config.AutoWorldBoss = v if v then markProgress("wb_enabled") end end)
+        MakeChoiceRow(card, ord, "Secret Boss", { "Fight", "Ignore" }, Config.SecretBossMode, function(v)
             Config.SecretBossMode = v
-            pcall(function()
-                SettingRemote:FireServer("opt", { "sbAuto", v == "Fight" })
-                SettingRemote:FireServer("opt", { "sbIgnore", v == "Ignore" })
-            end)
+            pcall(function() SettingRemote:FireServer("opt", { "sbAuto", v == "Fight" }) SettingRemote:FireServer("opt", { "sbIgnore", v == "Ignore" }) end)
         end)
     end
 
     -- ==================== 4. Combat & Revive Tab ====================
     do
-        local cCard, cOrd = MakeCard(CombatPage, "Battle Controls")
-        MakeToggle(cCard, cOrd, "Game Auto Battle", Config.GameAutoBattle, function(v)
-            Config.GameAutoBattle = v
-            pcall(function() SettingRemote:FireServer("auto", v) end)
+        local card, ord = MakeCard(CombatPage, "Combat & Revive")
+        MakeToggle(card, ord, "Game Auto Battle", Config.GameAutoBattle, function(v) Config.GameAutoBattle = v pcall(function() SettingRemote:FireServer("auto", v) end) end)
+        MakeChoiceRow(card, ord, "Speed", { "1x", "2x", "3x" }, tostring(Config.BattleSpeed) .. "x", function(v)
+            local spd = tonumber(v:match("%d+")) or 2 Config.BattleSpeed = spd pcall(function() SettingRemote:FireServer("speed", spd) end)
         end)
-
-        MakeChoiceRow(cCard, cOrd, "Battle Speed", { "1x", "2x", "3x" }, tostring(Config.BattleSpeed) .. "x", function(v)
-            local spd = tonumber(v:match("%d+")) or 2
-            Config.BattleSpeed = spd
-            pcall(function() SettingRemote:FireServer("speed", spd) end)
-        end)
-
-        MakeToggle(cCard, cOrd, "Auto Specials & Ultimates", Config.AutoSpecials, function(v)
-            Config.AutoSpecials = v
-        end)
-
-        MakeToggle(cCard, cOrd, "Auto Gear Abilities", Config.AutoGearAbilities, function(v)
-            Config.AutoGearAbilities = v
-        end)
-
-        MakeChoiceRow(cCard, cOrd, "Loop Delay", { "0.5s", "1.0s", "2.0s" }, string.format("%.1fs", Config.ActionDelay), function(v)
-            Config.ActionDelay = tonumber(v:match("[%d%.]+")) or 1.0
-        end)
-
-        local rCard, rOrd = MakeCard(CombatPage, "Revive & Retry")
-        MakeToggle(rCard, rOrd, "Auto Retry on Defeat", Config.AutoRetry, function(v)
-            Config.AutoRetry = v
-        end)
-
-        MakeToggle(rCard, rOrd, "Auto Use Revive Tokens", Config.AutoReviveToken, function(v)
-            Config.AutoReviveToken = v
-        end)
-
-        MakeToggle(rCard, rOrd, "Auto Give Up (If No Token & No Retry)", Config.AutoGiveUp, function(v)
-            Config.AutoGiveUp = v
-        end)
-
-        MakeChoiceRow(rCard, rOrd, "Token Reserve", { "0", "2", "5", "10" }, tostring(Config.ReviveTokenReserve), function(v)
-            Config.ReviveTokenReserve = tonumber(v) or 2
-        end)
+        MakeToggle(card, ord, "Auto Specials", Config.AutoSpecials, function(v) Config.AutoSpecials = v end)
+        MakeToggle(card, ord, "Auto Gear Abilities", Config.AutoGearAbilities, function(v) Config.AutoGearAbilities = v end)
+        MakeToggle(card, ord, "Auto Retry on Defeat", Config.AutoRetry, function(v) Config.AutoRetry = v end)
+        MakeToggle(card, ord, "Auto Use Revive Tokens", Config.AutoReviveToken, function(v) Config.AutoReviveToken = v end)
+        MakeToggle(card, ord, "Auto Give Up (No Token)", Config.AutoGiveUp, function(v) Config.AutoGiveUp = v end)
     end
 
-    -- ==================== 5. Sub Team Tab ====================
+    -- ==================== 5. Claims & Loot Tab ====================
     do
-        local card, ord = MakeCard(TeamPage, "Smart Team Cycle (" .. LocalPlayer.Name .. ")")
-        MakeToggle(card, ord, "Auto Equip Raid 1 & Unequip After Raid 1 (Sub Only)", Config.AutoSubTeamCycle, function(v)
-            Config.AutoSubTeamCycle = v
-        end)
-
-        MakeActionBtn(card, ord, "Auto Equip Saved Team (" .. tostring(#Config.SavedSubTeam) .. " Units)", TH.Green, function()
-            equipSavedTeam(false, true)
-        end)
-
-        MakeActionBtn(card, ord, "Auto Unequip Sub Team (Save Backup)", TH.Red, function()
-            unequipSubTeam(false)
-        end)
+        local card, ord = MakeCard(LootPage, "Auto Claims")
+        MakeToggle(card, ord, "Auto Claim Daily, Quests & Index", Config.AutoClaimAll, function(v) Config.AutoClaimAll = v end)
+        MakeToggle(card, ord, "Auto Open World & Guild Loot Bags", Config.AutoOpenLootBags, function(v) Config.AutoOpenLootBags = v end)
+        MakeToggle(card, ord, "Auto Hatch Beast Eggs", Config.AutoHatchBeastEggs, function(v) Config.AutoHatchBeastEggs = v end)
+        MakeActionBtn(card, ord, "Equip Saved Team Manually", TH.Green, function() equipSavedTeam(false) end)
     end
 
-    -- ==================== 6. Claims & Loot Tab ====================
+    -- ==================== 6. UI & Keys Tab ====================
     do
-        local card, ord = MakeCard(LootPage, "Rewards & Loot Bags")
-        MakeToggle(card, ord, "Auto Claim Daily, Quests, Achievements & Index", Config.AutoClaimAll, function(v)
-            Config.AutoClaimAll = v
-        end)
-
-        MakeToggle(card, ord, "Auto Open World Boss & Guild Loot Bags", Config.AutoOpenLootBags, function(v)
-            Config.AutoOpenLootBags = v
-        end)
-
-        MakeToggle(card, ord, "Auto Hatch Beast Eggs (Boss Rush Drops)", Config.AutoHatchBeastEggs, function(v)
-            Config.AutoHatchBeastEggs = v
-        end)
-
-        MakeActionBtn(card, ord, "Claim All Rewards Now", TH.Green, function()
-            safeInvoke(ClaimFunc, "daily")
-            safeInvoke(ClaimFunc, "all")
-            safeInvoke(ClaimFunc, "offline")
-            safeInvoke(ClaimFunc, "group")
-            setStatus("Claimed available rewards")
-        end)
-
-        MakeActionBtn(card, ord, "Open All Loot Bags Now", TH.Cyan, function()
-            safeInvoke(WorldBossFunc, "openbag")
-            safeInvoke(GuildFunc, "openbag")
-            setStatus("Opened World & Guild loot bags")
-        end)
-    end
-
-    -- ==================== 7. Configs & UI Tab ====================
-    do
-        local uiCard, uOrd = MakeCard(ConfigsPage, "Display & Visibility Controls")
-        MakeChoiceRow(uiCard, uOrd, "UI & Font Size", { "100%", "115%", "125%", "140%", "155%" }, tostring(math.floor((Config.UIScale or 1.25) * 100 + 0.5)) .. "%", function(v)
+        local card, ord = MakeCard(ConfigsPage, "Hide / Show & Scale")
+        MakeChoiceRow(card, ord, "UI Scale", { "100%", "115%", "125%", "140%", "155%" }, tostring(math.floor((Config.UIScale or 1.25) * 100 + 0.5)) .. "%", function(v)
             local pct = tonumber(v:match("%d+")) or 125
-            local s = pct / 100
-            applyUIScale(s)
+            Config.UIScale = pct / 100
+            Tween(uiScale, { Scale = effectiveScale(Config.UIScale) }, 0.14)
             scaleBtn.Text = tostring(pct) .. "%"
         end)
-
-        MakeToggle(uiCard, uOrd, "Show Mobile Floating Toggle Button (APL)", Config.ShowMobileButton ~= false, function(v)
-            Config.ShowMobileButton = v
-            MobileBtn.Visible = v
+        MakeToggle(card, ord, "Show Mobile Floating Button (APL)", Config.ShowMobileButton ~= false, function(v)
+            Config.ShowMobileButton = v MobileBtn.Visible = v
         end)
-
-        local listeningKey = false
-        local pcKeyBtn = MakeActionBtn(uiCard, uOrd, "PC Hide/Show Keybind: " .. tostring(Config.ToggleKeybind or "RightShift"), TH.Gold, function(b)
-            listeningKey = true
-            b.Text = "Press any keyboard key..."
-            b.TextColor3 = TH.Green
+        local listening = false
+        local keyBtn = MakeActionBtn(card, ord, "PC Hide/Show Key: " .. tostring(Config.ToggleKeybind or "RightShift"), TH.Gold, function(b)
+            listening = true b.Text = "Press any key..." b.TextColor3 = TH.Green
         end)
-
         trackConn(UserInputService.InputBegan:Connect(function(inp, gp)
             if not isAlive() then return end
-            if listeningKey and inp.UserInputType == Enum.UserInputType.Keyboard then
-                listeningKey = false
+            if listening and inp.UserInputType == Enum.UserInputType.Keyboard then
+                listening = false
                 Config.ToggleKeybind = inp.KeyCode.Name
-                saveConfigProfile(RuntimeState.ActiveProfile)
-                pcKeyBtn.Text = "PC Hide/Show Keybind: " .. Config.ToggleKeybind
-                pcKeyBtn.TextColor3 = TH.Gold
-                setStatus("PC Hide/Show key set to " .. Config.ToggleKeybind)
+                saveConfigProfile()
+                keyBtn.Text = "PC Hide/Show Key: " .. Config.ToggleKeybind
+                keyBtn.TextColor3 = TH.Gold
                 return
             end
-
-            if not gp and inp.UserInputType == Enum.UserInputType.Keyboard then
-                if inp.KeyCode.Name == (Config.ToggleKeybind or "RightShift") then
-                    toggleMainWindow()
-                end
+            if not gp and inp.UserInputType == Enum.UserInputType.Keyboard and inp.KeyCode.Name == (Config.ToggleKeybind or "RightShift") then
+                toggleMainWindow()
             end
         end))
-
-        local card, ord = MakeCard(ConfigsPage, "Per-Account Config (" .. LocalPlayer.Name .. ") - autosaved")
-        local selectedProfile = isLeader() and "Leader_Preset" or "SubAccount_Preset"
-        local nameBox
-
-        MakeDropdownRow(card, ord, "Profiles", function()
-            local t = {}
-            for _, pName in ipairs(listSavedProfiles()) do
-                t[#t + 1] = { label = pName, value = pName }
-            end
-            return t
-        end, selectedProfile, function(val, _, btn)
-            selectedProfile = tostring(val)
-            btn.Text = "  " .. selectedProfile .. "  ▾"
-            if nameBox then nameBox.Text = selectedProfile end
-        end)
-
-        nameBox = MakeTextBoxRow(card, ord, "Profile Name", selectedProfile, function(txt)
-            selectedProfile = sanitizeProfileName(txt)
-        end)
-
-        MakeActionBtn(card, ord, "Save As Preset (shared, without team)", TH.Green, function()
-            local target = sanitizeProfileName(nameBox.Text ~= "" and nameBox.Text or selectedProfile)
-            local ok, info = savePreset(target)
-            if ok then
-                setStatus("Saved preset: " .. tostring(info))
-            else
-                setStatus(tostring(info or "Failed to save preset"))
-            end
-        end)
-
-        MakeActionBtn(card, ord, "Load Preset (keeps this account's team)", TH.Cyan, function()
-            local target = sanitizeProfileName(nameBox.Text ~= "" and nameBox.Text or selectedProfile)
-            if loadConfigProfile(target, true) then
-                Config.Paused = false
-                rebuildUI()
-                setStatus("Loaded preset: " .. target)
-            else
-                setStatus("Preset not found: " .. target)
-            end
-        end)
     end
 
     SetActiveTab("Raid")
@@ -2000,333 +1183,201 @@ end
 
 buildMainUI()
 
--- ==================== Register Global Cleanup for Next Execution ====================
 env.APL_SmartHub_Cleanup = function()
     scriptAlive = false
     clearUiConnections()
-    for _, conn in ipairs(globalConnections) do
-        pcall(function() conn:Disconnect() end)
-    end
+    for _, c in ipairs(globalConnections) do pcall(function() c:Disconnect() end) end
     table.clear(globalConnections)
-    local existing = guiRoot:FindFirstChild(GUI_NAME)
-    if existing then
-        pcall(function() existing:Destroy() end)
-    end
+    if guiRoot:FindFirstChild(GUI_NAME) then pcall(function() guiRoot:FindFirstChild(GUI_NAME):Destroy() end) end
 end
 
 -- ==================== Automation Loops ====================
 
--- 0) Smart Auto Team & Raid Transition Watcher
+-- 1) Raid Loop (AutoCreateLeader | AutoJoinLeader | SoloRaid)
 task.spawn(function()
     while isAlive() do
-        if not Config.Paused and Config.RaidEnabled then
+        if not Config.Paused and Config.RaidMode ~= "None" then
             local inFight, resultOpen = isRaidUiActive()
 
+            -- Track fight start & end
             if inFight and not RuntimeState.WasInRaidFight then
                 RuntimeState.WasInRaidFight = true
                 RuntimeState.RaidRoundCount += 1
                 RuntimeState.RevivesUsed = 0
                 markProgress("raid_round_" .. tostring(RuntimeState.RaidRoundCount))
-                if not isLeader() then
-                    snapshotTeamIfEquipped()
-                end
+                if Config.RaidMode == "AutoJoinLeader" then snapshotTeamIfEquipped() end
             elseif RuntimeState.WasInRaidFight and not inFight then
                 RuntimeState.WasInRaidFight = false
-                markProgress("raid_round_ended_" .. tostring(RuntimeState.RaidRoundCount))
+                markProgress("raid_ended_" .. tostring(RuntimeState.RaidRoundCount))
             end
 
-            if Config.AutoSubTeamCycle then
-                if isLeader() then
-                    local cur = readCurrentTeamKeys()
-                    if (not cur or #cur == 0) and #Config.SavedSubTeam > 0 then
-                        equipSavedTeam(true)
+            -- Auto Team Cycle for AutoJoinLeader
+            if Config.RaidMode == "AutoJoinLeader" and Config.AutoSubTeamCycle then
+                if not inFight and not resultOpen and RuntimeState.RaidRoundCount == 0 then
+                    equipSavedTeam(true)
+                elseif (resultOpen or not inFight) and RuntimeState.RaidRoundCount >= 1 and not RuntimeState.SubUnequippedForRaid2 and (os.clock() - RuntimeState.LastTeamAction) > 4 then
+                    unequipSubTeam(true)
+                end
+            end
+
+            -- Mode Execution
+            if Config.RaidMode == "SoloRaid" then
+                if not inFight and not RuntimeState.InActiveParty then
+                    setStatus("Starting Solo Raid...")
+                    createAndStartRaid(true)
+                else
+                    setStatus("Solo Raid active")
+                end
+            elseif Config.RaidMode == "AutoCreateLeader" then
+                if hasNeededRaidMedals() then
+                    setStatus("Medals owned! Stopping.")
+                    Config.RaidMode = "None"
+                    saveConfigProfile()
+                else
+                    local missing = getMissingMembers()
+                    if #missing > 0 then
+                        setStatus("Waiting for: " .. table.concat(missing, ", "))
+                        markProgress("waiting_members")
+                    else
+                        if RuntimeState.InActiveParty and not inFight and not resultOpen and (os.clock() - RuntimeState.PartyCreatedAt) > 45 then
+                            RuntimeState.InActiveParty = false
+                        end
+                        if not RuntimeState.InActiveParty and not inFight then
+                            setStatus("Creating room & starting...")
+                            createAndStartRaid(false)
+                        else
+                            setStatus("Leader Raid active")
+                        end
+                    end
+                end
+            elseif Config.RaidMode == "AutoJoinLeader" then
+                if not inFight then
+                    local leaderPlr = Players:FindFirstChild(Config.LeaderName)
+                    if leaderPlr then
+                        local pid = findLeaderPartyId(Config.LeaderName)
+                        if pid then
+                            setStatus("Joining " .. Config.LeaderName .. "...")
+                            local res = safeInvoke(RaidRemote, "join", pid)
+                            if res and res.ok then markProgress("joined_leader") end
+                        else
+                            setStatus("Waiting for " .. Config.LeaderName .. " room...")
+                            markProgress("waiting_leader_room")
+                        end
+                    else
+                        setStatus("Waiting for " .. Config.LeaderName .. " online...")
+                        markProgress("waiting_leader_online")
                     end
                 else
-                    if not inFight and not resultOpen and RuntimeState.RaidRoundCount == 0 then
-                        local cur = readCurrentTeamKeys()
-                        if (not cur or #cur == 0) and #Config.SavedSubTeam > 0 then
-                            equipSavedTeam(true)
-                        end
-                    end
-
-                    if (resultOpen or not inFight) and RuntimeState.RaidRoundCount >= 1
-                        and not RuntimeState.SubUnequippedForRaid2
-                        and (os.clock() - RuntimeState.LastTeamAction) > 5 then
-                        if unequipSubTeam(true) then
-                            setStatus("Raid 1 ended -> Sub team unequipped for Raid 2+")
-                        end
-                    end
+                    setStatus("In Raid with " .. Config.LeaderName)
                 end
             end
         else
             RuntimeState.WasInRaidFight = false
         end
-        task.wait(0.8)
+        task.wait(2.5)
     end
 end)
 
--- 1) Leader Raid Loop
-task.spawn(function()
-    while isAlive() do
-        if not Config.Paused and Config.RaidEnabled and isLeader() then
-            if hasNeededRaidMedals() then
-                setStatus("Medal target reached! Stopping Raid Hunt.")
-                Config.RaidEnabled = false
-                saveConfigProfile(RuntimeState.ActiveProfile)
-            else
-                local missing = getMissingMembers()
-                if #missing > 0 then
-                    setStatus("Missing: " .. table.concat(missing, ", ") .. " | Leaving & waiting...")
-                    leaveOrBackRaid()
-                    local allBack = waitForMembers(missing, Config.RejoinTimeout)
-                    if Config.RaidEnabled and not Config.Paused and isAlive() then
-                        if allBack then
-                            setStatus("All back! Creating room & starting raid...")
-                            task.wait(1.5)
-                            createAndStartRaid()
-                        else
-                            setStatus("Timeout waiting for: " .. table.concat(missing, ", ") .. " | Retrying cycle...")
-                            leaveOrBackRaid()
-                        end
-                    end
-                else
-                    local inFight, resultOpen = isRaidUiActive()
-                    local dName = (RaidModule.Diffs[Config.DifficultyIndex] and RaidModule.Diffs[Config.DifficultyIndex].name) or tostring(Config.DifficultyIndex)
-
-                    if RuntimeState.InActiveParty and not inFight and not resultOpen then
-                        if (os.clock() - RuntimeState.PartyCreatedAt) > 60
-                            and (os.time() - RuntimeState.LastProgressAt) > 60 then
-                            RuntimeState.InActiveParty = false
-                        end
-                    end
-
-                    if resultOpen and not Config.GameAutoRaid then
-                        safeInvoke(RaidRemote, "back", nil, nil)
-                        RuntimeState.InActiveParty = false
-                        task.wait(1)
-                    end
-
-                    if not RuntimeState.InActiveParty and not inFight then
-                        setStatus(isSoloMode() and ("Starting Solo Raid (" .. dName .. ")...") or "Creating room & starting raid...")
-                        createAndStartRaid()
-                    else
-                        setStatus(isSoloMode() and ("Solo Raid active | " .. dName) or ("All present | " .. dName .. " | Check every " .. Config.CheckInterval .. "s"))
-                    end
-                end
-            end
-            task.wait(isSoloMode() and 4 or Config.CheckInterval)
-        else
-            task.wait(1)
-        end
-    end
-end)
-
--- 2) Member Raid Loop
-task.spawn(function()
-    while isAlive() do
-        if not Config.Paused and Config.RaidEnabled and not isLeader() then
-            local inFight = isRaidUiActive()
-            if inFight then
-                setStatus("In raid fight...")
-            elseif Players:FindFirstChild(Config.LeaderName) then
-                local pid = findLeaderPartyId(Config.LeaderName)
-                if pid then
-                    if Config.AutoSubTeamCycle and RuntimeState.RaidRoundCount == 0 then
-                        equipSavedTeam(true)
-                    end
-                    setStatus("Joining leader party...")
-                    local jRes = safeInvoke(RaidRemote, "join", pid)
-                    if jRes and jRes.ok then
-                        markProgress("joined_leader_party")
-                    end
-                else
-                    setStatus("Waiting for leader to create room...")
-                    markProgress("waiting_leader_room")
-                end
-            else
-                setStatus("Waiting for leader: " .. Config.LeaderName)
-                markProgress("waiting_leader_online")
-            end
-            task.wait(3)
-        else
-            task.wait(1)
-        end
-    end
-end)
-
--- 3) Story / Boss Rush / World Boss Orchestrator
+-- 2) Story / Boss Rush / World Boss Loop
 task.spawn(function()
     while isAlive() do
         if not Config.Paused then
-            local d = getPlayerData()
-            local myPower = getTeamPower()
-            local acted = false
-
-            if not Config.AutoBossRush then RuntimeState.RushActive = false end
-            if not Config.AutoStory then RuntimeState.StoryActive = false end
-
+            local d, myPower, acted = getPlayerData(), getTeamPower(), false
             isRaidUiActive()
-            if Config.AutoBossRush and RuntimeState.RushActive then
-                refreshCachedGuis(2)
-            end
-
+            if Config.AutoBossRush and RuntimeState.RushActive then refreshCachedGuis(2) end
             if Config.AutoBossRush and not RuntimeState.RushAutoOff then
                 RuntimeState.RushAutoOff = true
                 pcall(function() SettingRemote:FireServer("opt", { "rushAuto", false }) end)
-            elseif not Config.AutoBossRush then
-                RuntimeState.RushAutoOff = false
             end
-
-            local rushResultOpen = isResultOpen("rush")
-            local storyResultOpen = isResultOpen("story")
-            local busyRaid = RuntimeState.WasInRaidFight
 
             if Config.AutoWorldBoss then
                 local wb = safeInvoke(WorldBossFunc, "view")
                 if wb and wb.ok and not wb.dead then
-                    setStatus("Joining World Boss...")
                     local res = safeInvoke(WorldBossFunc, "fight")
-                    if res and res.ok then
-                        acted = true
-                        if (os.time() - RuntimeState.LastWbAt) > 60 then
-                            RuntimeState.LastWbAt = os.time()
-                            markProgress("world_boss_fight")
-                        end
-                    end
+                    if res and res.ok then acted = true markProgress("world_boss") end
                     task.wait(8)
                 end
             end
 
-            if Config.AutoBossRush and not acted and not busyRaid then
+            if Config.AutoBossRush and not acted and not RuntimeState.WasInRaidFight then
                 local rushInfo = BossRushModule.Rush and BossRushModule.Rush(Config.RushId)
                 if rushInfo then
                     local nextIdx = ((d.rush and d.rush[Config.RushId]) or 0) + 1
                     local rec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, math.min(nextIdx, #rushInfo.bosses))) or 0
                     local mustBank = nextIdx > Config.RushBankAfter or (Config.RushPowerGate and myPower < rec)
-
-                    if rushResultOpen and not RuntimeState.RushActive then
-                        RuntimeState.RushActive = true
-                        markProgress("rush_resume")
-                    end
-
+                    local rushRes = isResultOpen("rush")
+                    if rushRes and not RuntimeState.RushActive then RuntimeState.RushActive = true end
                     if RuntimeState.RushActive then
-                        if rushResultOpen then
+                        if rushRes then
                             if mustBank then
                                 local res = safeInvoke(RushFunc, "quit")
-                                if res and res.ok then
-                                    RuntimeState.RushActive = false
-                                    markProgress("rush_banked")
-                                end
+                                if res and res.ok then RuntimeState.RushActive = false markProgress("rush_banked") end
                             else
                                 local res = safeInvoke(RushFunc, "continue", nil)
-                                if res and res.ok then
-                                    RuntimeState.RevivesUsed = 0
-                                    markProgress("rush_continue_" .. tostring(nextIdx))
-                                end
+                                if res and res.ok then markProgress("rush_continue_" .. nextIdx) end
                             end
-                            acted = true
                         elseif (os.time() - RuntimeState.LastProgressAt) > 120 then
                             RuntimeState.RushActive = false
                         end
+                    elseif not mustBank then
+                        local res = safeInvoke(RushFunc, "start", Config.RushId)
+                        if res and res.ok then RuntimeState.RushActive = true markProgress("rush_start_" .. nextIdx) end
                     else
-                        if mustBank then
-                            markProgress("rush_power_gate_wait")
-                        else
-                            local res = safeInvoke(RushFunc, "start", Config.RushId)
-                            if res and res.ok then
-                                RuntimeState.RushActive = true
-                                RuntimeState.RevivesUsed = 0
-                                markProgress("rush_start_" .. tostring(nextIdx))
-                                acted = true
-                            end
-                        end
+                        markProgress("rush_power_wait")
                     end
                 end
             end
 
-            if Config.AutoStory and not acted and not RuntimeState.RushActive and not busyRaid then
+            if Config.AutoStory and not acted and not RuntimeState.RushActive and not RuntimeState.WasInRaidFight then
                 local stg, diff = Config.StoryStage, Config.StoryDiff
-                if Config.StoryMode == "BestCleared" then
-                    stg, diff = getBestClearedStory()
-                elseif Config.StoryMode == "Progress" then
-                    local cDiff, cStg = StoryModule.Continue(d)
-                    diff, stg = cDiff or diff, cStg or stg
-                end
-
+                if Config.StoryMode == "BestCleared" then stg, diff = getBestClearedStory()
+                elseif Config.StoryMode == "Progress" then local cD, cS = StoryModule.Continue(d) diff, stg = cD or diff, cS or stg end
                 local recPwr = StoryModule.RecPower and StoryModule.RecPower(stg, diff) or 0
-                local powerOk = (not Config.StoryPowerGate) or myPower >= recPwr
-
-                if RuntimeState.StoryActive and storyResultOpen then
+                local storyRes = isResultOpen("story")
+                if RuntimeState.StoryActive and storyRes then
                     local act = (Config.StoryMode == "Progress") and "next" or "retry"
                     local res = safeInvoke(StoryFunc, act)
-                    if res and res.ok then
-                        RuntimeState.StoryRounds += 1
-                        RuntimeState.RevivesUsed = 0
-                        markProgress("story_" .. act .. "_" .. tostring(RuntimeState.StoryRounds))
-                    else
-                        RuntimeState.StoryActive = false
-                    end
+                    if res and res.ok then RuntimeState.StoryRounds += 1 markProgress("story_" .. act) else RuntimeState.StoryActive = false end
                 elseif not RuntimeState.StoryActive then
-                    if powerOk then
+                    if not Config.StoryPowerGate or myPower >= recPwr then
                         local res = safeInvoke(StoryFunc, "start", stg, diff)
-                        if res and res.ok then
-                            RuntimeState.StoryActive = true
-                            RuntimeState.RevivesUsed = 0
-                            markProgress("story_start_" .. tostring(stg) .. "_" .. tostring(diff))
-                        end
+                        if res and res.ok then RuntimeState.StoryActive = true markProgress("story_start") end
                     else
-                        markProgress("story_power_gate_wait")
+                        markProgress("story_power_wait")
                     end
                 elseif (os.time() - RuntimeState.LastProgressAt) > 120 then
                     RuntimeState.StoryActive = false
                 end
             end
         end
-        task.wait(4 + math.random() * 0.8)
+        task.wait(4)
     end
 end)
 
--- 4) Combat Loop (Specials, Gear Abilities, Revive / Retry / Give Up)
+-- 3) Combat & Revive Loop
 task.spawn(function()
     while isAlive() do
         if not Config.Paused then
             local d = getPlayerData()
-
             if Config.AutoSpecials then
-                for _, charId in ipairs(d.team or {}) do
-                    pcall(function() SpecialRemote:FireServer(charId) end)
-                end
+                for _, charId in ipairs(d.team or {}) do pcall(function() SpecialRemote:FireServer(charId) end) end
             end
-
             if Config.AutoGearAbilities then
                 for _, charId in ipairs(d.team or {}) do
                     local eq = (d.equip and d.equip[charId]) or {}
-                    for slotIdx = 1, 4 do
-                        if eq[slotIdx] and eq[slotIdx] ~= "" then
-                            pcall(function() GearAbilityRemote:FireServer(charId, slotIdx) end)
-                        end
-                    end
+                    for slotIdx = 1, 4 do if eq[slotIdx] and eq[slotIdx] ~= "" then pcall(function() GearAbilityRemote:FireServer(charId, slotIdx) end) end end
                 end
             end
-
             if isReviveVisible() then
                 local tokens = tonumber(d.reviveTokens or d.tokens or 0) or 0
                 if Config.AutoReviveToken and tokens > Config.ReviveTokenReserve and RuntimeState.RevivesUsed < Config.ReviveSessionLimit then
                     local res = safeInvoke(ReviveFunc, "token")
-                    if res and res.ok then
-                        RuntimeState.RevivesUsed += 1
-                        markProgress("revive_token_" .. tostring(RuntimeState.RevivesUsed))
-                    end
+                    if res and res.ok then RuntimeState.RevivesUsed += 1 markProgress("revive_token") end
                 elseif Config.AutoRetry then
                     local res = safeInvoke(ReviveFunc, "again")
-                    if res and res.ok then
-                        markProgress("revive_retry")
-                    end
+                    if res and res.ok then markProgress("revive_retry") end
                 elseif Config.AutoGiveUp then
-                    local res = safeInvoke(ReviveFunc, "giveup")
-                    if res and res.ok then
-                        markProgress("revive_giveup")
-                    end
+                    safeInvoke(ReviveFunc, "giveup")
                 end
             end
         end
@@ -2334,37 +1385,22 @@ task.spawn(function()
     end
 end)
 
--- 5) Claims & Loot Bags Loop
+-- 4) Claims Loop
 task.spawn(function()
     while isAlive() do
         if not Config.Paused then
             if Config.AutoClaimAll then
-                safeInvoke(ClaimFunc, "daily")
-                safeInvoke(ClaimFunc, "all")
-                safeInvoke(ClaimFunc, "offline")
-                safeInvoke(ClaimFunc, "group")
+                safeInvoke(ClaimFunc, "daily") safeInvoke(ClaimFunc, "all") safeInvoke(ClaimFunc, "offline") safeInvoke(ClaimFunc, "group")
                 local d = getPlayerData()
                 for _, ms in ipairs(Meta.IndexRewards or {}) do
-                    if not (d.ms and d.ms[ms.id]) and Meta.MilestoneProgress(d, ms) >= ms.goal then
-                        safeInvoke(ClaimFunc, "milestone", ms.id)
-                    end
+                    if not (d.ms and d.ms[ms.id]) and Meta.MilestoneProgress(d, ms) >= ms.goal then safeInvoke(ClaimFunc, "milestone", ms.id) end
                 end
             end
-
-            if Config.AutoOpenLootBags then
-                safeInvoke(WorldBossFunc, "openbag")
-                safeInvoke(GuildFunc, "openbag")
-            end
-
+            if Config.AutoOpenLootBags then safeInvoke(WorldBossFunc, "openbag") safeInvoke(GuildFunc, "openbag") end
             if Config.AutoHatchBeastEggs and PetFunc then
                 for _ = 1, 10 do
                     local res = safeInvoke(PetFunc, "beast", 1, nil)
-                    if res and res.ok then
-                        markProgress("beast_egg_hatched")
-                        task.wait(1)
-                    else
-                        break
-                    end
+                    if res and res.ok then markProgress("beast_egg") task.wait(1) else break end
                 end
             end
         end
