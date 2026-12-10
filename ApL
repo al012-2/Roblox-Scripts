@@ -510,10 +510,8 @@ local function pressLeaveRaidButton()
     RuntimeState.SubUnequippedForRaid2 = false
     keepGameRaidAutoOn()
 
-    -- Invoke server remote first
     safeInvoke(RaidRemote, "leave", nil, nil)
 
-    -- Find and click the actual LeaveRaid / LeaveParty GUI button
     local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
     local function tryClick(btn)
         if not (btn and btn.Parent and btn:IsA("GuiButton")) then return false end
@@ -548,12 +546,9 @@ local function pressLeaveRaidButton()
 end
 
 -- Members who ARE in the server but are NOT in the current raid party.
--- Reads the roster the server sends (Remotes.Party), not the screen.
--- Members outside the server are ignored here (the raid keeps going without them).
 local function getDroppedMembersInRaid()
     if Config.RaidMode == "SoloRaid" or #Config.Members == 0 then return {} end
-    -- no fresh roster from the server (not in a raid) -> nothing to judge
-    if PartyState.count == 0 or (os.clock() - PartyState.at) > 8 then return {} end
+    if PartyState.count == 0 or (os.clock() - PartyState.at) > 12 then return {} end
 
     local dropped = {}
     for _, name in ipairs(Config.Members) do
@@ -665,10 +660,6 @@ local function createAndStartRaid(isSolo)
         markProgress("raid_created")
         task.wait((isSolo or #Config.Members == 0) and 0.5 or 6.5)
         if not isAlive() then return false end
-        if not isSolo and #getMissingServerMembers() > 0 then
-            leaveRaidNow()
-            return false
-        end
         safeInvoke(RaidRemote, "start", nil, nil)
         keepGameRaidAutoOn()
         return true
@@ -1428,7 +1419,7 @@ end
 
 -- ==================== Automation Loops ====================
 
--- 1) Fast Raid Loop (Always keep raidAuto ON; Leader leaves immediately if any member drops out)
+-- 1) Fast Raid Loop (Always keep raidAuto ON; Leader leaves only if a member is confirmed missing from active party)
 task.spawn(function()
     local dropConfirmCount = 0
     while isAlive() do
@@ -1485,14 +1476,14 @@ task.spawn(function()
                     saveConfigProfile()
                 else
                     local missingServer = getMissingServerMembers()
-                    local droppedInFight = (inFight and (os.clock() - RuntimeState.FightStartedAt) > 3) and getDroppedMembersInRaid() or {}
+                    local hasFreshPartyRoster = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
+                    local droppedInFight = (inFight and hasFreshPartyRoster and (os.clock() - RuntimeState.FightStartedAt) > 12) and getDroppedMembersInRaid() or {}
 
                     if #droppedInFight > 0 then
-                        -- member is back in the server but NOT in the raid -> leave so he gets re-invited
                         dropConfirmCount += 1
-                        if dropConfirmCount >= 2 then
+                        if dropConfirmCount >= 3 then
                             dropConfirmCount = 0
-                            setStatus("Member in server but not in raid (" .. table.concat(droppedInFight, ", ") .. ") -> Pressing Leave Raid!")
+                            setStatus("Member confirmed missing (" .. table.concat(droppedInFight, ", ") .. ") -> Pressing Leave Raid!")
                             pressLeaveRaidButton()
                             markProgress("rejoin_members")
                         end
@@ -1502,7 +1493,6 @@ task.spawn(function()
                             RuntimeState.InActiveParty = false
                         end
                         if inFight or RuntimeState.InActiveParty then
-                            -- members outside the server (crashed) do NOT stop the farm
                             if #missingServer > 0 then
                                 setStatus("Offline: " .. table.concat(missingServer, ", ") .. " -> continuing, will re-invite when back")
                             else
