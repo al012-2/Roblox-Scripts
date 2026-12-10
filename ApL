@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (Smart Auto-Equip + Leader Lock + Comp Modes)
+-- Anime Pixel Legends | Fast AFK Raid Hub (Fixed Create/Join + Smart Auto-Equip)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -104,7 +104,6 @@ local Meta = require(Shared:WaitForChild("Meta"))
 
 -- ==================== Tier List & Role / Counter Maps ====================
 local UNIT_ROLE_MAP = {
-    -- DPS
     soulking = "DPS",
     numberonehero = "DPS",
     finalmoonfang = "DPS",
@@ -122,13 +121,11 @@ local UNIT_ROLE_MAP = {
     cosmicfearmonster = "DPS",
     overlordofdeath = "DPS",
     devilunion = "DPS",
-    -- Tank
     thousandbladesknight = "Tank",
     guardianoverseer = "Tank",
     wrathshieldhero = "Tank",
     sixpathswarlord = "Tank",
     libragoldsaint = "Tank",
-    -- Support / Healer
     chiefofthekingdomofscience = "Healer",
     wingofdarkness = "Healer",
     requiemgangstar = "Healer",
@@ -385,7 +382,7 @@ local function getDefaultConfig()
         -- Smart Auto-Equip & Anti-Overlap
         SmartAutoEquip = true,
         LeaderOnlyAutoEquip = true,
-        SmartTeamComp = "DPS+Tank+Healer", -- "DPSOnly" | "DPS+Tank" | "DPS+Healer" | "DPS+Tank+Healer"
+        SmartTeamComp = "DPS+Tank+Healer",
         AvoidWeakCounters = true,
 
         -- Sub Team Cycle
@@ -692,12 +689,31 @@ local function isReviveVisible()
 end
 
 -- ==================== Remotes & Party Sync Helpers ====================
+local function isRemoteSuccess(res)
+    if type(res) == "table" then
+        if res.ok == true or res.success == true then return true end
+        if res.ok == false or res.success == false or res.err or res.error then return false end
+        return next(res) ~= nil
+    end
+    return res == true
+end
+
 local function safeInvoke(rf, ...)
     local args = table.pack(...)
     local done, result = false, nil
     task.spawn(function()
         local ok, res = pcall(function() return rf:InvokeServer(table.unpack(args, 1, args.n)) end)
-        result = (ok and type(res) == "table") and res or nil
+        if ok then
+            if type(res) == "table" then
+                result = res
+            elseif res ~= nil then
+                result = { ok = true, value = res }
+            else
+                result = { ok = true }
+            end
+        else
+            result = nil
+        end
         done = true
     end)
     local t = os.clock()
@@ -862,7 +878,7 @@ local function equipSavedTeam(silent)
     RuntimeState.LastTeamAction = os.clock()
     for _ = 1, 2 do
         pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
-        task.wait(0.45)
+        task.wait(0.35)
         if readCurrentTeamKeys() then
             RuntimeState.SubUnequippedForRaid2 = false
             if not silent then setStatus("Equipped team") end
@@ -891,7 +907,6 @@ local function getCounterAdjustment(modeName, targetKey, charKey, info)
     local tLower = tostring(targetKey or ""):lower()
     local adj = 0
 
-    -- Golem raid: avoid weak counters (e.g. Nature/Water if weak), favor Fire counters
     if modeName == "Raid" and tLower:find("golem", 1, true) then
         if elem == "Fire" then
             adj += 85000
@@ -899,7 +914,6 @@ local function getCounterAdjustment(modeName, targetKey, charKey, info)
             adj -= 180000
         end
     elseif modeName == "BossRush" then
-        -- Boss Rush favors high single-target/boss burst DPS & sustain
         local role = detectUnitRole(charKey, info)
         if role == "DPS" then adj += 20000 elseif role == "Healer" then adj += 12000 end
     elseif modeName == "Story" then
@@ -941,7 +955,6 @@ local function getUnitPowerScore(d, charKey, info)
     return tierBonus + basePwr + counterAdj
 end
 
--- Prevents non-leaders from running smart auto-equip if LeaderOnlyAutoEquip is active
 local function canThisAccountRunSmartEquip()
     if Config.SmartAutoEquip == false then return false end
     if Config.LeaderOnlyAutoEquip ~= false and Config.RaidMode == "AutoJoinLeader" then
@@ -973,13 +986,12 @@ local function buildSmartTeamForComp(candidates, maxSlots, compMode)
     elseif compMode == "DPS+Healer" then
         pickByRole("Healer", 1)
         pickByRole("DPS", math.max(0, maxSlots - #picked))
-    else -- "DPS+Tank+Healer"
+    else
         pickByRole("Tank", 1)
         pickByRole("Healer", 1)
         pickByRole("DPS", math.max(0, maxSlots - #picked))
     end
 
-    -- Fill any remaining slots with highest-scoring remaining units
     for _, item in ipairs(candidates) do
         if #picked >= maxSlots then break end
         if not used[item.key] then
@@ -1034,7 +1046,7 @@ local function equipBestUnits(silent, allowMember)
     RuntimeState.LastTeamAction = os.clock()
     for _ = 1, 2 do
         pcall(function() SetTeamRemote:FireServer(bestTeam) end)
-        task.wait(0.45)
+        task.wait(0.35)
         local afterTeam = readCurrentTeamKeys() or {}
         if #afterTeam > 0 then
             RuntimeState.UsingBestTeam = true
@@ -1057,7 +1069,7 @@ local function restoreSavedTeam(silent)
     if type(Config.SavedSubTeam) ~= "table" or #Config.SavedSubTeam == 0 then return false end
     RuntimeState.LastTeamAction = os.clock()
     pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
-    task.wait(0.45)
+    task.wait(0.35)
     if not silent then setStatus("Restored saved team") end
     return true
 end
@@ -1078,7 +1090,7 @@ local function unequipSubTeam(silent)
     snapshotTeamIfEquipped()
     RuntimeState.LastTeamAction = os.clock()
     pcall(function() SetTeamRemote:FireServer({}) end)
-    task.wait(0.5)
+    task.wait(0.35)
     if not readCurrentTeamKeys() then
         RuntimeState.SubUnequippedForRaid2 = true
         if not silent then setStatus("Unequipped sub team for Raid 1+") end
@@ -1105,12 +1117,11 @@ local function hasNeededRaidMedals()
 end
 
 local function createAndStartRaid(isSolo)
-    equipSavedTeam(true)
     keepGameRaidAutoOn()
     local diffIdx = math.clamp(tonumber(Config.DifficultyIndex) or 2, 1, 3)
     local bossKey = Config.BossKey or RaidOnlyKeys[1] or "raid_gun"
     local res = safeInvoke(RaidRemote, "create", diffIdx, bossKey)
-    if res and res.ok then
+    if isRemoteSuccess(res) then
         RuntimeState.InActiveParty = true
         RuntimeState.PartyCreatedAt = os.clock()
         RuntimeState.RaidRoundCount = 0
@@ -1118,26 +1129,25 @@ local function createAndStartRaid(isSolo)
         markProgress("raid_created")
 
         if not isSolo and #Config.Members > 0 then
-            setStatus("Waiting for members to join & unequip...")
+            setStatus("Waiting for members...")
             local waitStart = os.clock()
-            while (os.clock() - waitStart) < 8.5 and isAlive() do
-                local allReady = true
+            while (os.clock() - waitStart) < 3.0 and isAlive() do
+                local allIn = true
                 for _, name in ipairs(Config.Members) do
                     local plr = (not isIgnoredMember(name)) and Players:FindFirstChild(name) or nil
                     if plr then
                         local inP = PartyState.ids[plr.UserId] or PartyState.names[plr.Name:lower()]
-                        local empty = PartyState.emptyTeam[plr.UserId] or PartyState.emptyTeam[plr.Name:lower()]
-                        if not (inP and empty) then
-                            allReady = false
+                        if not inP then
+                            allIn = false
                             break
                         end
                     end
                 end
-                if allReady then break end
-                task.wait(0.35)
+                if allIn then break end
+                task.wait(0.25)
             end
         else
-            task.wait(0.5)
+            task.wait(0.25)
         end
 
         if not isAlive() then return false end
@@ -1727,19 +1737,19 @@ buildMainUI = function()
 
             if newMode == "AutoCreateLeader" then
                 Config.LeaderName = LocalPlayer.Name
-                equipSavedTeam(true)
+                RuntimeState.InActiveParty = false
                 keepGameRaidAutoOn()
                 markProgress("mode_leader")
                 setStatus("Auto Create Leader ON (Auto Raid ON)")
             elseif newMode == "AutoJoinLeader" then
                 RuntimeState.SubUnequippedForRaid2 = false
                 RuntimeState.RaidRoundCount = 0
-                equipSavedTeam(true)
+                RuntimeState.InActiveParty = false
                 keepGameRaidAutoOn()
                 markProgress("mode_join")
                 setStatus("Auto Join with Leader ON (Lobby Unequip)")
             elseif newMode == "SoloRaid" then
-                equipSavedTeam(true)
+                RuntimeState.InActiveParty = false
                 keepGameRaidAutoOn()
                 markProgress("mode_solo")
                 setStatus("Solo Raid ON")
@@ -1759,6 +1769,83 @@ buildMainUI = function()
 
         setSoloVis = MakeToggle(modeCard, mOrd, "Solo Raid (Enter Alone)", Config.RaidMode == "SoloRaid", function(v)
             setRaidMode(v and "SoloRaid" or "None")
+        end)
+
+        local monCard, monOrd = MakeCard(RaidPage, "Party Monitor (Live)")
+        local monSummary = Instance.new("TextLabel")
+        monSummary.LayoutOrder = monOrd() monSummary.Size = UDim2.new(1, 0, 0, 18) monSummary.BackgroundTransparency = 1
+        monSummary.Font = TH.SubFont monSummary.TextSize = 11 monSummary.TextColor3 = TH.Muted
+        monSummary.TextXAlignment = Enum.TextXAlignment.Left monSummary.Text = "Idle" monSummary.Parent = monCard
+
+        local monHolder = Instance.new("Frame")
+        monHolder.LayoutOrder = monOrd() monHolder.Size = UDim2.new(1, 0, 0, 0) monHolder.AutomaticSize = Enum.AutomaticSize.Y
+        monHolder.BackgroundTransparency = 1 monHolder.Parent = monCard
+        local monLayout = Instance.new("UIListLayout") monLayout.SortOrder = Enum.SortOrder.LayoutOrder monLayout.Padding = UDim.new(0, 3) monLayout.Parent = monHolder
+        local monRows = {}
+
+        local function monStatusFor(name)
+            local plr = Players:FindFirstChild(name)
+            if not plr then return "OFFLINE", TH.Red end
+            if isIgnoredMember(name) then return "IGNORED", TH.Muted end
+            local fresh = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
+            if not fresh then return "ONLINE", TH.SubText end
+            if PartyState.ids[plr.UserId] or PartyState.names[plr.Name:lower()] then return "IN RAID", TH.Green end
+            return "NOT IN RAID", TH.Gold
+        end
+
+        local function monNames()
+            local list = { LocalPlayer.Name }
+            if Config.RaidMode == "AutoJoinLeader" and Config.LeaderName ~= "" and Config.LeaderName ~= LocalPlayer.Name then
+                list[#list + 1] = Config.LeaderName
+            end
+            for _, n in ipairs(Config.Members) do
+                if n ~= "" and not table.find(list, n) then list[#list + 1] = n end
+            end
+            return list
+        end
+
+        task.spawn(function()
+            while isAlive() and monCard.Parent do
+                local names = monNames()
+                local keep, inCount = {}, 0
+                for i, nm in ipairs(names) do
+                    keep[nm] = true
+                    local r = monRows[nm]
+                    if not r then
+                        local f = Instance.new("Frame")
+                        f.Size = UDim2.new(1, 0, 0, 22) f.BackgroundColor3 = TH.Main f.BackgroundTransparency = 0.45 f.Parent = monHolder
+                        AddCorner(f, 6)
+                        local nl = Instance.new("TextLabel")
+                        nl.Size = UDim2.new(0.58, -8, 1, 0) nl.Position = UDim2.new(0, 8, 0, 0) nl.BackgroundTransparency = 1
+                        nl.Font = TH.SubFont nl.TextSize = 11 nl.TextColor3 = TH.Text nl.TextXAlignment = Enum.TextXAlignment.Left
+                        nl.TextTruncate = Enum.TextTruncate.AtEnd nl.Parent = f
+                        local sl = Instance.new("TextLabel")
+                        sl.Size = UDim2.new(0.42, -8, 1, 0) sl.Position = UDim2.new(0.58, 0, 0, 0) sl.BackgroundTransparency = 1
+                        sl.Font = TH.BodyFont sl.TextSize = 11 sl.TextXAlignment = Enum.TextXAlignment.Right sl.Parent = f
+                        r = { frame = f, name = nl, status = sl }
+                        monRows[nm] = r
+                    end
+                    r.frame.LayoutOrder = i
+                    local txt, col = monStatusFor(nm)
+                    if txt == "IN RAID" then inCount += 1 end
+                    local tag = ""
+                    if nm == LocalPlayer.Name then tag = " (You)"
+                    elseif Config.RaidMode == "AutoJoinLeader" and nm == Config.LeaderName then tag = " (Leader)" end
+                    r.name.Text = nm .. tag
+                    r.status.Text = txt
+                    r.status.TextColor3 = col
+                end
+                for nm, r in pairs(monRows) do
+                    if not keep[nm] then
+                        r.frame:Destroy()
+                        monRows[nm] = nil
+                    end
+                end
+                local modeTxt = (Config.RaidMode == "AutoCreateLeader" and "Leader") or (Config.RaidMode == "AutoJoinLeader" and "Member")
+                    or (Config.RaidMode == "SoloRaid" and "Solo") or "Idle"
+                monSummary.Text = modeTxt .. "  -  " .. tostring(inCount) .. "/" .. tostring(#names) .. " in raid  -  round " .. tostring(RuntimeState.RaidRoundCount)
+                task.wait(1.5)
+            end
         end)
 
         local setCard, sOrd = MakeCard(RaidPage, "2. Raid Settings")
@@ -2198,7 +2285,7 @@ task.spawn(function()
                         end
                     else
                         dropConfirmCount = 0
-                        if RuntimeState.InActiveParty and not inFight and not resultOpen and (os.clock() - RuntimeState.PartyCreatedAt) > 40 then
+                        if RuntimeState.InActiveParty and not inFight and not resultOpen and (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
                             RuntimeState.InActiveParty = false
                         end
                         if inFight or RuntimeState.InActiveParty then
@@ -2249,16 +2336,15 @@ task.spawn(function()
                     equipSavedTeam(true)
                 elseif not inFight then
                     if not RuntimeState.InActiveParty then
-                        equipSavedTeam(true)
                         if pid then
                             setStatus("Joining " .. Config.LeaderName .. "...")
                             local res = safeInvoke(RaidRemote, "join", pid, nil)
-                            if res and res.ok then
+                            if isRemoteSuccess(res) then
                                 RuntimeState.InActiveParty = true
                                 RuntimeState.PartyCreatedAt = os.clock()
                                 markProgress("joined_leader")
                                 if Config.AutoSubTeamCycle then
-                                    task.wait(0.3)
+                                    task.wait(0.25)
                                     unequipSubTeam(true)
                                     setStatus("Joined & unequipped! Waiting for Start...")
                                 end
@@ -2271,11 +2357,10 @@ task.spawn(function()
                         if Config.AutoSubTeamCycle and not RuntimeState.SubUnequippedForRaid2 then
                             unequipSubTeam(true)
                         end
-                        local rosterFresh = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
-                        if not rosterFresh and pid == nil and (os.clock() - RuntimeState.PartyCreatedAt) > 15 then
+                        if (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
                             RuntimeState.InActiveParty = false
                         end
-                        setStatus("In lobby (no units) -> Waiting for Start...")
+                        setStatus("In lobby -> Waiting for Start...")
                     end
                 else
                     setStatus("In Raid with " .. Config.LeaderName .. " (Auto Raid ON)")
@@ -2305,7 +2390,7 @@ task.spawn(function()
                 local wb = safeInvoke(WorldBossFunc, "view")
                 if wb and wb.ok and not wb.dead then
                     local res = safeInvoke(WorldBossFunc, "fight")
-                    if res and res.ok then acted = true markProgress("world_boss") end
+                    if isRemoteSuccess(res) then acted = true markProgress("world_boss") end
                     task.wait(8)
                 end
             end
@@ -2341,7 +2426,7 @@ task.spawn(function()
                             if rushRes then
                                 if mustBank then
                                     local res = safeInvoke(RushFunc, "quit")
-                                    if res and res.ok then
+                                    if isRemoteSuccess(res) then
                                         RuntimeState.RushActive = false
                                         RuntimeState.WantBossRush = false
                                         RuntimeState.LastRushRunAt = os.time()
@@ -2349,7 +2434,7 @@ task.spawn(function()
                                     end
                                 else
                                     local res = safeInvoke(RushFunc, "continue", nil)
-                                    if res and res.ok then markProgress("rush_continue_" .. nextIdx) end
+                                    if isRemoteSuccess(res) then markProgress("rush_continue_" .. nextIdx) end
                                 end
                             elseif (os.time() - RuntimeState.LastProgressAt) > 120 then
                                 RuntimeState.RushActive = false
@@ -2359,7 +2444,7 @@ task.spawn(function()
                         elseif not mustBank then
                             equipBestAll(true)
                             local res = safeInvoke(RushFunc, "start", Config.RushId)
-                            if res and res.ok then
+                            if isRemoteSuccess(res) then
                                 RuntimeState.RushActive = true
                                 markProgress("rush_start_" .. nextIdx)
                             end
@@ -2381,11 +2466,11 @@ task.spawn(function()
                 if RuntimeState.StoryActive and storyRes then
                     local act = (Config.StoryMode == "Progress") and "next" or "retry"
                     local res = safeInvoke(StoryFunc, act)
-                    if res and res.ok then RuntimeState.StoryRounds += 1 markProgress("story_" .. act) else RuntimeState.StoryActive = false end
+                    if isRemoteSuccess(res) then RuntimeState.StoryRounds += 1 markProgress("story_" .. act) else RuntimeState.StoryActive = false end
                 elseif not RuntimeState.StoryActive then
                     if not Config.StoryPowerGate or myPower >= recPwr then
                         local res = safeInvoke(StoryFunc, "start", stg, diff)
-                        if res and res.ok then RuntimeState.StoryActive = true markProgress("story_start") end
+                        if isRemoteSuccess(res) then RuntimeState.StoryActive = true markProgress("story_start") end
                     else
                         markProgress("story_power_wait")
                     end
@@ -2416,17 +2501,17 @@ task.spawn(function()
                 local tokens = tonumber(d.reviveTokens or d.tokens or 0) or 0
                 if Config.AutoReviveToken and tokens > Config.ReviveTokenReserve and RuntimeState.RevivesUsed < Config.ReviveSessionLimit then
                     local res = safeInvoke(ReviveFunc, "token")
-                    if res and res.ok then RuntimeState.RevivesUsed += 1 markProgress("revive_token") end
+                    if isRemoteSuccess(res) then RuntimeState.RevivesUsed += 1 markProgress("revive_token") end
                 elseif Config.AutoRetry then
                     local res = safeInvoke(ReviveFunc, "again")
-                    if res and res.ok then markProgress("revive_retry") end
+                    if isRemoteSuccess(res) then markProgress("revive_retry") end
                 elseif Config.AutoGiveUp then
                     safeInvoke(ReviveFunc, "giveup")
                 end
             end
             if Config.AutoRoll and RollFunc then
                 local res = invokeConfiguredRoll()
-                if res and res.ok then markProgress("rolled_" .. tostring(Config.RollCount)) end
+                if isRemoteSuccess(res) then markProgress("rolled_" .. tostring(Config.RollCount)) end
             end
         end
         task.wait(Config.ActionDelay)
@@ -2459,7 +2544,7 @@ task.spawn(function()
             if Config.AutoHatchBeastEggs and PetFunc then
                 for _ = 1, 10 do
                     local res = safeInvoke(PetFunc, "beast", 1, nil)
-                    if res and res.ok then
+                    if isRemoteSuccess(res) then
                         markProgress("beast_egg")
                         task.wait(0.8)
                     else
@@ -2488,13 +2573,13 @@ task.spawn(function()
                 for _, g in ipairs(gearTargets) do
                     if Config.AutoUpgradeGear then
                         local res = safeInvoke(GearFunc, "upgrade", g.id)
-                        if res and res.ok then markProgress("gear_upgrade_" .. g.id) end
+                        if isRemoteSuccess(res) then markProgress("gear_upgrade_" .. g.id) end
                         task.wait(0.35)
                     end
                     if Config.AutoReforgeGear then
                         local targetGrade = tostring(Config.ReforgeTargetGrade or "S")
                         local res = safeInvoke(GearFunc, "autoreforge", { g.id, targetGrade })
-                        if res and res.ok then markProgress("gear_reforge_" .. g.id) end
+                        if isRemoteSuccess(res) then markProgress("gear_reforge_" .. g.id) end
                         task.wait(0.35)
                     end
                 end
@@ -2513,7 +2598,7 @@ task.spawn(function()
 
                 for _, u in ipairs(crestTargets) do
                     local res = safeInvoke(CrestFunc, "auto", { u.id, tier })
-                    if res and res.ok then markProgress("crest_auto_" .. u.id) end
+                    if isRemoteSuccess(res) then markProgress("crest_auto_" .. u.id) end
                     task.wait(0.5)
                 end
             end
