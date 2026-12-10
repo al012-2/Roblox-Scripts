@@ -960,6 +960,11 @@ end
 local function Tween(obj, props, dur)
     if obj and obj.Parent then TweenService:Create(obj, TweenInfo.new(dur or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play() end
 end
+-- subtle hover highlight (connections die together with the instance)
+local function AddHover(btn, baseTrans, hoverTrans)
+    btn.MouseEnter:Connect(function() Tween(btn, { BackgroundTransparency = hoverTrans }, 0.1) end)
+    btn.MouseLeave:Connect(function() Tween(btn, { BackgroundTransparency = baseTrans }, 0.1) end)
+end
 
 local buildMainUI
 local uiFirstBuild = true
@@ -1239,6 +1244,7 @@ buildMainUI = function()
     ContentArea.Parent = Body
 
     local Pages, TabButtons, tabOrder = {}, {}, 0
+    local TabBars = {}
     local function CreatePage(name)
         local p = Instance.new("ScrollingFrame")
         p.Size = UDim2.fromScale(1, 1) p.BackgroundTransparency = 1 p.ScrollBarThickness = 4 p.ScrollBarImageColor3 = TH.Gold
@@ -1255,6 +1261,7 @@ buildMainUI = function()
         for k, b in pairs(TabButtons) do
             local sel = (k == name)
             Tween(b, { BackgroundColor3 = sel and Color3.fromRGB(58, 48, 24) or TH.Main, BackgroundTransparency = sel and 0.18 or TH.ItemTrans, TextColor3 = sel and TH.Gold or TH.SubText }, 0.12)
+            Tween(TabBars[k], { BackgroundTransparency = sel and 0 or 1 }, 0.12)
         end
     end
 
@@ -1265,6 +1272,15 @@ buildMainUI = function()
         b.Font = TH.BodyFont b.TextSize = 12 b.TextColor3 = TH.SubText b.Text = "  " .. text b.TextXAlignment = Enum.TextXAlignment.Left b.AutoButtonColor = false b.Parent = Sidebar
         AddCorner(b, 8) AddStroke(b, TH.Border, 1, 0.35)
         TabButtons[name] = b
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(0, 3, 0.6, 0)
+        bar.Position = UDim2.new(0, 3, 0.2, 0)
+        bar.BackgroundColor3 = TH.Gold
+        bar.BackgroundTransparency = 1
+        bar.BorderSizePixel = 0
+        bar.Parent = b
+        AddCorner(bar, 2)
+        TabBars[name] = bar
         b.Activated:Connect(function() SetActiveTab(name) end)
     end
 
@@ -1283,6 +1299,9 @@ buildMainUI = function()
             local hdr = Instance.new("TextLabel")
             hdr.LayoutOrder = nextOrder() hdr.Size = UDim2.new(1, 0, 0, 20) hdr.BackgroundTransparency = 1
             hdr.Font = TH.BodyFont hdr.TextSize = 13 hdr.TextColor3 = TH.Gold hdr.TextXAlignment = Enum.TextXAlignment.Left hdr.Text = titleText hdr.Parent = card
+            local hdrLine = Instance.new("Frame")
+            hdrLine.LayoutOrder = nextOrder() hdrLine.Size = UDim2.new(1, 0, 0, 1) hdrLine.BorderSizePixel = 0
+            hdrLine.BackgroundColor3 = TH.Gold hdrLine.BackgroundTransparency = 0.7 hdrLine.Parent = card
         end
         return card, nextOrder
     end
@@ -1290,7 +1309,7 @@ buildMainUI = function()
     local function MakeToggle(parent, orderFn, text, initial, onChanged)
         local row = Instance.new("TextButton")
         row.LayoutOrder = orderFn() row.Size = UDim2.new(1, 0, 0, 32) row.BackgroundColor3 = TH.Main row.BackgroundTransparency = TH.ItemTrans row.Text = "" row.AutoButtonColor = false row.Parent = parent
-        AddCorner(row, 8) AddStroke(row, TH.Border, 1, 0.35)
+        AddCorner(row, 8) AddStroke(row, TH.Border, 1, 0.35) AddHover(row, TH.ItemTrans, 0.12)
         local lbl = Instance.new("TextLabel")
         lbl.Size = UDim2.new(1, -60, 1, 0) lbl.Position = UDim2.new(0, 10, 0, 0) lbl.BackgroundTransparency = 1
         lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = text lbl.Parent = row
@@ -1358,7 +1377,7 @@ buildMainUI = function()
         dropBtn.BackgroundColor3 = TH.Main dropBtn.BackgroundTransparency = TH.ItemTrans
         dropBtn.Font = TH.BodyFont dropBtn.TextSize = 12 dropBtn.TextColor3 = TH.Gold dropBtn.TextXAlignment = Enum.TextXAlignment.Left dropBtn.TextTruncate = Enum.TextTruncate.AtEnd
         dropBtn.Text = "  " .. tostring(currentText) .. "  v" dropBtn.AutoButtonColor = false dropBtn.Parent = row
-        AddCorner(dropBtn, 8) AddStroke(dropBtn, TH.Border, 1, 0.35)
+        AddCorner(dropBtn, 8) AddStroke(dropBtn, TH.Border, 1, 0.35) AddHover(dropBtn, TH.ItemTrans, 0.12)
         if hasExtra then
             local exW = hasExtra2 and 0.14 or 0.20
             local exX = hasExtra2 and 0.72 or 0.80
@@ -1408,7 +1427,7 @@ buildMainUI = function()
                         b.Size = UDim2.new(1, -2, 0, 26) b.BackgroundColor3 = TH.Main b.BackgroundTransparency = 0.25
                         b.Font = TH.SubFont b.TextSize = 12 b.TextColor3 = TH.Text b.TextXAlignment = Enum.TextXAlignment.Left b.Text = "  " .. tostring(item.label)
                         b.ZIndex = 122 b.Parent = scroll
-                        AddCorner(b, 6)
+                        AddCorner(b, 6) AddHover(b, 0.25, 0.08)
                         b.Activated:Connect(function()
                             onPicked(item.value, item.label, dropBtn)
                             saveConfigProfile()
@@ -1427,7 +1446,7 @@ buildMainUI = function()
         local b = Instance.new("TextButton")
         b.LayoutOrder = orderFn() b.Size = UDim2.new(1, 0, 0, 32) b.BackgroundColor3 = TH.Main b.BackgroundTransparency = 0.22
         b.Font = TH.BodyFont b.TextSize = 12 b.TextColor3 = accentColor or TH.Text b.Text = text b.AutoButtonColor = false b.Parent = parent
-        AddCorner(b, 8) AddStroke(b, accentColor or TH.Border, 1.2, 0.35)
+        AddCorner(b, 8) AddStroke(b, accentColor or TH.Border, 1.2, 0.35) AddHover(b, 0.22, 0.08)
         b.Activated:Connect(function() if onClick then onClick(b) end end)
         return b
     end
@@ -1492,6 +1511,84 @@ buildMainUI = function()
 
         setSoloVis = MakeToggle(modeCard, mOrd, "Solo Raid (Enter Alone)", Config.RaidMode == "SoloRaid", function(v)
             setRaidMode(v and "SoloRaid" or "None")
+        end)
+
+        -- ---------- Live Party Monitor (reads the server roster) ----------
+        local monCard, monOrd = MakeCard(RaidPage, "Party Monitor (Live)")
+        local monSummary = Instance.new("TextLabel")
+        monSummary.LayoutOrder = monOrd() monSummary.Size = UDim2.new(1, 0, 0, 18) monSummary.BackgroundTransparency = 1
+        monSummary.Font = TH.SubFont monSummary.TextSize = 11 monSummary.TextColor3 = TH.Muted
+        monSummary.TextXAlignment = Enum.TextXAlignment.Left monSummary.Text = "Idle" monSummary.Parent = monCard
+
+        local monHolder = Instance.new("Frame")
+        monHolder.LayoutOrder = monOrd() monHolder.Size = UDim2.new(1, 0, 0, 0) monHolder.AutomaticSize = Enum.AutomaticSize.Y
+        monHolder.BackgroundTransparency = 1 monHolder.Parent = monCard
+        local monLayout = Instance.new("UIListLayout") monLayout.SortOrder = Enum.SortOrder.LayoutOrder monLayout.Padding = UDim.new(0, 3) monLayout.Parent = monHolder
+        local monRows = {}
+
+        local function monStatusFor(name)
+            local plr = Players:FindFirstChild(name)
+            if not plr then return "OFFLINE", TH.Red end
+            if isIgnoredMember(name) then return "IGNORED", TH.Muted end
+            local fresh = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
+            if not fresh then return "ONLINE", TH.SubText end
+            if PartyState.ids[plr.UserId] or PartyState.names[plr.Name:lower()] then return "IN RAID", TH.Green end
+            return "NOT IN RAID", TH.Gold
+        end
+
+        local function monNames()
+            local list = { LocalPlayer.Name }
+            if Config.RaidMode == "AutoJoinLeader" and Config.LeaderName ~= "" and Config.LeaderName ~= LocalPlayer.Name then
+                list[#list + 1] = Config.LeaderName
+            end
+            for _, n in ipairs(Config.Members) do
+                if n ~= "" and not table.find(list, n) then list[#list + 1] = n end
+            end
+            return list
+        end
+
+        task.spawn(function()
+            while isAlive() and monCard.Parent do
+                local names = monNames()
+                local keep, inCount = {}, 0
+                for i, nm in ipairs(names) do
+                    keep[nm] = true
+                    local r = monRows[nm]
+                    if not r then
+                        local f = Instance.new("Frame")
+                        f.Size = UDim2.new(1, 0, 0, 22) f.BackgroundColor3 = TH.Main f.BackgroundTransparency = 0.45 f.Parent = monHolder
+                        AddCorner(f, 6)
+                        local nl = Instance.new("TextLabel")
+                        nl.Size = UDim2.new(0.58, -8, 1, 0) nl.Position = UDim2.new(0, 8, 0, 0) nl.BackgroundTransparency = 1
+                        nl.Font = TH.SubFont nl.TextSize = 11 nl.TextColor3 = TH.Text nl.TextXAlignment = Enum.TextXAlignment.Left
+                        nl.TextTruncate = Enum.TextTruncate.AtEnd nl.Parent = f
+                        local sl = Instance.new("TextLabel")
+                        sl.Size = UDim2.new(0.42, -8, 1, 0) sl.Position = UDim2.new(0.58, 0, 0, 0) sl.BackgroundTransparency = 1
+                        sl.Font = TH.BodyFont sl.TextSize = 11 sl.TextXAlignment = Enum.TextXAlignment.Right sl.Parent = f
+                        r = { frame = f, name = nl, status = sl }
+                        monRows[nm] = r
+                    end
+                    r.frame.LayoutOrder = i
+                    local txt, col = monStatusFor(nm)
+                    if txt == "IN RAID" then inCount += 1 end
+                    local tag = ""
+                    if nm == LocalPlayer.Name then tag = " (You)"
+                    elseif Config.RaidMode == "AutoJoinLeader" and nm == Config.LeaderName then tag = " (Leader)" end
+                    r.name.Text = nm .. tag
+                    r.status.Text = txt
+                    r.status.TextColor3 = col
+                end
+                for nm, r in pairs(monRows) do
+                    if not keep[nm] then
+                        r.frame:Destroy()
+                        monRows[nm] = nil
+                    end
+                end
+                local modeTxt = (Config.RaidMode == "AutoCreateLeader" and "Leader") or (Config.RaidMode == "AutoJoinLeader" and "Member")
+                    or (Config.RaidMode == "SoloRaid" and "Solo") or "Idle"
+                monSummary.Text = modeTxt .. "  -  " .. tostring(inCount) .. "/" .. tostring(#names) .. " in raid  -  round " .. tostring(RuntimeState.RaidRoundCount)
+                task.wait(1.5)
+            end
         end)
 
         local setCard, sOrd = MakeCard(RaidPage, "2. Raid Settings")
