@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Clean & Simple Raid Hub
+-- Anime Pixel Legends | Clean & Simple Raid Hub (Final + Members Refresh)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -65,6 +65,7 @@ local ReviveFunc = Remotes:WaitForChild("Revive")
 local ClaimFunc = Remotes:WaitForChild("Claim")
 local GuildFunc = Remotes:WaitForChild("Guild")
 local PetFunc = Remotes:WaitForChild("Pet", 10)
+local RollFunc = Remotes:WaitForChild("Roll", 10)
 
 local RaidModule = require(Shared:WaitForChild("Raid"))
 local StoryModule = require(Shared:WaitForChild("Story"))
@@ -194,7 +195,7 @@ local function getDefaultConfig()
         AutoWorldBoss = false,
         SecretBossMode = "Fight",
 
-        -- Combat & Revive
+        -- Combat, Revive & Roll
         GameAutoBattle = true,
         BattleSpeed = 2,
         AutoSpecials = true,
@@ -202,6 +203,10 @@ local function getDefaultConfig()
         AutoRetry = false,
         AutoReviveToken = false,
         AutoGiveUp = false,
+        AutoRoll = false,
+        RollBanner = "cloverrivals",
+        RollCount = 50,
+        RollMode = "normal",
         ReviveTokenReserve = 2,
         ReviveSessionLimit = 5,
         ActionDelay = 1.0,
@@ -370,6 +375,17 @@ local function safeInvoke(rf, ...)
     return result
 end
 
+local function enableGameRaidAuto()
+    pcall(function() SettingRemote:FireServer("raidAuto", true) end)
+    pcall(function() SettingRemote:FireServer("opt", { "raidAuto", true }) end)
+end
+
+local function backFromRaid()
+    RuntimeState.InActiveParty = false
+    RuntimeState.PartyCreatedAt = 0
+    return safeInvoke(RaidRemote, "back", nil, nil)
+end
+
 local function readCurrentTeamKeys()
     local d = getPlayerData()
     if type(d.team) == "table" and #d.team > 0 then
@@ -390,15 +406,23 @@ end
 snapshotTeamIfEquipped()
 
 local function equipSavedTeam(silent)
-    if type(Config.SavedSubTeam) ~= "table" or #Config.SavedSubTeam == 0 then return false end
-    if readCurrentTeamKeys() then RuntimeState.SubUnequippedForRaid2 = false return true end
-    RuntimeState.LastTeamAction = os.clock()
-    pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
-    task.wait(0.5)
+    if type(Config.SavedSubTeam) ~= "table" or #Config.SavedSubTeam == 0 then
+        if not silent then setStatus("No saved team to equip") end
+        return false
+    end
     if readCurrentTeamKeys() then
         RuntimeState.SubUnequippedForRaid2 = false
-        if not silent then setStatus("Equipped team") end
         return true
+    end
+    RuntimeState.LastTeamAction = os.clock()
+    for _ = 1, 2 do
+        pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
+        task.wait(0.45)
+        if readCurrentTeamKeys() then
+            RuntimeState.SubUnequippedForRaid2 = false
+            if not silent then setStatus("Equipped team") end
+            return true
+        end
     end
     return false
 end
@@ -447,7 +471,7 @@ end
 
 local function createAndStartRaid(isSolo)
     equipSavedTeam(true)
-    pcall(function() SettingRemote:FireServer("opt", { "raidAuto", true }) end)
+    enableGameRaidAuto()
     local diffIdx = math.clamp(tonumber(Config.DifficultyIndex) or 2, 1, 3)
     local bossKey = Config.BossKey or RaidOnlyKeys[1] or "raid_gun"
     local res = safeInvoke(RaidRemote, "create", diffIdx, bossKey)
@@ -671,7 +695,7 @@ buildMainUI = function()
         local nxt = SCALE_STEPS[1]
         for i, v in ipairs(SCALE_STEPS) do if math.abs(v - cur) < 0.03 then nxt = SCALE_STEPS[(i % #SCALE_STEPS) + 1] break end end
         Config.UIScale = nxt
-        Tween(uiScale, { Scale = effectiveScale(nxt) }, 0.14)
+        Tween(uiScale, { Scale = effectiveScale(Config.UIScale) }, 0.14)
         scaleBtn.Text = tostring(math.floor(nxt * 100 + 0.5)) .. "%"
         saveConfigProfile()
     end)
@@ -839,25 +863,37 @@ buildMainUI = function()
         end
     end
 
-    local function MakeDropdownRow(parent, orderFn, labelText, getOptions, currentText, onPicked, extraBtnText, onExtraBtn)
+    local function MakeDropdownRow(parent, orderFn, labelText, getOptions, currentText, onPicked, extraBtnText, onExtraBtn, extra2BtnText, onExtra2Btn)
         local row = Instance.new("Frame") row.LayoutOrder = orderFn() row.Size = UDim2.new(1, 0, 0, 32) row.BackgroundTransparency = 1 row.Parent = parent
         local lbl = Instance.new("TextLabel")
         lbl.Size = UDim2.new(0.28, 0, 1, 0) lbl.BackgroundTransparency = 1 lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = labelText lbl.Parent = row
         local hasExtra = (extraBtnText ~= nil)
+        local hasExtra2 = (extra2BtnText ~= nil)
+        local dropScale = (hasExtra and hasExtra2 and 0.44) or (hasExtra and 0.52) or 0.72
         local dropBtn = Instance.new("TextButton")
-        dropBtn.Size = hasExtra and UDim2.new(0.52, -4, 1, 0) or UDim2.new(0.72, 0, 1, 0)
+        dropBtn.Size = UDim2.new(dropScale, -4, 1, 0)
         dropBtn.Position = UDim2.new(0.28, 0, 0, 0)
         dropBtn.BackgroundColor3 = TH.Main dropBtn.BackgroundTransparency = TH.ItemTrans
         dropBtn.Font = TH.BodyFont dropBtn.TextSize = 12 dropBtn.TextColor3 = TH.Gold dropBtn.TextXAlignment = Enum.TextXAlignment.Left dropBtn.TextTruncate = Enum.TextTruncate.AtEnd
         dropBtn.Text = "  " .. tostring(currentText) .. "  ▾" dropBtn.AutoButtonColor = false dropBtn.Parent = row
         AddCorner(dropBtn, 8) AddStroke(dropBtn, TH.Border, 1, 0.35)
         if hasExtra then
+            local exW = hasExtra2 and 0.14 or 0.20
+            local exX = hasExtra2 and 0.72 or 0.80
             local exBtn = Instance.new("TextButton")
-            exBtn.Size = UDim2.new(0.20, 0, 1, 0) exBtn.Position = UDim2.new(0.80, 0, 0, 0)
+            exBtn.Size = UDim2.new(exW, -2, 1, 0) exBtn.Position = UDim2.new(exX, 0, 0, 0)
             exBtn.BackgroundColor3 = TH.Main exBtn.BackgroundTransparency = 0.2
-            exBtn.Font = TH.BodyFont exBtn.TextSize = 11 exBtn.TextColor3 = TH.Cyan exBtn.Text = extraBtnText exBtn.AutoButtonColor = false exBtn.Parent = row
+            exBtn.Font = TH.BodyFont exBtn.TextSize = 10 exBtn.TextColor3 = TH.Cyan exBtn.Text = extraBtnText exBtn.AutoButtonColor = false exBtn.Parent = row
             AddCorner(exBtn, 8) AddStroke(exBtn, TH.Cyan, 1, 0.4)
             exBtn.Activated:Connect(function() if onExtraBtn then onExtraBtn() end end)
+        end
+        if hasExtra2 then
+            local ex2Btn = Instance.new("TextButton")
+            ex2Btn.Size = UDim2.new(0.14, 0, 1, 0) ex2Btn.Position = UDim2.new(0.86, 0, 0, 0)
+            ex2Btn.BackgroundColor3 = TH.Main ex2Btn.BackgroundTransparency = 0.2
+            ex2Btn.Font = TH.BodyFont ex2Btn.TextSize = 10 ex2Btn.TextColor3 = TH.Green ex2Btn.Text = extra2BtnText ex2Btn.AutoButtonColor = false ex2Btn.Parent = row
+            AddCorner(ex2Btn, 8) AddStroke(ex2Btn, TH.Green, 1, 0.4)
+            ex2Btn.Activated:Connect(function() if onExtra2Btn then onExtra2Btn() end end)
         end
         dropBtn.Activated:Connect(function()
             local oldMenu = ScreenGui:FindFirstChild("APL_PopupDrop")
@@ -918,7 +954,7 @@ buildMainUI = function()
     CreateTabBtn("Raid",    "Raid (Simple)")
     CreateTabBtn("Story",   "Story Mode")
     CreateTabBtn("Bosses",  "Boss Modes")
-    CreateTabBtn("Combat",  "Combat & Revive")
+    CreateTabBtn("Combat",  "Combat & Roll")
     CreateTabBtn("Loot",    "Claims & Loot")
     CreateTabBtn("Configs", "UI & Keys")
 
@@ -943,16 +979,19 @@ buildMainUI = function()
             if newMode == "AutoCreateLeader" then
                 Config.LeaderName = LocalPlayer.Name
                 equipSavedTeam(true)
+                enableGameRaidAuto()
                 markProgress("mode_leader")
                 setStatus("Auto Create Leader ON")
             elseif newMode == "AutoJoinLeader" then
                 RuntimeState.SubUnequippedForRaid2 = false
                 RuntimeState.RaidRoundCount = 0
                 equipSavedTeam(true)
+                enableGameRaidAuto()
                 markProgress("mode_join")
                 setStatus("Auto Join with Leader ON")
             elseif newMode == "SoloRaid" then
                 equipSavedTeam(true)
+                enableGameRaidAuto()
                 markProgress("mode_solo")
                 setStatus("Solo Raid ON")
             else
@@ -1005,6 +1044,9 @@ buildMainUI = function()
             local idx = table.find(Config.Members, name)
             if idx then table.remove(Config.Members, idx) else table.insert(Config.Members, name) end
             refreshMembers()
+        end, "Refresh", function()
+            refreshMembers()
+            setStatus("Refreshed server players (" .. #Players:GetPlayers() .. " online)")
         end, "Clear", function()
             table.clear(Config.Members)
             refreshMembers()
@@ -1038,11 +1080,9 @@ buildMainUI = function()
 
         MakeToggle(setCard, sOrd, "Stop When Awakening Medals Owned", Config.RaidMedalHunt, function(v) Config.RaidMedalHunt = v end)
 
-        MakeActionBtn(setCard, sOrd, "Leave / Back from Raid Now", TH.Cyan, function()
-            safeInvoke(RaidRemote, "back", nil, nil)
-            safeInvoke(RaidRemote, "leave", nil, nil)
-            RuntimeState.InActiveParty = false
-            setStatus("Left Raid")
+        MakeActionBtn(setCard, sOrd, "Back from Raid Now", TH.Cyan, function()
+            backFromRaid()
+            setStatus("Sent Raid Back")
         end)
 
         local stBox = Instance.new("Frame")
@@ -1123,9 +1163,9 @@ buildMainUI = function()
         end)
     end
 
-    -- ==================== 4. Combat & Revive Tab ====================
+    -- ==================== 4. Combat, Revive & Roll Tab ====================
     do
-        local card, ord = MakeCard(CombatPage, "Combat & Revive")
+        local card, ord = MakeCard(CombatPage, "Combat, Revive & Roll")
         MakeToggle(card, ord, "Game Auto Battle", Config.GameAutoBattle, function(v) Config.GameAutoBattle = v pcall(function() SettingRemote:FireServer("auto", v) end) end)
         MakeChoiceRow(card, ord, "Speed", { "1x", "2x", "3x" }, tostring(Config.BattleSpeed) .. "x", function(v)
             local spd = tonumber(v:match("%d+")) or 2 Config.BattleSpeed = spd pcall(function() SettingRemote:FireServer("speed", spd) end)
@@ -1135,6 +1175,9 @@ buildMainUI = function()
         MakeToggle(card, ord, "Auto Retry on Defeat", Config.AutoRetry, function(v) Config.AutoRetry = v end)
         MakeToggle(card, ord, "Auto Use Revive Tokens", Config.AutoReviveToken, function(v) Config.AutoReviveToken = v end)
         MakeToggle(card, ord, "Auto Give Up (No Token)", Config.AutoGiveUp, function(v) Config.AutoGiveUp = v end)
+        MakeToggle(card, ord, "Auto Summon (Roll)", Config.AutoRoll, function(v) Config.AutoRoll = v end)
+        MakeChoiceRow(card, ord, "Roll Count", { "1", "10", "50" }, tostring(Config.RollCount), function(v) Config.RollCount = tonumber(v) or 50 end)
+        MakeChoiceRow(card, ord, "Roll Mode", { "normal", "free" }, tostring(Config.RollMode), function(v) Config.RollMode = tostring(v) end)
     end
 
     -- ==================== 5. Claims & Loot Tab ====================
@@ -1197,9 +1240,9 @@ end
 task.spawn(function()
     while isAlive() do
         if not Config.Paused and Config.RaidMode ~= "None" then
+            enableGameRaidAuto()
             local inFight, resultOpen = isRaidUiActive()
 
-            -- Track fight start & end
             if inFight and not RuntimeState.WasInRaidFight then
                 RuntimeState.WasInRaidFight = true
                 RuntimeState.RaidRoundCount += 1
@@ -1211,16 +1254,20 @@ task.spawn(function()
                 markProgress("raid_ended_" .. tostring(RuntimeState.RaidRoundCount))
             end
 
-            -- Auto Team Cycle for AutoJoinLeader
+            if resultOpen and not inFight then
+                backFromRaid()
+            end
+
             if Config.RaidMode == "AutoJoinLeader" and Config.AutoSubTeamCycle then
-                if not inFight and not resultOpen and RuntimeState.RaidRoundCount == 0 then
-                    equipSavedTeam(true)
+                if not inFight and not resultOpen then
+                    if RuntimeState.RaidRoundCount == 0 or not readCurrentTeamKeys() then
+                        equipSavedTeam(true)
+                    end
                 elseif (resultOpen or not inFight) and RuntimeState.RaidRoundCount >= 1 and not RuntimeState.SubUnequippedForRaid2 and (os.clock() - RuntimeState.LastTeamAction) > 4 then
                     unequipSubTeam(true)
                 end
             end
 
-            -- Mode Execution
             if Config.RaidMode == "SoloRaid" then
                 if not inFight and not RuntimeState.InActiveParty then
                     setStatus("Starting Solo Raid...")
@@ -1252,6 +1299,7 @@ task.spawn(function()
                 end
             elseif Config.RaidMode == "AutoJoinLeader" then
                 if not inFight then
+                    equipSavedTeam(true)
                     local leaderPlr = Players:FindFirstChild(Config.LeaderName)
                     if leaderPlr then
                         local pid = findLeaderPartyId(Config.LeaderName)
@@ -1354,7 +1402,7 @@ task.spawn(function()
     end
 end)
 
--- 3) Combat & Revive Loop
+-- 3) Combat, Revive & Roll Loop
 task.spawn(function()
     while isAlive() do
         if not Config.Paused then
@@ -1379,6 +1427,10 @@ task.spawn(function()
                 elseif Config.AutoGiveUp then
                     safeInvoke(ReviveFunc, "giveup")
                 end
+            end
+            if Config.AutoRoll and RollFunc then
+                local res = safeInvoke(RollFunc, Config.RollCount or 50, Config.RollBanner or "cloverrivals", nil, nil, Config.RollMode or "normal")
+                if res and res.ok then markProgress("rolled_" .. tostring(Config.RollCount)) end
             end
         end
         task.wait(Config.ActionDelay)
