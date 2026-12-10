@@ -224,6 +224,7 @@ local function getDefaultConfig()
     return {
         Paused = false,
         UIScale = 1.25,
+        UIOpacity = 1.0,
         ToggleKeybind = "RightShift",
         ShowMobileButton = true,
         StartHidden = true,       -- Auto Hold UI: hub window starts hidden after every (re)start
@@ -744,8 +745,8 @@ local function rebuildUI()
 end
 
 buildMainUI = function()
-    local BASE_W, BASE_H = 660, 450
-    local SCALE_STEPS = { 1.00, 1.15, 1.25, 1.40, 1.55 }
+    local BASE_W, BASE_H = 660, 470
+    local SCALE_STEPS = { 0.80, 1.00, 1.25, 1.50 }
 
     local function effectiveScale(s)
         local cam = workspace.CurrentCamera
@@ -756,7 +757,7 @@ buildMainUI = function()
         return s
     end
 
-    local MainWin = Instance.new("Frame")
+    local MainWin = Instance.new("CanvasGroup")
     MainWin.AnchorPoint = Vector2.new(0.5, 0.5)
     MainWin.Size = UDim2.fromOffset(BASE_W, BASE_H)
     MainWin.Position = UDim2.fromScale(0.5, 0.5)
@@ -764,6 +765,7 @@ buildMainUI = function()
     MainWin.BackgroundTransparency = TH.BackTrans
     MainWin.ClipsDescendants = true
     MainWin.Active = true
+    MainWin.GroupTransparency = 1 - math.clamp(tonumber(Config.UIOpacity) or 1, 0.3, 1)
     MainWin.Parent = ScreenGui
     AddCorner(MainWin, 13)
     AddStroke(MainWin, TH.Gold, 1.5, 0.35)
@@ -833,6 +835,20 @@ buildMainUI = function()
     TopBar.BorderSizePixel = 0
     TopBar.Parent = MainWin
     AddCorner(TopBar, 13)
+
+    local accentLine = Instance.new("Frame")
+    accentLine.Size = UDim2.new(1, -26, 0, 2)
+    accentLine.Position = UDim2.new(0, 13, 1, -2)
+    accentLine.BackgroundColor3 = Color3.new(1, 1, 1)
+    accentLine.BorderSizePixel = 0
+    accentLine.Parent = TopBar
+    local accentGrad = Instance.new("UIGradient")
+    accentGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, TH.Gold),
+        ColorSequenceKeypoint.new(0.5, TH.Cyan),
+        ColorSequenceKeypoint.new(1, TH.Purple),
+    })
+    accentGrad.Parent = accentLine
 
     do
         local dragging, startPos, startInput
@@ -921,10 +937,61 @@ buildMainUI = function()
     hideBtn.Activated:Connect(toggleMainWindow)
 
     local Body = Instance.new("Frame")
-    Body.Size = UDim2.new(1, 0, 1, -42)
+    Body.Size = UDim2.new(1, 0, 1, -72)
     Body.Position = UDim2.fromOffset(0, 42)
     Body.BackgroundTransparency = 1
     Body.Parent = MainWin
+
+    -- Footer: live status on every tab + how long since the last real event
+    local Footer = Instance.new("Frame")
+    Footer.Size = UDim2.new(1, -16, 0, 22)
+    Footer.Position = UDim2.new(0, 8, 1, -28)
+    Footer.BackgroundColor3 = TH.Panel
+    Footer.BackgroundTransparency = TH.PanelTrans
+    Footer.Parent = MainWin
+    AddCorner(Footer, 8)
+    AddStroke(Footer, TH.Border, 1, 0.4)
+
+    local statusDot = Instance.new("Frame")
+    statusDot.Size = UDim2.fromOffset(8, 8)
+    statusDot.Position = UDim2.new(0, 8, 0.5, -4)
+    statusDot.BackgroundColor3 = TH.Green
+    statusDot.Parent = Footer
+    AddCorner(statusDot, 4)
+
+    statusLabel = Instance.new("TextLabel")
+    statusLabel.Size = UDim2.new(0.62, -22, 1, 0)
+    statusLabel.Position = UDim2.new(0, 22, 0, 0)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Font = TH.SubFont
+    statusLabel.TextSize = 11
+    statusLabel.TextColor3 = TH.Text
+    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    statusLabel.Text = "Status: " .. (Config.RaidMode == "None" and "Idle" or Config.RaidMode)
+    statusLabel.Parent = Footer
+
+    local lastLabel = Instance.new("TextLabel")
+    lastLabel.Size = UDim2.new(0.38, -8, 1, 0)
+    lastLabel.Position = UDim2.new(0.62, 0, 0, 0)
+    lastLabel.BackgroundTransparency = 1
+    lastLabel.Font = TH.SubFont
+    lastLabel.TextSize = 10
+    lastLabel.TextColor3 = TH.Muted
+    lastLabel.TextXAlignment = Enum.TextXAlignment.Right
+    lastLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    lastLabel.Text = ""
+    lastLabel.Parent = Footer
+
+    task.spawn(function()
+        while isAlive() and Footer.Parent do
+            local age = os.time() - RuntimeState.LastProgressAt
+            lastLabel.Text = tostring(RuntimeState.LastReason) .. "  " .. tostring(age) .. "s"
+            local anyMode = (Config.RaidMode ~= "None") or Config.AutoStory or Config.AutoBossRush or Config.AutoWorldBoss
+            statusDot.BackgroundColor3 = Config.Paused and TH.Red or ((anyMode and age > 90) and TH.Gold or TH.Green)
+            task.wait(1)
+        end
+    end)
 
     local Sidebar = Instance.new("Frame")
     Sidebar.Size = UDim2.new(0, 146, 1, -14)
@@ -1062,7 +1129,7 @@ buildMainUI = function()
         dropBtn.Position = UDim2.new(0.28, 0, 0, 0)
         dropBtn.BackgroundColor3 = TH.Main dropBtn.BackgroundTransparency = TH.ItemTrans
         dropBtn.Font = TH.BodyFont dropBtn.TextSize = 12 dropBtn.TextColor3 = TH.Gold dropBtn.TextXAlignment = Enum.TextXAlignment.Left dropBtn.TextTruncate = Enum.TextTruncate.AtEnd
-        dropBtn.Text = "  " .. tostring(currentText) .. "  ▾" dropBtn.AutoButtonColor = false dropBtn.Parent = row
+        dropBtn.Text = "  " .. tostring(currentText) .. "  v" dropBtn.AutoButtonColor = false dropBtn.Parent = row
         AddCorner(dropBtn, 8) AddStroke(dropBtn, TH.Border, 1, 0.35)
         if hasExtra then
             local exW = hasExtra2 and 0.14 or 0.20
@@ -1208,13 +1275,13 @@ buildMainUI = function()
             return t
         end, Config.LeaderName, function(val, _, btn)
             Config.LeaderName = tostring(val)
-            btn.Text = "  " .. Config.LeaderName .. "  ▾"
+            btn.Text = "  " .. Config.LeaderName .. "  v"
         end)
 
         local membersBtn
         local function refreshMembers()
             if membersBtn and membersBtn.Parent then
-                membersBtn.Text = (#Config.Members == 0) and "  Optional: Wait Members (0)  ▾" or ("  Members (" .. #Config.Members .. "): " .. table.concat(Config.Members, ", ") .. "  ▾")
+                membersBtn.Text = (#Config.Members == 0) and "  Optional: Wait Members (0)  v" or ("  Members (" .. #Config.Members .. "): " .. table.concat(Config.Members, ", ") .. "  v")
             end
         end
         membersBtn = MakeDropdownRow(setCard, sOrd, "Members", function()
@@ -1249,7 +1316,7 @@ buildMainUI = function()
             return t
         end, initDiffLabel, function(val, lbl, btn)
             Config.DifficultyIndex = tonumber(val) or 2
-            btn.Text = "  " .. lbl .. "  ▾"
+            btn.Text = "  " .. lbl .. "  v"
         end)
 
         local initBossDef = RaidModule.Bosses and RaidModule.Bosses[Config.BossKey]
@@ -1262,7 +1329,7 @@ buildMainUI = function()
             return t
         end, tostring(initBossDef and initBossDef.name or Config.BossKey), function(val, lbl, btn)
             Config.BossKey = tostring(val)
-            btn.Text = "  " .. lbl .. "  ▾"
+            btn.Text = "  " .. lbl .. "  v"
         end)
 
         MakeToggle(setCard, sOrd, "Auto Vote Leader Pet", Config.AutoVoteLeaderPet ~= false, function(v) Config.AutoVoteLeaderPet = v end)
@@ -1273,14 +1340,6 @@ buildMainUI = function()
             setStatus("Left Raid")
         end)
 
-        local stBox = Instance.new("Frame")
-        stBox.LayoutOrder = sOrd() stBox.Size = UDim2.new(1, 0, 0, 42) stBox.BackgroundColor3 = TH.Back stBox.BackgroundTransparency = 0.35 stBox.Parent = setCard
-        AddCorner(stBox, 8) AddStroke(stBox, TH.Border, 1, 0.35)
-        statusLabel = Instance.new("TextLabel")
-        statusLabel.Size = UDim2.new(1, -12, 1, -6) statusLabel.Position = UDim2.fromOffset(6, 3) statusLabel.BackgroundTransparency = 1
-        statusLabel.Font = TH.SubFont statusLabel.TextSize = 12 statusLabel.TextColor3 = TH.Text statusLabel.TextWrapped = true statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-        statusLabel.Text = "Status: " .. (Config.RaidMode == "None" and "Idle" or Config.RaidMode)
-        statusLabel.Parent = stBox
     end
 
     -- ==================== 2. Story Tab ====================
@@ -1301,7 +1360,7 @@ buildMainUI = function()
         end, "Ch " .. tostring(Config.StoryChapter) .. " - " .. tostring(initCh and initCh.name or "Chapter"), function(val, lbl, btn)
             Config.StoryChapter = tonumber(val) or 1
             Config.StoryStage = (Config.StoryChapter - 1) * (StoryModule.PerChapter or 5) + 1
-            btn.Text = "  " .. lbl .. "  ▾"
+            btn.Text = "  " .. lbl .. "  v"
         end)
         local initStg = StoryModule.Stage(Config.StoryStage)
         MakeDropdownRow(card, ord, "Stage", function()
@@ -1315,7 +1374,7 @@ buildMainUI = function()
             return t
         end, initStg and (tostring(initStg.code) .. " - " .. tostring(initStg.name)) or "1-1", function(val, lbl, btn)
             Config.StoryStage = tonumber(val) or 1
-            btn.Text = "  " .. lbl .. "  ▾"
+            btn.Text = "  " .. lbl .. "  v"
         end)
         local initSDiff = StoryModule.Diffs and StoryModule.Diffs[Config.StoryDiff]
         MakeDropdownRow(card, ord, "Difficulty", function()
@@ -1326,7 +1385,7 @@ buildMainUI = function()
             return t
         end, tostring(Config.StoryDiff) .. " - " .. tostring(initSDiff and initSDiff.name or "NORMAL"), function(val, lbl, btn)
             Config.StoryDiff = tonumber(val) or 1
-            btn.Text = "  " .. lbl .. "  ▾"
+            btn.Text = "  " .. lbl .. "  v"
         end)
         MakeToggle(card, ord, "Story Power Gate", Config.StoryPowerGate, function(v) Config.StoryPowerGate = v end)
     end
@@ -1341,7 +1400,7 @@ buildMainUI = function()
             local t = {}
             for _, r in ipairs(BossRushModule.Rushes or {}) do t[#t + 1] = { label = tostring(r.name), value = r.id } end
             return t
-        end, tostring(Config.RushId), function(val, lbl, btn) Config.RushId = tostring(val) btn.Text = "  " .. lbl .. "  ▾" end)
+        end, tostring(Config.RushId), function(val, lbl, btn) Config.RushId = tostring(val) btn.Text = "  " .. lbl .. "  v" end)
         MakeChoiceRow(card, ord, "Bank After", { "3", "5", "7", "10" }, tostring(Config.RushBankAfter), function(v) Config.RushBankAfter = tonumber(v) or 5 end)
         MakeToggle(card, ord, "Rush Power Gate", Config.RushPowerGate, function(v) Config.RushPowerGate = v end)
         MakeToggle(card, ord, "Auto World Boss", Config.AutoWorldBoss, function(v) Config.AutoWorldBoss = v if v then markProgress("wb_enabled") end end)
@@ -1368,7 +1427,7 @@ buildMainUI = function()
             return RollBannersList
         end, tostring(Config.RollBanner or "cloverrivals"), function(val, lbl, btn)
             Config.RollBanner = tostring(val)
-            btn.Text = "  " .. lbl .. "  ▾"
+            btn.Text = "  " .. lbl .. "  v"
         end)
         MakeChoiceRow(card, ord, "Roll Count", { "1", "10", "50" }, tostring(Config.RollCount), function(v) Config.RollCount = tonumber(v) or 50 end)
         MakeChoiceRow(card, ord, "Roll Mode", { "normal", "free" }, tostring(Config.RollMode), function(v) Config.RollMode = tostring(v) end)
@@ -1386,16 +1445,24 @@ buildMainUI = function()
     -- ==================== 6. UI & Keys Tab ====================
     do
         local card, ord = MakeCard(ConfigsPage, "Hide / Show & Scale")
-        MakeChoiceRow(card, ord, "UI Scale", { "100%", "115%", "125%", "140%", "155%" }, tostring(math.floor((Config.UIScale or 1.25) * 100 + 0.5)) .. "%", function(v)
+        MakeChoiceRow(card, ord, "UI Scale", { "80%", "100%", "125%", "150%" }, tostring(math.floor((Config.UIScale or 1.25) * 100 + 0.5)) .. "%", function(v)
             local pct = tonumber(v:match("%d+")) or 125
             Config.UIScale = pct / 100
             Tween(uiScale, { Scale = effectiveScale(Config.UIScale) }, 0.14)
             scaleBtn.Text = tostring(pct) .. "%"
         end)
+        MakeChoiceRow(card, ord, "Opacity", { "100%", "85%", "70%", "50%" }, tostring(math.floor((Config.UIOpacity or 1) * 100 + 0.5)) .. "%", function(v)
+            local o = (tonumber(v:match("%d+")) or 100) / 100
+            Config.UIOpacity = o
+            Tween(MainWin, { GroupTransparency = 1 - o }, 0.14)
+        end)
+        MakeActionBtn(card, ord, "Reset Window Position", TH.Cyan, function()
+            MainWin.Position = UDim2.fromScale(0.5, 0.5)
+        end)
         MakeToggle(card, ord, "Show Mobile Floating Button (APL)", Config.ShowMobileButton ~= false, function(v)
             Config.ShowMobileButton = v MobileBtn.Visible = v
         end)
-        MakeToggle(card, ord, "Auto Hold UI (Start Hidden After Restart)", Config.StartHidden ~= false, function(v)
+        MakeToggle(card, ord, "Auto Hold UI", Config.StartHidden ~= false, function(v)
             Config.StartHidden = v
         end)
         MakeToggle(card, ord, "Hold: Also Hide APL Button At Start", Config.StartHiddenButton ~= false, function(v)
