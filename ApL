@@ -653,18 +653,29 @@ local function pressLeaveRaidButton()
     return false
 end
 
+-- Members ignored for a while because they keep failing to join the raid
+local function isIgnoredMember(name)
+    local t = RuntimeState.IgnoredUntil and RuntimeState.IgnoredUntil[name]
+    return t ~= nil and os.clock() < t
+end
+
 -- Members who ARE in the server but are NOT in the current raid party.
 local function getDroppedMembersInRaid()
     if Config.RaidMode == "SoloRaid" or #Config.Members == 0 then return {} end
     if PartyState.count == 0 or (os.clock() - PartyState.at) > 12 then return {} end
+    RuntimeState.DropStrikes = RuntimeState.DropStrikes or {}
 
     local dropped = {}
     for _, name in ipairs(Config.Members) do
-        if name ~= "" and name ~= LocalPlayer.Name then
+        if name ~= "" and name ~= LocalPlayer.Name and not isIgnoredMember(name) then
             local plr = Players:FindFirstChild(name)
             if plr then
                 local inParty = PartyState.ids[plr.UserId] or PartyState.names[plr.Name:lower()]
-                if not inParty then dropped[#dropped + 1] = name end
+                if inParty then
+                    RuntimeState.DropStrikes[name] = 0
+                else
+                    dropped[#dropped + 1] = name
+                end
             end
         end
     end
@@ -693,6 +704,7 @@ local function readCurrentTeamKeys()
 end
 
 local function snapshotTeamIfEquipped()
+    if RuntimeState.UsingBestTeam then return end
     local cur = readCurrentTeamKeys()
     if cur and #cur > 0 then
         Config.SavedSubTeam = cur
@@ -757,37 +769,58 @@ local function equipBestUnits(silent)
     for i = 1, math.min(maxSlots, #list) do
         bestTeam[i] = list[i].key
     end
-    if #bestTeam > 0 then
-        Config.SavedSubTeam = bestTeam
-        saveConfigProfile()
-        pcall(function() SetTeamRemote:FireServer(bestTeam) end)
-        task.wait(0.45)
-        RuntimeState.SubUnequippedForRaid2 = false
-        if not silent then setStatus("Equipped Best Units (" .. #bestTeam .. ")") end
-        return true
-    end
-    return equipSavedTeam(silent)
+    if #bestTeam == 0 then return equipSavedTeam(silent) end
+
+    -- keep the ORIGINAL team in Config.SavedSubTeam (never overwrite it with the guessed "best")
+    if not RuntimeState.UsingBestTeam then snapshotTeamIfEquipped() end
+    RuntimeState.UsingBestTeam = true
+    pcall(function() SetTeamRemote:FireServer(bestTeam) end)
+    task.wait(0.45)
+    RuntimeState.SubUnequippedForRaid2 = false
+    if not silent then setStatus("Equipped Best Units (" .. #bestTeam .. ")") end
+    return true
+end
+
+local function restoreSavedTeam(silent)
+    if not RuntimeState.UsingBestTeam then return false end
+    RuntimeState.UsingBestTeam = false
+    if type(Config.SavedSubTeam) ~= "table" or #Config.SavedSubTeam == 0 then return false end
+    RuntimeState.LastTeamAction = os.clock()
+    pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
+    task.wait(0.45)
+    if not silent then setStatus("Restored saved team") end
+    return true
 end
 
 local function equipBestGear()
     if not GearFunc then return false end
-    for _, cmd in ipairs({ "equipBest", "autoEquip", "autoequip", "best" }) do
+    if RuntimeState.GearBestCmd == false and (os.clock() - (RuntimeState.GearBestFailAt or 0)) < 600 then
+        return false -- none of the commands worked recently, don't spam
+    end
+    local cmds = RuntimeState.GearBestCmd and { RuntimeState.GearBestCmd } or { "equipBest", "autoEquip", "autoequip", "best" }
+    for _, cmd in ipairs(cmds) do
         local res = safeInvoke(GearFunc, cmd)
         if res and res.ok then
+            RuntimeState.GearBestCmd = cmd
             markProgress("gear_equip_best")
             return true
         end
     end
+    RuntimeState.GearBestCmd = false
+    RuntimeState.GearBestFailAt = os.clock()
     return false
 end
 
-local function equipBestAll(silent)
-    if Config.AutoEquipBestForRush ~= false then
-        equipBestUnits(silent)
-        equipBestGear()
-    else
-        equipSavedTeam(silent)
+local function equipBestAll(silent, force)
+    if Config.AutoEquipBestForRush == false then
+        return equipSavedTeam(silent)
     end
+    -- at most once every 2 minutes (the raid loop calls this every 2s)
+    if not force and (os.clock() - (RuntimeState.LastBestEquipAt or 0)) < 120 then return true end
+    RuntimeState.LastBestEquipAt = os.clock()
+    equipBestUnits(silent)
+    equipBestGear()
+    return true
 end
 
 local function unequipSubTeam(silent)
@@ -841,7 +874,7 @@ local function createAndStartRaid(isSolo)
             while (os.clock() - waitStart) < 8.5 and isAlive() do
                 local allReady = true
                 for _, name in ipairs(Config.Members) do
-                    local plr = Players:FindFirstChild(name)
+                    local plr = (not isIgnoredMember(name)) and Players:FindFirstChild(name) or nil
                     if plr then
                         local inP = PartyState.ids[plr.UserId] or PartyState.names[plr.Name:lower()]
                         local empty = PartyState.emptyTeam[plr.UserId] or PartyState.emptyTeam[plr.Name:lower()]
@@ -1009,7 +1042,7 @@ buildMainUI = function()
             end
         end))
         trackConn(UserInputService.InputChanged:Connect(function(inp)
-            if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch) then
+            if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
                 local d = inp.Position - startInput
                 if math.abs(d.X) + math.abs(d.Y) > 6 then moved = true end
                 local sz = ScreenGui.AbsoluteSize
@@ -1643,7 +1676,11 @@ buildMainUI = function()
         local card, ord = MakeCard(LootPage, "Auto Claims")
         MakeToggle(card, ord, "Auto Claim Daily, Quests & Index", Config.AutoClaimAll, function(v) Config.AutoClaimAll = v end)
         MakeToggle(card, ord, "Auto Open World & Guild Loot Bags", Config.AutoOpenLootBags, function(v) Config.AutoOpenLootBags = v end)
-        MakeActionBtn(card, ord, "Equip Best Units & Gear Now", TH.Green, function() equipBestAll(false) end)
+        MakeActionBtn(card, ord, "Equip Best Units & Gear Now", TH.Green, function()
+            equipBestAll(false, true)
+            RuntimeState.UsingBestTeam = false
+            snapshotTeamIfEquipped()
+        end)
 
         local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest (Cobalt Verified)")
         MakeToggle(gCard, gOrd, "Auto Upgrade Equipped Gear", Config.AutoUpgradeGear, function(v) Config.AutoUpgradeGear = v end)
@@ -1869,6 +1906,15 @@ task.spawn(function()
                         dropConfirmCount += 1
                         if dropConfirmCount >= 3 then
                             dropConfirmCount = 0
+                            RuntimeState.DropStrikes = RuntimeState.DropStrikes or {}
+                            RuntimeState.IgnoredUntil = RuntimeState.IgnoredUntil or {}
+                            for _, n in ipairs(droppedInFight) do
+                                RuntimeState.DropStrikes[n] = (RuntimeState.DropStrikes[n] or 0) + 1
+                                if RuntimeState.DropStrikes[n] >= 3 then
+                                    RuntimeState.IgnoredUntil[n] = os.clock() + 600
+                                    RuntimeState.DropStrikes[n] = 0
+                                end
+                            end
                             setStatus("Member confirmed missing (" .. table.concat(droppedInFight, ", ") .. ") -> Pressing Leave Raid!")
                             pressLeaveRaidButton()
                             markProgress("rejoin_members")
@@ -1910,13 +1956,13 @@ task.spawn(function()
                     equipSavedTeam(true)
                     markProgress("waiting_leader_online")
                 elseif inFight and hasFreshParty and (os.clock() - RuntimeState.FightStartedAt) > 6 and not leaderInMyParty then
-                    setStatus("Leader left raid -> Leaving & equipping best!")
+                    setStatus("Leader left raid -> Leaving!")
                     leaveRaidNow()
-                    equipBestAll(true)
                     if Config.AutoBossRush and Config.RushPriorityOverRaid then
                         local cdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
                         if (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec then
                             RuntimeState.WantBossRush = true
+                            equipBestAll(true)
                         end
                     end
                     markProgress("leader_left_sync")
@@ -1948,7 +1994,8 @@ task.spawn(function()
                         if Config.AutoSubTeamCycle and not RuntimeState.SubUnequippedForRaid2 then
                             unequipSubTeam(true)
                         end
-                        if pid == nil and (os.clock() - RuntimeState.PartyCreatedAt) > 15 then
+                        local rosterFresh = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
+                        if not rosterFresh and pid == nil and (os.clock() - RuntimeState.PartyCreatedAt) > 15 then
                             RuntimeState.InActiveParty = false
                         end
                         setStatus("In lobby (no units) -> Waiting for Start...")
@@ -1971,6 +2018,10 @@ task.spawn(function()
         if not Config.Paused then
             local d, myPower, acted = getPlayerData(), getTeamPower(), false
             isRaidUiActive()
+            if RuntimeState.UsingBestTeam and not RuntimeState.RushActive and not RuntimeState.WantBossRush
+                and (os.clock() - (RuntimeState.LastBestEquipAt or 0)) > 60 then
+                restoreSavedTeam(true)
+            end
             if Config.AutoBossRush and RuntimeState.RushActive then refreshCachedGuis(2) end
 
             if Config.AutoWorldBoss then
