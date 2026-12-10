@@ -3,7 +3,7 @@
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
-local ALLOWED_PLACE_ID = 127888232241302
+local ALLOWED_PLACE_ID = 119794779241962
 if game.PlaceId ~= ALLOWED_PLACE_ID then return end
 
 local Players = game:GetService("Players")
