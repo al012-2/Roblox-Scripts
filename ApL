@@ -3,8 +3,11 @@
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
-local ALLOWED_PLACE_ID = 119794779241962
-if game.PlaceId ~= ALLOWED_PLACE_ID then return end
+local ALLOWED_PLACE_IDS = {
+    [127888232241302] = true,
+    [119794779241962] = true,
+}
+if not ALLOWED_PLACE_IDS[game.PlaceId] then return end
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -674,12 +677,13 @@ local function isResultOpen(kind)
 end
 
 local function isRaidUiActive()
-    if (not cachedUi.leaveRaid or not cachedUi.leaveRaid.Parent) or (os.clock() - cachedUi.lastFullScan) > 12 then
-        refreshCachedGuis()
+    if (not cachedUi.leaveRaid or not cachedUi.leaveRaid.Parent) or (os.clock() - cachedUi.lastFullScan) > 8 then
+        refreshCachedGuis(2)
     end
+    local freshParty = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
     local inFight = isEffectivelyVisible(cachedUi.leaveRaid)
         or isEffectivelyVisible(cachedUi.raidHud)
-        or false
+        or (freshParty and RuntimeState.InActiveParty and (os.clock() - RuntimeState.PartyCreatedAt) > 3.5)
     return inFight, isResultOpen("raid")
 end
 
@@ -1118,6 +1122,13 @@ end
 
 local function createAndStartRaid(isSolo)
     keepGameRaidAutoOn()
+    local freshParty = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 10)
+    if freshParty then
+        RuntimeState.InActiveParty = true
+        safeInvoke(RaidRemote, "start", nil, nil)
+        return true
+    end
+
     local diffIdx = math.clamp(tonumber(Config.DifficultyIndex) or 2, 1, 3)
     local bossKey = Config.BossKey or RaidOnlyKeys[1] or "raid_gun"
     local res = safeInvoke(RaidRemote, "create", diffIdx, bossKey)
@@ -2285,10 +2296,11 @@ task.spawn(function()
                         end
                     else
                         dropConfirmCount = 0
-                        if RuntimeState.InActiveParty and not inFight and not resultOpen and (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
+                        local freshParty = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
+                        if RuntimeState.InActiveParty and not inFight and not resultOpen and not freshParty and (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
                             RuntimeState.InActiveParty = false
                         end
-                        if inFight or RuntimeState.InActiveParty then
+                        if inFight or RuntimeState.InActiveParty or freshParty then
                             if #missingServer > 0 then
                                 setStatus("Offline: " .. table.concat(missingServer, ", ") .. " -> continuing, will re-invite when back")
                             else
@@ -2357,7 +2369,7 @@ task.spawn(function()
                         if Config.AutoSubTeamCycle and not RuntimeState.SubUnequippedForRaid2 then
                             unequipSubTeam(true)
                         end
-                        if (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
+                        if not hasFreshParty and pid == nil and (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
                             RuntimeState.InActiveParty = false
                         end
                         setStatus("In lobby -> Waiting for Start...")
