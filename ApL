@@ -1,7 +1,14 @@
 -- =========================================================================
--- Anime Pixel Legends | Smart Transparent Hub (Single Instance + Hide/Show)
+-- Anime Pixel Legends | Smart Transparent Hub (PlaceId Locked + Single Instance)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
+
+-- PlaceId Check: Anime Pixel Legends only
+local ALLOWED_PLACE_ID = 127888232241302
+if game.PlaceId ~= ALLOWED_PLACE_ID then
+    warn("[APL Hub] Wrong game! Expected PlaceId:", ALLOWED_PLACE_ID, "Got:", game.PlaceId)
+    return
+end
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
