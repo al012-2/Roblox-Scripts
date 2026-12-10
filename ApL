@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast Synced Raid Hub (Always raidAuto + Leave + Vote)
+-- Anime Pixel Legends | Fast AFK Raid Hub (Keep raidAuto ON + Party Leave)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -127,9 +127,11 @@ local function getTeamPower()
 end
 
 local function getRaidOnlyList()
-    if type(RaidModule.Refresh) == "function" then pcall(RaidModule.Refresh) end
+    if type(RaidModule) == "table" and type(RaidModule.Refresh) == "function" then
+        pcall(RaidModule.Refresh)
+    end
     local out, seen = {}, {}
-    if type(RaidModule.List) == "table" then
+    if type(RaidModule) == "table" and type(RaidModule.List) == "table" then
         for _, key in ipairs(RaidModule.List) do
             local def = RaidModule.Bosses and RaidModule.Bosses[key]
             if type(def) == "table" and def.raid == true and not def.secret and not seen[key] then
@@ -138,7 +140,7 @@ local function getRaidOnlyList()
             end
         end
     end
-    if #out == 0 and type(RaidModule.Bosses) == "table" then
+    if #out == 0 and type(RaidModule) == "table" and type(RaidModule.Bosses) == "table" then
         for key, def in pairs(RaidModule.Bosses) do
             if type(def) == "table" and def.raid == true and not def.secret and not seen[key] then
                 seen[key] = true
@@ -264,6 +266,7 @@ local Config = getDefaultConfig()
 local RuntimeState = {
     InActiveParty = false,
     PartyCreatedAt = 0,
+    FightStartedAt = 0,
     RevivesUsed = 0,
     ActiveProfile = "Account_" .. LocalPlayer.Name,
     RaidRoundCount = 0,
@@ -339,8 +342,19 @@ task.spawn(function()
     end
 end)
 
--- ==================== Cached UI Checks ====================
-local cachedUi = { leaveRaid = nil, raidHud = nil, results = { raid = {}, story = {}, rush = {} }, genericResult = nil, continueButtons = {}, reviveGui = nil, lastFullScan = 0 }
+-- ==================== Cached UI Checks (RollBrawl Aware) ====================
+local cachedUi = {
+    leaveRaid = nil,
+    leaveParty = nil,
+    raidHud = nil,
+    raidPanel = nil,
+    raidParty = nil,
+    results = { raid = {}, story = {}, rush = {} },
+    genericResult = nil,
+    continueButtons = {},
+    reviveGui = nil,
+    lastFullScan = 0,
+}
 
 local function refreshCachedGuis(minInterval)
     local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
@@ -351,8 +365,11 @@ local function refreshCachedGuis(minInterval)
         if obj:IsA("GuiObject") then
             local n = obj.Name
             if n == "LeaveRaid" then cachedUi.leaveRaid = obj
+            elseif n == "LeaveParty" then cachedUi.leaveParty = obj
             elseif n == "RaidHUD" then cachedUi.raidHud = obj
-            elseif n == "RaidResult" then found.raid[#found.raid + 1] = obj
+            elseif n == "Raid" and obj:IsA("TextLabel") then cachedUi.raidPanel = obj
+            elseif n == "RaidParty" then cachedUi.raidParty = obj
+            elseif n == "RaidResult" or n == "DungeonResult" or n == "ResParty" then found.raid[#found.raid + 1] = obj
             elseif n == "StoryResult" then found.story[#found.story + 1] = obj
             elseif n == "RushResult" then found.rush[#found.rush + 1] = obj
             elseif n == "Result" then cachedUi.genericResult = obj
@@ -391,20 +408,21 @@ local function isResultOpen(kind)
 end
 
 local function isRaidUiActive()
-    if (not cachedUi.leaveRaid or not cachedUi.leaveRaid.Parent) or (os.clock() - cachedUi.lastFullScan) > 15 then
+    if (not cachedUi.leaveRaid or not cachedUi.leaveRaid.Parent) or (os.clock() - cachedUi.lastFullScan) > 12 then
         refreshCachedGuis()
     end
-    local inFight = (cachedUi.leaveRaid and cachedUi.leaveRaid.Parent and cachedUi.leaveRaid.Visible)
-        or (cachedUi.raidHud and cachedUi.raidHud.Parent and cachedUi.raidHud.Visible) or false
+    local inFight = isEffectivelyVisible(cachedUi.leaveRaid)
+        or isEffectivelyVisible(cachedUi.raidHud)
+        or false
     return inFight, isResultOpen("raid")
 end
 
 local function isReviveVisible()
     if not cachedUi.reviveGui or not cachedUi.reviveGui.Parent then refreshCachedGuis() end
-    return (cachedUi.reviveGui and cachedUi.reviveGui.Parent and cachedUi.reviveGui.Visible) == true
+    return isEffectivelyVisible(cachedUi.reviveGui)
 end
 
--- ==================== Remotes & Team Helpers ====================
+-- ==================== Remotes & Party Sync Helpers ====================
 local function safeInvoke(rf, ...)
     local args = table.pack(...)
     local done, result = false, nil
@@ -429,19 +447,31 @@ local function invokeConfiguredRoll()
     return safeInvoke(RollFunc, count, sel, nil, nil, mode)
 end
 
--- Keep in-game AUTO RAID always ON so rounds chain instantaneously with zero downtime
+-- Always keep game AUTO RAID enabled so rounds never stall
 local function keepGameRaidAutoOn()
     pcall(function() SettingRemote:FireServer("raidAuto", true) end)
     pcall(function() SettingRemote:FireServer("opt", { "raidAuto", true }) end)
 end
 
--- Leave raid/party only when members are missing or leader is gone
+-- Press/invoke Leave Raid + Leave Party immediately when a member drops out
 local function leaveRaidNow()
     RuntimeState.InActiveParty = false
     RuntimeState.PartyCreatedAt = 0
+    RuntimeState.FightStartedAt = 0
     RuntimeState.RaidRoundCount = 0
     RuntimeState.SubUnequippedForRaid2 = false
+    keepGameRaidAutoOn()
     safeInvoke(RaidRemote, "leave", nil, nil)
+    if cachedUi.leaveRaid and isEffectivelyVisible(cachedUi.leaveRaid) and cachedUi.leaveRaid:IsA("GuiButton") then
+        pcall(function()
+            if firesignal then firesignal(cachedUi.leaveRaid.Activated) firesignal(cachedUi.leaveRaid.MouseButton1Click) end
+        end)
+    end
+    if cachedUi.leaveParty and isEffectivelyVisible(cachedUi.leaveParty) and cachedUi.leaveParty:IsA("GuiButton") then
+        pcall(function()
+            if firesignal then firesignal(cachedUi.leaveParty.Activated) firesignal(cachedUi.leaveParty.MouseButton1Click) end
+        end)
+    end
 end
 
 local function voteLeaderPet()
@@ -450,6 +480,125 @@ local function voteLeaderPet()
     if leaderPlr and leaderPlr.UserId then
         safeInvoke(RaidRemote, "vote", leaderPlr.UserId, nil)
     end
+end
+
+-- Directly press the LeaveRaid / LeaveParty button (keeps raidAuto ON)
+local function pressLeaveRaidButton()
+    RuntimeState.InActiveParty = false
+    RuntimeState.PartyCreatedAt = 0
+    RuntimeState.FightStartedAt = 0
+    RuntimeState.RaidRoundCount = 0
+    RuntimeState.SubUnequippedForRaid2 = false
+    keepGameRaidAutoOn()
+
+    -- Invoke server remote first
+    safeInvoke(RaidRemote, "leave", nil, nil)
+
+    -- Find and click the actual LeaveRaid / LeaveParty GUI button
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    local function tryClick(btn)
+        if not (btn and btn.Parent and btn:IsA("GuiButton")) then return false end
+        local clicked = false
+        pcall(function()
+            if firesignal then
+                firesignal(btn.Activated)
+                firesignal(btn.MouseButton1Click)
+                firesignal(btn.MouseButton1Down)
+                firesignal(btn.MouseButton1Up)
+                clicked = true
+            end
+        end)
+        return clicked
+    end
+
+    if cachedUi.leaveRaid and tryClick(cachedUi.leaveRaid) then return true end
+    if cachedUi.leaveParty and tryClick(cachedUi.leaveParty) then return true end
+
+    if pg then
+        for _, obj in ipairs(pg:GetDescendants()) do
+            if obj:IsA("GuiButton") then
+                local n = obj.Name:lower()
+                local t = tostring(obj.Text or ""):lower()
+                if n:find("leaveraid", 1, true) or n:find("leaveparty", 1, true) or t:find("leave raid", 1, true) then
+                    if tryClick(obj) then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- Checks if any selected member left the server OR dropped out of the active raid party
+local function getDroppedMembersInRaid()
+    if Config.RaidMode == "SoloRaid" or #Config.Members == 0 then return {} end
+    local dropped = {}
+
+    -- 1) Anyone missing from the server
+    for _, name in ipairs(Config.Members) do
+        if name ~= "" and name ~= LocalPlayer.Name and not Players:FindFirstChild(name) then
+            dropped[#dropped + 1] = name
+        end
+    end
+    if #dropped > 0 then return dropped end
+
+    -- 2) Check RaidRemote("list") party members/count if leader has an active party entry
+    local listRes = safeInvoke(RaidRemote, "list")
+    if listRes and type(listRes.parties) == "table" then
+        local myLower = LocalPlayer.Name:lower()
+        for _, p in ipairs(listRes.parties) do
+            if tostring(p.leader or ""):lower() == myLower then
+                local cnt = tonumber(p.count or p.players or p.size)
+                if cnt and cnt < (1 + #Config.Members) then
+                    return { "PartyCount(" .. tostring(cnt) .. "/" .. tostring(1 + #Config.Members) .. ")" }
+                end
+                if type(p.members) == "table" then
+                    local blob = ""
+                    for k, v in pairs(p.members) do
+                        blob = blob .. " " .. tostring(k):lower() .. " " .. tostring(v):lower()
+                    end
+                    for _, name in ipairs(Config.Members) do
+                        if name ~= "" and name ~= LocalPlayer.Name and not blob:find(name:lower(), 1, true) then
+                            dropped[#dropped + 1] = name
+                        end
+                    end
+                    if #dropped > 0 then return dropped end
+                end
+            end
+        end
+    end
+
+    -- 3) Check PlayerData party table if present
+    local d = getPlayerData()
+    local pData = d.raidParty or d.party
+    if type(pData) == "table" then
+        local memberSet = {}
+        local count = 0
+        for k, v in pairs(pData.members or pData) do
+            count += 1
+            memberSet[tostring(k):lower()] = true
+            memberSet[tostring(v):lower()] = true
+        end
+        if count > 0 and count < (1 + #Config.Members) then
+            for _, name in ipairs(Config.Members) do
+                if not memberSet[name:lower()] then
+                    dropped[#dropped + 1] = name
+                end
+            end
+        end
+    end
+
+    return dropped
+end
+
+local function getMissingServerMembers()
+    if Config.RaidMode == "SoloRaid" or #Config.Members == 0 then return {} end
+    local missing = {}
+    for _, name in ipairs(Config.Members) do
+        if name ~= "" and name ~= LocalPlayer.Name and not Players:FindFirstChild(name) then
+            missing[#missing + 1] = name
+        end
+    end
+    return missing
 end
 
 local function readCurrentTeamKeys()
@@ -524,17 +673,6 @@ local function hasNeededRaidMedals()
     return foundTarget
 end
 
-local function getMissingMembers()
-    if Config.RaidMode == "SoloRaid" or #Config.Members == 0 then return {} end
-    local missing = {}
-    for _, name in ipairs(Config.Members) do
-        if name ~= "" and name ~= LocalPlayer.Name and not Players:FindFirstChild(name) then
-            missing[#missing + 1] = name
-        end
-    end
-    return missing
-end
-
 local function createAndStartRaid(isSolo)
     equipSavedTeam(true)
     keepGameRaidAutoOn()
@@ -547,14 +685,14 @@ local function createAndStartRaid(isSolo)
         RuntimeState.RaidRoundCount = 0
         RuntimeState.RevivesUsed = 0
         markProgress("raid_created")
-        task.wait((isSolo or #Config.Members == 0) and 0.5 or 6)
+        task.wait((isSolo or #Config.Members == 0) and 0.5 or 6.5)
         if not isAlive() then return false end
-        -- Double-check no member disconnected right before starting
-        if not isSolo and #getMissingMembers() > 0 then
+        if not isSolo and #getMissingServerMembers() > 0 then
             leaveRaidNow()
             return false
         end
         safeInvoke(RaidRemote, "start", nil, nil)
+        keepGameRaidAutoOn()
         return true
     end
     return false
@@ -1036,7 +1174,7 @@ buildMainUI = function()
 
     -- ==================== 1. Fast Raid Tab ====================
     do
-        local modeCard, mOrd = MakeCard(RaidPage, "1. Choose Role (Always Auto Replay)")
+        local modeCard, mOrd = MakeCard(RaidPage, "1. Choose Role (Keep Auto Raid ON + Leave if Dropped)")
         local setLeaderVis, setJoinVis, setSoloVis
 
         local function setRaidMode(newMode)
@@ -1050,14 +1188,14 @@ buildMainUI = function()
                 equipSavedTeam(true)
                 keepGameRaidAutoOn()
                 markProgress("mode_leader")
-                setStatus("Auto Create Leader ON (Auto Replay ON)")
+                setStatus("Auto Create Leader ON (Auto Raid ON)")
             elseif newMode == "AutoJoinLeader" then
                 RuntimeState.SubUnequippedForRaid2 = false
                 RuntimeState.RaidRoundCount = 0
                 equipSavedTeam(true)
                 keepGameRaidAutoOn()
                 markProgress("mode_join")
-                setStatus("Auto Join with Leader ON (Auto Replay ON)")
+                setStatus("Auto Join with Leader ON (Auto Raid ON)")
             elseif newMode == "SoloRaid" then
                 equipSavedTeam(true)
                 keepGameRaidAutoOn()
@@ -1069,7 +1207,7 @@ buildMainUI = function()
             saveConfigProfile()
         end
 
-        setLeaderVis = MakeToggle(modeCard, mOrd, "Auto Create Leader (Host & Auto Replay)", Config.RaidMode == "AutoCreateLeader", function(v)
+        setLeaderVis = MakeToggle(modeCard, mOrd, "Auto Create Leader (Always Auto Raid)", Config.RaidMode == "AutoCreateLeader", function(v)
             setRaidMode(v and "AutoCreateLeader" or "None")
         end)
 
@@ -1312,18 +1450,20 @@ end
 
 -- ==================== Automation Loops ====================
 
--- 1) Fast Raid Loop (Always keep raidAuto ON; leave ONLY if missing members or leader gone)
+-- 1) Fast Raid Loop (Always keep raidAuto ON; Leader leaves immediately if any member drops out)
 task.spawn(function()
+    local dropConfirmCount = 0
     while isAlive() do
         if not Config.Paused and Config.RaidMode ~= "None" then
             keepGameRaidAutoOn()
             local inFight, resultOpen = isRaidUiActive()
 
-            -- Track round start & auto-vote leader's pet
             if inFight and not RuntimeState.WasInRaidFight then
                 RuntimeState.WasInRaidFight = true
+                RuntimeState.FightStartedAt = os.clock()
                 RuntimeState.RaidRoundCount += 1
                 RuntimeState.RevivesUsed = 0
+                dropConfirmCount = 0
                 markProgress("raid_round_" .. tostring(RuntimeState.RaidRoundCount))
                 if Config.RaidMode == "AutoJoinLeader" then
                     snapshotTeamIfEquipped()
@@ -1338,10 +1478,12 @@ task.spawn(function()
                 end
             elseif RuntimeState.WasInRaidFight and not inFight then
                 RuntimeState.WasInRaidFight = false
+                RuntimeState.FightStartedAt = 0
+                dropConfirmCount = 0
                 markProgress("raid_ended_" .. tostring(RuntimeState.RaidRoundCount))
             end
 
-            -- Auto Team Cycle for Members (unequip after Raid 1, keep raidAuto ON)
+            -- Auto Team Cycle for Members
             if Config.RaidMode == "AutoJoinLeader" and Config.AutoSubTeamCycle then
                 if not inFight and not resultOpen and RuntimeState.RaidRoundCount == 0 then
                     equipSavedTeam(true)
@@ -1350,32 +1492,38 @@ task.spawn(function()
                 end
             end
 
-            -- Role Handling
             if Config.RaidMode == "SoloRaid" then
                 if not inFight and not RuntimeState.InActiveParty then
                     setStatus("Starting Solo Raid...")
                     createAndStartRaid(true)
                 else
-                    setStatus("Solo Raid active (Auto Replay ON)")
+                    setStatus("Solo Raid active (Auto Raid ON)")
                 end
+
             elseif Config.RaidMode == "AutoCreateLeader" then
                 if hasNeededRaidMedals() then
                     setStatus("Medals owned! Stopping.")
                     Config.RaidMode = "None"
                     saveConfigProfile()
                 else
-                    local missing = getMissingMembers()
-                    if #missing > 0 then
-                        -- Members are missing -> leave immediately and wait for them
-                        if inFight or RuntimeState.InActiveParty then
-                            setStatus("Missing: " .. table.concat(missing, ", ") .. " -> Leaving raid...")
-                            leaveRaidNow()
-                        else
-                            setStatus("Waiting for: " .. table.concat(missing, ", "))
+                    local missingServer = getMissingServerMembers()
+                    local droppedInFight = (inFight and (os.clock() - RuntimeState.FightStartedAt) > 3) and getDroppedMembersInRaid() or {}
+
+                    if #missingServer > 0 or #droppedInFight > 0 then
+                        dropConfirmCount += 1
+                        if #missingServer > 0 or dropConfirmCount >= 2 then
+                            dropConfirmCount = 0
+                            local who = (#missingServer > 0) and missingServer or droppedInFight
+                            if inFight or RuntimeState.InActiveParty then
+                                setStatus("Member left (" .. table.concat(who, ", ") .. ") -> Pressing Leave Raid!")
+                                pressLeaveRaidButton()
+                            else
+                                setStatus("Waiting for: " .. table.concat(who, ", "))
+                            end
+                            markProgress("waiting_members")
                         end
-                        markProgress("waiting_members")
                     else
-                        -- All members present: never leave after victory, let raidAuto replay fast
+                        dropConfirmCount = 0
                         if RuntimeState.InActiveParty and not inFight and not resultOpen and (os.clock() - RuntimeState.PartyCreatedAt) > 40 then
                             RuntimeState.InActiveParty = false
                         end
@@ -1383,25 +1531,30 @@ task.spawn(function()
                             setStatus("Creating room & starting...")
                             createAndStartRaid(false)
                         else
-                            setStatus("Leader Raid active (Fast Auto Replay)")
+                            setStatus("Leader Raid active (Auto Raid ON)")
                         end
                     end
                 end
+
             elseif Config.RaidMode == "AutoJoinLeader" then
                 local leaderPlr = Players:FindFirstChild(Config.LeaderName)
+                local pid = leaderPlr and findLeaderPartyId(Config.LeaderName) or nil
+
                 if not leaderPlr then
-                    -- Leader disconnected/crashed -> leave raid immediately so we don't get stuck
                     if inFight or RuntimeState.InActiveParty then
-                        setStatus("Leader offline -> Leaving raid...")
+                        setStatus("Leader offline -> Leave Raid!")
                         leaveRaidNow()
                     else
                         setStatus("Waiting for " .. Config.LeaderName .. " online...")
                     end
                     equipSavedTeam(true)
                     markProgress("waiting_leader_online")
+                elseif inFight and pid ~= nil then
+                    setStatus("Leader opened new room -> Leave Raid to join!")
+                    leaveRaidNow()
+                    equipSavedTeam(true)
                 elseif not inFight then
                     equipSavedTeam(true)
-                    local pid = findLeaderPartyId(Config.LeaderName)
                     if pid then
                         setStatus("Joining " .. Config.LeaderName .. "...")
                         local res = safeInvoke(RaidRemote, "join", pid, nil)
@@ -1414,11 +1567,12 @@ task.spawn(function()
                         markProgress("waiting_leader_room")
                     end
                 else
-                    setStatus("In Raid with " .. Config.LeaderName .. " (Auto Replay ON)")
+                    setStatus("In Raid with " .. Config.LeaderName .. " (Auto Raid ON)")
                 end
             end
         else
             RuntimeState.WasInRaidFight = false
+            dropConfirmCount = 0
         end
         task.wait(2.0)
     end
