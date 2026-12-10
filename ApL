@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (Keep raidAuto ON + Party Leave + Auto Hold UI)
+-- Anime Pixel Legends | Fast AFK Raid Hub (Lobby Unequip + Auto Hold UI)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -68,20 +68,29 @@ local PetFunc = Remotes:WaitForChild("Pet", 10)
 local RollFunc = Remotes:WaitForChild("Roll", 10)
 local PartyEv = Remotes:WaitForChild("Party", 10)
 
--- Roster of the CURRENT raid party, pushed by the server (Remotes.Party -> "party", { id, members = {...} })
-local PartyState = { ids = {}, names = {}, count = 0, at = 0, id = nil }
+-- Roster of the CURRENT raid party + emptyTeam tracking, pushed by the server (Remotes.Party)
+local PartyState = { ids = {}, names = {}, emptyTeam = {}, count = 0, at = 0, id = nil }
 if PartyEv and PartyEv:IsA("RemoteEvent") then
     bindGlobal(PartyEv.OnClientEvent:Connect(function(kind, data)
         if kind ~= "party" or type(data) ~= "table" or type(data.members) ~= "table" then return end
-        local ids, names, c = {}, {}, 0
+        local ids, names, emptyTeam, c = {}, {}, {}, 0
         for _, m in pairs(data.members) do
             if type(m) == "table" then
                 c += 1
-                if m.id ~= nil then ids[tonumber(m.id) or m.id] = true end
-                if m.name ~= nil then names[tostring(m.name):lower()] = true end
+                local isEmpty = (type(m.team) ~= "table" or #m.team == 0)
+                if m.id ~= nil then
+                    local uid = tonumber(m.id) or m.id
+                    ids[uid] = true
+                    emptyTeam[uid] = isEmpty
+                end
+                if m.name ~= nil then
+                    local lname = tostring(m.name):lower()
+                    names[lname] = true
+                    emptyTeam[lname] = isEmpty
+                end
             end
         end
-        PartyState.ids, PartyState.names, PartyState.count = ids, names, c
+        PartyState.ids, PartyState.names, PartyState.emptyTeam, PartyState.count = ids, names, emptyTeam, c
         PartyState.at, PartyState.id = os.clock(), data.id
     end))
 end
@@ -329,7 +338,7 @@ local function saveConfigProfile()
     local ok, encoded = pcall(function()
         local copy = {}
         for k, v in pairs(Config) do copy[k] = v end
-        copy._owner = LocalPlayer.Name -- this config belongs to this account only
+        copy._owner = LocalPlayer.Name
         return HttpService:JSONEncode(copy)
     end)
     if not (ok and encoded) then return false end
@@ -345,7 +354,7 @@ local function loadConfigProfile(name)
     if not (okR and type(raw) == "string") then return false end
     local okD, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
     if not (okD and type(decoded) == "table") then return false end
-    if decoded._owner ~= nil and decoded._owner ~= LocalPlayer.Name then return false end -- never use another account's file
+    if decoded._owner ~= nil and decoded._owner ~= LocalPlayer.Name then return false end
     local def = getDefaultConfig()
     for k, v in pairs(def) do
         Config[k] = (decoded[k] ~= nil and type(decoded[k]) == type(v)) and decoded[k] or v
@@ -355,10 +364,9 @@ end
 
 local loadedExisting = loadConfigProfile(ACCOUNT_PROFILE)
 Config.Paused = false
-if not loadedExisting then saveConfigProfile() end -- first run on this account: create its own config right away
+if not loadedExisting then saveConfigProfile() end
 
 -- ==================== Share Settings (export / import a code) ====================
--- Settings that always stay specific to this account and are never exported / overwritten by an import
 local ACCOUNT_ONLY = {
     Paused = true, SavedSubTeam = true, RaidMode = true,
     UIScale = true, UIOpacity = true, ToggleKeybind = true,
@@ -410,7 +418,6 @@ local function buildShareCode()
     return "APL1:" .. b64enc(json)
 end
 
--- Replaces this account's settings with the shared ones (account-only fields are kept), then auto-saves
 local function applyShareCode(code)
     code = tostring(code or ""):gsub("%s+", "")
     local body = code:match("^APL1:(.+)$")
@@ -712,7 +719,7 @@ local function unequipSubTeam(silent)
     task.wait(0.5)
     if not readCurrentTeamKeys() then
         RuntimeState.SubUnequippedForRaid2 = true
-        if not silent then setStatus("Unequipped sub team for Raid 2+") end
+        if not silent then setStatus("Unequipped sub team for Raid 1+") end
         return true
     end
     return false
@@ -735,6 +742,7 @@ local function hasNeededRaidMedals()
     return foundTarget
 end
 
+-- Leader creates room, waits for online members to join & unequip units (max 8.5s), then starts
 local function createAndStartRaid(isSolo)
     equipSavedTeam(true)
     keepGameRaidAutoOn()
@@ -747,7 +755,30 @@ local function createAndStartRaid(isSolo)
         RuntimeState.RaidRoundCount = 0
         RuntimeState.RevivesUsed = 0
         markProgress("raid_created")
-        task.wait((isSolo or #Config.Members == 0) and 0.5 or 6.5)
+
+        if not isSolo and #Config.Members > 0 then
+            setStatus("Waiting for members to join & unequip...")
+            local waitStart = os.clock()
+            while (os.clock() - waitStart) < 8.5 and isAlive() do
+                local allReady = true
+                for _, name in ipairs(Config.Members) do
+                    local plr = Players:FindFirstChild(name)
+                    if plr then
+                        local inP = PartyState.ids[plr.UserId] or PartyState.names[plr.Name:lower()]
+                        local empty = PartyState.emptyTeam[plr.UserId] or PartyState.emptyTeam[plr.Name:lower()]
+                        if not (inP and empty) then
+                            allReady = false
+                            break
+                        end
+                    end
+                end
+                if allReady then break end
+                task.wait(0.35)
+            end
+        else
+            task.wait(0.5)
+        end
+
         if not isAlive() then return false end
         safeInvoke(RaidRemote, "start", nil, nil)
         keepGameRaidAutoOn()
@@ -866,7 +897,6 @@ buildMainUI = function()
         local pop = ScreenGui:FindFirstChild("APL_PopupDrop")
         if pop then pop:Destroy() end
         MainWin.Visible = not MainWin.Visible
-        -- once the hub is revealed, the floating button comes back too (if enabled)
         if MainWin.Visible and MobileBtn then MobileBtn.Visible = (Config.ShowMobileButton ~= false) end
     end
 
@@ -1030,7 +1060,6 @@ buildMainUI = function()
     Body.BackgroundTransparency = 1
     Body.Parent = MainWin
 
-    -- Footer: live status on every tab + how long since the last real event
     local Footer = Instance.new("Frame")
     Footer.Size = UDim2.new(1, -16, 0, 22)
     Footer.Position = UDim2.new(0, 8, 1, -28)
@@ -1309,7 +1338,7 @@ buildMainUI = function()
 
     -- ==================== 1. Fast Raid Tab ====================
     do
-        local modeCard, mOrd = MakeCard(RaidPage, "1. Choose Role (Keep Auto Raid ON + Leave if Dropped)")
+        local modeCard, mOrd = MakeCard(RaidPage, "1. Choose Role (Lobby Unequip + Always Auto Raid)")
         local setLeaderVis, setJoinVis, setSoloVis
 
         local function setRaidMode(newMode)
@@ -1330,7 +1359,7 @@ buildMainUI = function()
                 equipSavedTeam(true)
                 keepGameRaidAutoOn()
                 markProgress("mode_join")
-                setStatus("Auto Join with Leader ON (Auto Raid ON)")
+                setStatus("Auto Join with Leader ON (Lobby Unequip)")
             elseif newMode == "SoloRaid" then
                 equipSavedTeam(true)
                 keepGameRaidAutoOn()
@@ -1346,7 +1375,7 @@ buildMainUI = function()
             setRaidMode(v and "AutoCreateLeader" or "None")
         end)
 
-        setJoinVis = MakeToggle(modeCard, mOrd, "Auto Join with Leader (Member + Team Cycle)", Config.RaidMode == "AutoJoinLeader", function(v)
+        setJoinVis = MakeToggle(modeCard, mOrd, "Auto Join with Leader (Lobby Unequip)", Config.RaidMode == "AutoJoinLeader", function(v)
             setRaidMode(v and "AutoJoinLeader" or "None")
         end)
 
@@ -1427,7 +1456,6 @@ buildMainUI = function()
             leaveRaidNow()
             setStatus("Left Raid")
         end)
-
     end
 
     -- ==================== 2. Story Tab ====================
@@ -1570,7 +1598,7 @@ buildMainUI = function()
                 keyBtn.TextColor3 = TH.Gold
                 return
             end
-            if not gp and inp.UserInputType == Enum.UserInputType.Keyboard and inp.KeyCode.Name == (Config.ToggleKeybind or "RightShift") then
+            if not UserInputService:GetFocusedTextBox() and inp.UserInputType == Enum.UserInputType.Keyboard and inp.KeyCode.Name == (Config.ToggleKeybind or "RightShift") then
                 toggleMainWindow()
             end
         end))
@@ -1668,7 +1696,7 @@ end
 
 -- ==================== Automation Loops ====================
 
--- 1) Fast Raid Loop (Always keep raidAuto ON; Leader leaves only if a member is confirmed missing from active party)
+-- 1) Fast Raid Loop (Lobby Unequip + Always keep raidAuto ON + Party Leave)
 task.spawn(function()
     local dropConfirmCount = 0
     while isAlive() do
@@ -1701,9 +1729,9 @@ task.spawn(function()
                 markProgress("raid_ended_" .. tostring(RuntimeState.RaidRoundCount))
             end
 
-            -- Auto Team Cycle for Members
+            -- Auto Team Cycle fallback for Members
             if Config.RaidMode == "AutoJoinLeader" and Config.AutoSubTeamCycle then
-                if not inFight and not resultOpen and RuntimeState.RaidRoundCount == 0 then
+                if not inFight and not resultOpen and not RuntimeState.InActiveParty and RuntimeState.RaidRoundCount == 0 then
                     equipSavedTeam(true)
                 elseif (resultOpen or not inFight) and RuntimeState.RaidRoundCount >= 1 and not RuntimeState.SubUnequippedForRaid2 and (os.clock() - RuntimeState.LastTeamAction) > 4 then
                     unequipSubTeam(true)
@@ -1775,17 +1803,33 @@ task.spawn(function()
                     leaveRaidNow()
                     equipSavedTeam(true)
                 elseif not inFight then
-                    equipSavedTeam(true)
-                    if pid then
-                        setStatus("Joining " .. Config.LeaderName .. "...")
-                        local res = safeInvoke(RaidRemote, "join", pid, nil)
-                        if res and res.ok then
-                            RuntimeState.InActiveParty = true
-                            markProgress("joined_leader")
+                    if not RuntimeState.InActiveParty then
+                        equipSavedTeam(true)
+                        if pid then
+                            setStatus("Joining " .. Config.LeaderName .. "...")
+                            local res = safeInvoke(RaidRemote, "join", pid, nil)
+                            if res and res.ok then
+                                RuntimeState.InActiveParty = true
+                                RuntimeState.PartyCreatedAt = os.clock()
+                                markProgress("joined_leader")
+                                if Config.AutoSubTeamCycle then
+                                    task.wait(0.3)
+                                    unequipSubTeam(true)
+                                    setStatus("Joined & unequipped! Waiting for Start...")
+                                end
+                            end
+                        else
+                            setStatus("Waiting for " .. Config.LeaderName .. " room...")
+                            markProgress("waiting_leader_room")
                         end
                     else
-                        setStatus("Waiting for " .. Config.LeaderName .. " room...")
-                        markProgress("waiting_leader_room")
+                        if Config.AutoSubTeamCycle and not RuntimeState.SubUnequippedForRaid2 then
+                            unequipSubTeam(true)
+                        end
+                        if pid == nil and (os.clock() - RuntimeState.PartyCreatedAt) > 15 then
+                            RuntimeState.InActiveParty = false
+                        end
+                        setStatus("In lobby (no units) -> Waiting for Start...")
                     end
                 else
                     setStatus("In Raid with " .. Config.LeaderName .. " (Auto Raid ON)")
