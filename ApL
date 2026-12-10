@@ -226,6 +226,7 @@ local function getDefaultConfig()
         UIScale = 1.25,
         ToggleKeybind = "RightShift",
         ShowMobileButton = true,
+        AutoHoldUI = false,
 
         -- Simple Raid Mode: "None" | "AutoCreateLeader" | "AutoJoinLeader" | "SoloRaid"
         RaidMode = "None",
@@ -771,10 +772,24 @@ buildMainUI = function()
     uiScale.Parent = MainWin
 
     local function toggleMainWindow()
+        if Config.AutoHoldUI and not Config.Paused then
+            MainWin.Visible = true
+            return
+        end
         local pop = ScreenGui:FindFirstChild("APL_PopupDrop")
         if pop then pop:Destroy() end
         MainWin.Visible = not MainWin.Visible
     end
+
+    -- Auto Hold UI loop: keeps MainWin visible when enabled
+    task.spawn(function()
+        while isAlive() and ScreenGui.Parent == ScreenGui do
+            if Config.AutoHoldUI and not Config.Paused and MainWin and MainWin.Parent and not MainWin.Visible then
+                MainWin.Visible = true
+            end
+            task.wait(0.35)
+        end
+    end)
 
     local MobileBtn = Instance.new("TextButton")
     MobileBtn.Size = UDim2.fromOffset(48, 48)
@@ -1380,6 +1395,10 @@ buildMainUI = function()
             Config.UIScale = pct / 100
             Tween(uiScale, { Scale = effectiveScale(Config.UIScale) }, 0.14)
             scaleBtn.Text = tostring(pct) .. "%"
+        end)
+        MakeToggle(card, ord, "Auto Hold UI (Keep Open)", Config.AutoHoldUI == true, function(v)
+            Config.AutoHoldUI = v
+            if v then MainWin.Visible = true end
         end)
         MakeToggle(card, ord, "Show Mobile Floating Button (APL)", Config.ShowMobileButton ~= false, function(v)
             Config.ShowMobileButton = v MobileBtn.Visible = v
