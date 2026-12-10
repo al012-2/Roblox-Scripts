@@ -326,7 +326,12 @@ local function getProfilePath(name) return ConfigFolder .. "/" .. sanitizeProfil
 
 local function saveConfigProfile()
     if not writefile then return false end
-    local ok, encoded = pcall(function() return HttpService:JSONEncode(Config) end)
+    local ok, encoded = pcall(function()
+        local copy = {}
+        for k, v in pairs(Config) do copy[k] = v end
+        copy._owner = LocalPlayer.Name -- this config belongs to this account only
+        return HttpService:JSONEncode(copy)
+    end)
     if not (ok and encoded) then return false end
     return pcall(writefile, getProfilePath(ACCOUNT_PROFILE), encoded)
 end
@@ -340,6 +345,7 @@ local function loadConfigProfile(name)
     if not (okR and type(raw) == "string") then return false end
     local okD, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
     if not (okD and type(decoded) == "table") then return false end
+    if decoded._owner ~= nil and decoded._owner ~= LocalPlayer.Name then return false end -- never use another account's file
     local def = getDefaultConfig()
     for k, v in pairs(def) do
         Config[k] = (decoded[k] ~= nil and type(decoded[k]) == type(v)) and decoded[k] or v
@@ -347,8 +353,88 @@ local function loadConfigProfile(name)
     return true
 end
 
-loadConfigProfile(ACCOUNT_PROFILE)
+local loadedExisting = loadConfigProfile(ACCOUNT_PROFILE)
 Config.Paused = false
+if not loadedExisting then saveConfigProfile() end -- first run on this account: create its own config right away
+
+-- ==================== Share Settings (export / import a code) ====================
+-- Settings that always stay specific to this account and are never exported / overwritten by an import
+local ACCOUNT_ONLY = {
+    Paused = true, SavedSubTeam = true, RaidMode = true,
+    UIScale = true, UIOpacity = true, ToggleKeybind = true,
+    ShowMobileButton = true, StartHidden = true, StartHiddenButton = true,
+}
+
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function b64enc(data)
+    local out = {}
+    for i = 1, #data, 3 do
+        local a, b, c = data:byte(i, i + 2)
+        local n = bit32.lshift(a, 16) + bit32.lshift(b or 0, 8) + (c or 0)
+        local i1 = bit32.band(bit32.rshift(n, 18), 63)
+        local i2 = bit32.band(bit32.rshift(n, 12), 63)
+        local i3 = bit32.band(bit32.rshift(n, 6), 63)
+        local i4 = bit32.band(n, 63)
+        out[#out + 1] = B64:sub(i1 + 1, i1 + 1) .. B64:sub(i2 + 1, i2 + 1)
+            .. (b and B64:sub(i3 + 1, i3 + 1) or "=") .. (c and B64:sub(i4 + 1, i4 + 1) or "=")
+    end
+    return table.concat(out)
+end
+local function b64dec(str)
+    str = str:gsub("[^%w%+/=]", "")
+    local function val(ch)
+        if ch == "" or ch == "=" then return nil end
+        local pos = B64:find(ch, 1, true)
+        return pos and (pos - 1) or nil
+    end
+    local out = {}
+    for i = 1, #str, 4 do
+        local n1, n2 = val(str:sub(i, i)), val(str:sub(i + 1, i + 1))
+        local n3, n4 = val(str:sub(i + 2, i + 2)), val(str:sub(i + 3, i + 3))
+        if not n1 or not n2 then return nil end
+        local n = bit32.lshift(n1, 18) + bit32.lshift(n2, 12) + bit32.lshift(n3 or 0, 6) + (n4 or 0)
+        out[#out + 1] = string.char(bit32.band(bit32.rshift(n, 16), 255))
+        if n3 then out[#out + 1] = string.char(bit32.band(bit32.rshift(n, 8), 255)) end
+        if n4 then out[#out + 1] = string.char(bit32.band(n, 255)) end
+    end
+    return table.concat(out)
+end
+
+local function buildShareCode()
+    local payload = {}
+    for k, v in pairs(Config) do
+        if not ACCOUNT_ONLY[k] then payload[k] = v end
+    end
+    local ok, json = pcall(function() return HttpService:JSONEncode(payload) end)
+    if not (ok and json) then return nil end
+    return "APL1:" .. b64enc(json)
+end
+
+-- Replaces this account's settings with the shared ones (account-only fields are kept), then auto-saves
+local function applyShareCode(code)
+    code = tostring(code or ""):gsub("%s+", "")
+    local body = code:match("^APL1:(.+)$")
+    if not body then return false, "Invalid code (it must start with APL1:)" end
+    local json = b64dec(body)
+    if not json or json == "" then return false, "Corrupted code" end
+    local ok, decoded = pcall(function() return HttpService:JSONDecode(json) end)
+    if not (ok and type(decoded) == "table") then return false, "Corrupted code" end
+
+    local def, n = getDefaultConfig(), 0
+    for k, v in pairs(def) do
+        if not ACCOUNT_ONLY[k] and decoded[k] ~= nil and type(decoded[k]) == type(v) then
+            Config[k] = decoded[k]
+            n += 1
+        end
+    end
+    RuntimeState.StoryActive, RuntimeState.RushActive, RuntimeState.RushAutoOff = false, false, false
+    saveConfigProfile()
+    pcall(function()
+        SettingRemote:FireServer("auto", Config.GameAutoBattle)
+        SettingRemote:FireServer("speed", Config.BattleSpeed)
+    end)
+    return true, n
+end
 
 -- Heartbeat writer
 task.spawn(function()
@@ -733,6 +819,7 @@ local function Tween(obj, props, dur)
 end
 
 local buildMainUI
+local uiFirstBuild = true
 local function rebuildUI()
     clearUiConnections()
     if guiRoot:FindFirstChild(GUI_NAME) then guiRoot:FindFirstChild(GUI_NAME):Destroy() end
@@ -800,10 +887,11 @@ buildMainUI = function()
     AddStroke(MobileBtn, TH.Gold, 1.6, 0.25)
 
     -- Auto Hold UI: after a crash/restart the game UI stays clean, the hub is hidden until you reveal it
-    if Config.StartHidden ~= false then
+    if uiFirstBuild and Config.StartHidden ~= false then
         MainWin.Visible = false
         if Config.StartHiddenButton ~= false then MobileBtn.Visible = false end
     end
+    uiFirstBuild = false
 
     do
         local dragging, moved, startPos, startInput
@@ -1210,7 +1298,7 @@ buildMainUI = function()
     CreateTabBtn("Bosses",  "Boss Modes")
     CreateTabBtn("Combat",  "Combat & Roll")
     CreateTabBtn("Loot",    "Claims & Loot")
-    CreateTabBtn("Configs", "UI & Keys")
+    CreateTabBtn("Configs", "Config & UI")
 
     local RaidPage    = CreatePage("Raid")
     local StoryPage   = CreatePage("Story")
@@ -1486,6 +1574,83 @@ buildMainUI = function()
                 toggleMainWindow()
             end
         end))
+    end
+
+    -- ==================== 7. Account Config & Share ====================
+    do
+        local card, ord = MakeCard(ConfigsPage, "Account Config (Auto-Save) & Share")
+
+        local info = Instance.new("TextLabel")
+        info.LayoutOrder = ord()
+        info.Size = UDim2.new(1, 0, 0, 44)
+        info.BackgroundTransparency = 1
+        info.Font = TH.SubFont
+        info.TextSize = 11
+        info.TextColor3 = TH.Muted
+        info.TextWrapped = true
+        info.TextXAlignment = Enum.TextXAlignment.Left
+        info.TextYAlignment = Enum.TextYAlignment.Top
+        info.Text = "This account's own config: " .. ACCOUNT_PROFILE .. ".json\nSaved automatically on every change. It only works for " .. LocalPlayer.Name .. "; a new account gets its own config on first run."
+        info.Parent = card
+
+        local codeBox = Instance.new("TextBox")
+        codeBox.LayoutOrder = ord()
+        codeBox.Size = UDim2.new(1, 0, 0, 56)
+        codeBox.BackgroundColor3 = TH.Main
+        codeBox.BackgroundTransparency = TH.ItemTrans
+        codeBox.Font = TH.SubFont
+        codeBox.TextSize = 11
+        codeBox.TextColor3 = TH.Text
+        codeBox.PlaceholderText = "Paste a shared settings code here (APL1:...)"
+        codeBox.PlaceholderColor3 = TH.Muted
+        codeBox.ClearTextOnFocus = false
+        codeBox.MultiLine = true
+        codeBox.TextWrapped = true
+        codeBox.TextXAlignment = Enum.TextXAlignment.Left
+        codeBox.TextYAlignment = Enum.TextYAlignment.Top
+        codeBox.Text = ""
+        codeBox.Parent = card
+        AddCorner(codeBox, 8)
+        AddStroke(codeBox, TH.Border, 1, 0.35)
+
+        MakeActionBtn(card, ord, "Export My Settings (Copy Code)", TH.Green, function()
+            local code = buildShareCode()
+            if not code then setStatus("Could not build the settings code") return end
+            codeBox.Text = code
+            local clip = setclipboard or toclipboard or (syn and syn.write_clipboard)
+            if clip and pcall(clip, code) then
+                setStatus("Settings code copied to clipboard - send it to your other account")
+            else
+                setStatus("Code is in the box - copy it manually")
+            end
+        end)
+
+        local pending = false
+        MakeActionBtn(card, ord, "Import Settings (Replaces This Account's Config)", TH.Cyan, function(btn)
+            if not pending then
+                pending = true
+                btn.Text = "Tap again to REPLACE this account's settings"
+                btn.TextColor3 = TH.Red
+                task.delay(5, function()
+                    pending = false
+                    if btn and btn.Parent then
+                        btn.Text = "Import Settings (Replaces This Account's Config)"
+                        btn.TextColor3 = TH.Cyan
+                    end
+                end)
+                return
+            end
+            pending = false
+            local ok, info2 = applyShareCode(codeBox.Text)
+            if ok then
+                rebuildUI()
+                setStatus("Imported " .. tostring(info2) .. " settings and saved to " .. ACCOUNT_PROFILE)
+            else
+                btn.Text = "Import Settings (Replaces This Account's Config)"
+                btn.TextColor3 = TH.Cyan
+                setStatus(tostring(info2))
+            end
+        end)
     end
 
     SetActiveTab("Raid")
