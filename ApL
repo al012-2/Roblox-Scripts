@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (Lobby Unequip + Rush Priority + Auto Hold UI)
+-- Anime Pixel Legends | Fast AFK Raid Hub (Lobby Unequip + Rush Priority + Gear/Pet/Crest)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -65,6 +65,8 @@ local ReviveFunc = Remotes:WaitForChild("Revive")
 local ClaimFunc = Remotes:WaitForChild("Claim")
 local GuildFunc = Remotes:WaitForChild("Guild")
 local PetFunc = Remotes:WaitForChild("Pet", 10)
+local GearFunc = Remotes:WaitForChild("Gear", 10)
+local CrestFunc = Remotes:WaitForChild("Crest", 10)
 local RollFunc = Remotes:WaitForChild("Roll", 10)
 local PartyEv = Remotes:WaitForChild("Party", 10)
 
@@ -236,8 +238,8 @@ local function getDefaultConfig()
         UIOpacity = 1.0,
         ToggleKeybind = "RightShift",
         ShowMobileButton = true,
-        StartHidden = true,       -- Auto Hold UI: hub window starts hidden after every (re)start
-        StartHiddenButton = true, -- ...and the floating APL button too
+        StartHidden = true,
+        StartHiddenButton = true,
 
         -- Simple Raid Mode: "None" | "AutoCreateLeader" | "AutoJoinLeader" | "SoloRaid"
         RaidMode = "None",
@@ -288,10 +290,16 @@ local function getDefaultConfig()
         ReviveSessionLimit = 5,
         ActionDelay = 1.0,
 
-        -- Claims
+        -- Claims, Gear, Pet & Crest
         AutoClaimAll = false,
         AutoOpenLootBags = false,
         AutoHatchBeastEggs = false,
+        AutoSellTrashGear = false,
+        GearKeepMinRarity = "Secret",
+        AutoLimitBreakGear = false,
+        AutoReforgeGear = false,
+        AutoEquipBestPet = false,
+        AutoRollCrests = false,
     }
 end
 
@@ -920,7 +928,6 @@ buildMainUI = function()
     AddCorner(MobileBtn, 14)
     AddStroke(MobileBtn, TH.Gold, 1.6, 0.25)
 
-    -- Auto Hold UI: after a crash/restart the game UI stays clean, the hub is hidden until you reveal it
     if uiFirstBuild and Config.StartHidden ~= false then
         MainWin.Visible = false
         if Config.StartHiddenButton ~= false then MobileBtn.Visible = false end
@@ -1330,7 +1337,7 @@ buildMainUI = function()
     CreateTabBtn("Story",   "Story Mode")
     CreateTabBtn("Bosses",  "Boss Modes")
     CreateTabBtn("Combat",  "Combat & Roll")
-    CreateTabBtn("Loot",    "Claims & Loot")
+    CreateTabBtn("Loot",    "Gear & Loot")
     CreateTabBtn("Configs", "Config & UI")
 
     local RaidPage    = CreatePage("Raid")
@@ -1560,13 +1567,21 @@ buildMainUI = function()
         MakeChoiceRow(card, ord, "Roll Mode", { "normal", "free" }, tostring(Config.RollMode), function(v) Config.RollMode = tostring(v) end)
     end
 
-    -- ==================== 5. Claims & Loot Tab ====================
+    -- ==================== 5. Gear, Pet, Crest & Claims Tab ====================
     do
         local card, ord = MakeCard(LootPage, "Auto Claims")
         MakeToggle(card, ord, "Auto Claim Daily, Quests & Index", Config.AutoClaimAll, function(v) Config.AutoClaimAll = v end)
         MakeToggle(card, ord, "Auto Open World & Guild Loot Bags", Config.AutoOpenLootBags, function(v) Config.AutoOpenLootBags = v end)
-        MakeToggle(card, ord, "Auto Hatch Beast Eggs", Config.AutoHatchBeastEggs, function(v) Config.AutoHatchBeastEggs = v end)
         MakeActionBtn(card, ord, "Equip Saved Team Manually", TH.Green, function() equipSavedTeam(false) end)
+
+        local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest")
+        MakeToggle(gCard, gOrd, "Auto Sell Trash Gear (When Bag Full)", Config.AutoSellTrashGear, function(v) Config.AutoSellTrashGear = v end)
+        MakeChoiceRow(gCard, gOrd, "Keep Gear", { "Mythic", "Secret" }, Config.GearKeepMinRarity, function(v) Config.GearKeepMinRarity = v end)
+        MakeToggle(gCard, gOrd, "Auto Limit Break Gear", Config.AutoLimitBreakGear, function(v) Config.AutoLimitBreakGear = v end)
+        MakeToggle(gCard, gOrd, "Auto Reforge Gear (Spare Ore)", Config.AutoReforgeGear, function(v) Config.AutoReforgeGear = v end)
+        MakeToggle(gCard, gOrd, "Auto Hatch Beast Eggs", Config.AutoHatchBeastEggs, function(v) Config.AutoHatchBeastEggs = v end)
+        MakeToggle(gCard, gOrd, "Auto Equip Best Pet", Config.AutoEquipBestPet, function(v) Config.AutoEquipBestPet = v end)
+        MakeToggle(gCard, gOrd, "Auto Roll Crests (Smart Pity)", Config.AutoRollCrests, function(v) Config.AutoRollCrests = v end)
     end
 
     -- ==================== 6. UI & Keys Tab ====================
@@ -1894,13 +1909,11 @@ task.spawn(function()
                     local cdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
                     local cdReady = (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec
 
-                    -- Trigger priority switch if cooldown is ready
                     if Config.RushPriorityOverRaid and cdReady and not RuntimeState.RushActive and not RuntimeState.WantBossRush then
                         RuntimeState.WantBossRush = true
                         markProgress("rush_priority_triggered")
                     end
 
-                    -- Run Boss Rush only when not inside a Raid fight
                     if not RuntimeState.WasInRaidFight and (not Config.RushPriorityOverRaid or RuntimeState.WantBossRush or RuntimeState.RushActive) then
                         local nextIdx = ((d.rush and d.rush[Config.RushId]) or 0) + 1
                         local rec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, math.min(nextIdx, #rushInfo.bosses))) or 0
@@ -1935,7 +1948,6 @@ task.spawn(function()
                                 markProgress("rush_start_" .. nextIdx)
                             end
                         else
-                            -- Account too weak for Boss 1 -> skip Rush and return to Raid
                             RuntimeState.WantBossRush = false
                             RuntimeState.LastRushRunAt = os.time()
                             markProgress("rush_power_wait")
@@ -2017,13 +2029,44 @@ task.spawn(function()
                 end
             end
             if Config.AutoOpenLootBags then safeInvoke(WorldBossFunc, "openbag") safeInvoke(GuildFunc, "openbag") end
+        end
+        task.wait(15)
+    end
+end)
+
+-- 5) Gear, Pet & Crest Loop
+task.spawn(function()
+    while isAlive() do
+        if not Config.Paused then
+            -- Pet: Hatch Beast Eggs
             if Config.AutoHatchBeastEggs and PetFunc then
                 for _ = 1, 10 do
                     local res = safeInvoke(PetFunc, "beast", 1, nil)
-                    if res and res.ok then markProgress("beast_egg") task.wait(1) else break end
+                    if res and res.ok then
+                        markProgress("beast_egg")
+                        task.wait(0.8)
+                    else
+                        break
+                    end
                 end
             end
+
+            -- Gear & Crest hooks (ready to fill with exact SimpleSpy args)
+            if GearFunc then
+                if Config.AutoSellTrashGear then
+                    -- safeInvoke(GearFunc, "sellTrash", Config.GearKeepMinRarity)
+                end
+                if Config.AutoLimitBreakGear then
+                    -- safeInvoke(GearFunc, "limitBreak", itemId)
+                end
+                if Config.AutoReforgeGear then
+                    -- safeInvoke(GearFunc, "reforge", itemId)
+                end
+            end
+            if Config.AutoRollCrests and CrestFunc then
+                -- safeInvoke(CrestFunc, "roll", targetCharId)
+            end
         end
-        task.wait(15)
+        task.wait(10)
     end
 end)
