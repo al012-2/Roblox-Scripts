@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (v8: Anti-Premature Leave + Stable Party Sync)
+-- Anime Pixel Legends | Fast AFK Raid Hub (v9: Fallback Random Unit for Empty Team + Raid Join Recovery)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -963,6 +963,23 @@ local function readCurrentTeamKeys()
     return nil
 end
 
+local function equipAnyFallbackUnit(silent)
+    if readCurrentTeamKeys() then return true end
+    local d = getPlayerData()
+    if type(d.owned) ~= "table" then return false end
+    for charKey in pairs(d.owned) do
+        if type(charKey) == "string" and charKey ~= "" then
+            pcall(function() SetTeamRemote:FireServer({ charKey }) end)
+            task.wait(0.25)
+            if readCurrentTeamKeys() then
+                if not silent then setStatus("Equipped fallback unit: " .. charKey) end
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local function snapshotTeamIfEquipped()
     if RuntimeState.UsingBestTeam then return end
     local cur = readCurrentTeamKeys()
@@ -1030,8 +1047,7 @@ equipSelectedTeamPreset = function(silent, force)
     local slot = math.clamp(tonumber(Config.SelectedTeamSlot) or 1, 1, 3)
     local targetTeam = getPresetTeamForSlot(slot)
     if not targetTeam or #targetTeam == 0 then
-        if not silent then setStatus("Team " .. tostring(slot) .. " is empty") end
-        return false
+        return equipAnyFallbackUnit(silent)
     end
 
     local cur = readCurrentTeamKeys()
@@ -1065,32 +1081,30 @@ equipSelectedTeamPreset = function(silent, force)
             return true
         end
     end
-    return false
+    return equipAnyFallbackUnit(silent)
 end
 
 local function equipSavedTeam(silent)
     if Config.AutoSelectedTeamPreset then
         return equipSelectedTeamPreset(silent, false)
     end
-    if type(Config.SavedSubTeam) ~= "table" or #Config.SavedSubTeam == 0 then
-        if not silent then setStatus("No saved team to equip") end
-        return false
-    end
-    if readCurrentTeamKeys() then
-        RuntimeState.SubUnequippedForRaid2 = false
-        return true
-    end
-    RuntimeState.LastTeamAction = os.clock()
-    for _ = 1, 2 do
-        pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
-        task.wait(0.35)
+    if type(Config.SavedSubTeam) == "table" and #Config.SavedSubTeam > 0 then
         if readCurrentTeamKeys() then
             RuntimeState.SubUnequippedForRaid2 = false
-            if not silent then setStatus("Equipped team") end
             return true
         end
+        RuntimeState.LastTeamAction = os.clock()
+        for _ = 1, 2 do
+            pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
+            task.wait(0.35)
+            if readCurrentTeamKeys() then
+                RuntimeState.SubUnequippedForRaid2 = false
+                if not silent then setStatus("Equipped team") end
+                return true
+            end
+        end
     end
-    return false
+    return equipAnyFallbackUnit(silent)
 end
 
 unequipTeamForActiveRaid = function(silent)
@@ -2641,6 +2655,10 @@ task.spawn(function()
             keepGameRaidAutoOn()
             local inFight, resultOpen = isRaidUiActive()
 
+            if not inFight and not readCurrentTeamKeys() then
+                equipAnyFallbackUnit(true)
+            end
+
             if Config.AutoSelectedTeamPreset then
                 if inFight then
                     if not RuntimeState.UnequippedForCurrentRaid then
@@ -2841,6 +2859,9 @@ task.spawn(function()
     while isAlive() do
         if not Config.Paused and Config.RaidMode == "AutoJoinLeader" and not RuntimeState.InActiveParty
             and not RuntimeState.WasInRaidFight and Players:FindFirstChild(Config.LeaderName) then
+            if not readCurrentTeamKeys() then
+                equipAnyFallbackUnit(true)
+            end
             local pid = findLeaderPartyId(Config.LeaderName)
             if pid then
                 setStatus("Joining " .. Config.LeaderName .. "...")
