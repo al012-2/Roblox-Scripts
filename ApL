@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (v4: Anti-Stuck Rush/WB + Fast Join + Smart Auto-Equip)
+-- Anime Pixel Legends | Fast AFK Raid Hub (Team 1/2/3 Toggle + Clean Raid Unequip)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -391,6 +391,11 @@ local function getDefaultConfig()
         AutoVoteLeaderPet = true,
         LobbyWait = 20,
 
+        -- Team 1 / 2 / 3 Toggle + Clean Raid Unequip
+        AutoSelectedTeamPreset = false,
+        SelectedTeamSlot = 1, -- 1 | 2 | 3
+        TeamSlotPresets = { [1] = {}, [2] = {}, [3] = {} },
+
         -- Smart Auto-Equip & Anti-Overlap
         SmartAutoEquip = true,
         LeaderOnlyAutoEquip = true,
@@ -461,6 +466,7 @@ local RuntimeState = {
     RaidRoundCount = 0,
     WasInRaidFight = false,
     SubUnequippedForRaid2 = false,
+    UnequippedForCurrentRaid = false,
     LastTeamAction = 0,
     LastProgressAt = os.time(),
     LastReason = "startup",
@@ -535,6 +541,9 @@ local function loadConfigProfile(name)
     for k, v in pairs(def) do
         Config[k] = (decoded[k] ~= nil and type(decoded[k]) == type(v)) and decoded[k] or v
     end
+    if type(Config.TeamSlotPresets) ~= "table" then
+        Config.TeamSlotPresets = { [1] = {}, [2] = {}, [3] = {} }
+    end
     return true
 end
 
@@ -544,7 +553,7 @@ if not loadedExisting then saveConfigProfile() end
 
 -- ==================== Share Settings ====================
 local ACCOUNT_ONLY = {
-    Paused = true, SavedSubTeam = true, RaidMode = true,
+    Paused = true, SavedSubTeam = true, TeamSlotPresets = true, RaidMode = true,
     UIScale = true, UIOpacity = true, ToggleKeybind = true,
     ShowMobileButton = true, StartHidden = true, StartHiddenButton = true,
 }
@@ -770,6 +779,7 @@ local function leaveRaidNow()
     RuntimeState.FightStartedAt = 0
     RuntimeState.RaidRoundCount = 0
     RuntimeState.SubUnequippedForRaid2 = false
+    RuntimeState.UnequippedForCurrentRaid = false
     keepGameRaidAutoOn()
     safeInvoke(RaidRemote, "leave", nil, nil)
     if cachedUi.leaveRaid and isEffectivelyVisible(cachedUi.leaveRaid) and cachedUi.leaveRaid:IsA("GuiButton") then
@@ -798,6 +808,7 @@ local function pressLeaveRaidButton()
     RuntimeState.FightStartedAt = 0
     RuntimeState.RaidRoundCount = 0
     RuntimeState.SubUnequippedForRaid2 = false
+    RuntimeState.UnequippedForCurrentRaid = false
     keepGameRaidAutoOn()
 
     safeInvoke(RaidRemote, "leave", nil, nil)
@@ -888,12 +899,103 @@ local function snapshotTeamIfEquipped()
     local cur = readCurrentTeamKeys()
     if cur and #cur > 0 then
         Config.SavedSubTeam = cur
+        local slot = math.clamp(tonumber(Config.SelectedTeamSlot) or 1, 1, 3)
+        Config.TeamSlotPresets = Config.TeamSlotPresets or {}
+        if type(Config.TeamSlotPresets[slot]) ~= "table" or #Config.TeamSlotPresets[slot] == 0 then
+            Config.TeamSlotPresets[slot] = cur
+        end
         saveConfigProfile()
     end
 end
 snapshotTeamIfEquipped()
 
+local function saveCurrentTeamToSlot(slotNum)
+    local cur = readCurrentTeamKeys()
+    if not cur or #cur == 0 then
+        setStatus("No equipped team to save to Team " .. tostring(slotNum))
+        return false
+    end
+    local s = math.clamp(tonumber(slotNum) or 1, 1, 3)
+    Config.TeamSlotPresets = Config.TeamSlotPresets or {}
+    local copy = {}
+    for i, v in ipairs(cur) do copy[i] = v end
+    Config.TeamSlotPresets[s] = copy
+    Config.SavedSubTeam = copy
+    saveConfigProfile()
+    setStatus("Saved Team " .. tostring(s) .. " (" .. tostring(#copy) .. " units)")
+    return true
+end
+
+local function getPresetTeamForSlot(slotNum)
+    local s = math.clamp(tonumber(slotNum) or 1, 1, 3)
+    local d = getPlayerData()
+    for _, tblName in ipairs({ "teams", "teamPresets", "presets", "savedTeams" }) do
+        local bag = d[tblName]
+        if type(bag) == "table" then
+            local entry = bag[s] or bag[tostring(s)]
+            local arr = (type(entry) == "table" and type(entry.team) == "table") and entry.team or entry
+            if type(arr) == "table" and #arr > 0 then
+                local copy = {}
+                for i, v in ipairs(arr) do copy[i] = v end
+                return copy
+            end
+        end
+    end
+    if type(Config.TeamSlotPresets) == "table" and type(Config.TeamSlotPresets[s]) == "table" and #Config.TeamSlotPresets[s] > 0 then
+        local copy = {}
+        for i, v in ipairs(Config.TeamSlotPresets[s]) do copy[i] = v end
+        return copy
+    end
+    if type(Config.SavedSubTeam) == "table" and #Config.SavedSubTeam > 0 then
+        local copy = {}
+        for i, v in ipairs(Config.SavedSubTeam) do copy[i] = v end
+        return copy
+    end
+    return nil
+end
+
+local function equipSelectedTeamPreset(silent, force)
+    local slot = math.clamp(tonumber(Config.SelectedTeamSlot) or 1, 1, 3)
+    local targetTeam = getPresetTeamForSlot(slot)
+    if not targetTeam or #targetTeam == 0 then
+        if not silent then setStatus("Team " .. tostring(slot) .. " is empty") end
+        return false
+    end
+
+    local cur = readCurrentTeamKeys()
+    if not force and cur and #cur == #targetTeam then
+        local same = true
+        for i = 1, #targetTeam do
+            if cur[i] ~= targetTeam[i] then same = false break end
+        end
+        if same then
+            RuntimeState.SubUnequippedForRaid2 = false
+            RuntimeState.UnequippedForCurrentRaid = false
+            return true
+        end
+    end
+
+    RuntimeState.LastTeamAction = os.clock()
+    for _ = 1, 2 do
+        pcall(function() SetTeamRemote:FireServer(targetTeam) end)
+        task.wait(0.35)
+        local after = readCurrentTeamKeys()
+        if after and #after > 0 then
+            RuntimeState.SubUnequippedForRaid2 = false
+            RuntimeState.UnequippedForCurrentRaid = false
+            if not silent then
+                setStatus("Equipped Team " .. tostring(slot) .. " (" .. tostring(#after) .. " units)")
+            end
+            return true
+        end
+    end
+    return false
+end
+
 local function equipSavedTeam(silent)
+    if Config.AutoSelectedTeamPreset then
+        return equipSelectedTeamPreset(silent, false)
+    end
     if type(Config.SavedSubTeam) ~= "table" or #Config.SavedSubTeam == 0 then
         if not silent then setStatus("No saved team to equip") end
         return false
@@ -911,6 +1013,23 @@ local function equipSavedTeam(silent)
             if not silent then setStatus("Equipped team") end
             return true
         end
+    end
+    return false
+end
+
+local function unequipTeamForActiveRaid(silent)
+    if RuntimeState.UnequippedForCurrentRaid then
+        if not readCurrentTeamKeys() then return true end
+    end
+    snapshotTeamIfEquipped()
+    RuntimeState.LastTeamAction = os.clock()
+    pcall(function() SetTeamRemote:FireServer({}) end)
+    task.wait(0.35)
+    if not readCurrentTeamKeys() then
+        RuntimeState.UnequippedForCurrentRaid = true
+        RuntimeState.SubUnequippedForRaid2 = true
+        if not silent then setStatus("Unequipped team inside Raid") end
+        return true
     end
     return false
 end
@@ -1778,6 +1897,7 @@ buildMainUI = function()
                 setStatus("Auto Create Leader ON (Auto Raid ON)")
             elseif newMode == "AutoJoinLeader" then
                 RuntimeState.SubUnequippedForRaid2 = false
+                RuntimeState.UnequippedForCurrentRaid = false
                 RuntimeState.RaidRoundCount = 0
                 RuntimeState.InActiveParty = false
                 keepGameRaidAutoOn()
@@ -1804,6 +1924,33 @@ buildMainUI = function()
 
         setSoloVis = MakeToggle(modeCard, mOrd, "Solo Raid (Enter Alone)", Config.RaidMode == "SoloRaid", function(v)
             setRaidMode(v and "SoloRaid" or "None")
+        end)
+
+        local teamSlotCard, tsOrd = MakeCard(RaidPage, "Team 1 / 2 / 3 Toggle (Unequip Inside Raid)")
+        MakeToggle(teamSlotCard, tsOrd, "Enable Selected Team (Unequip When In Raid)", Config.AutoSelectedTeamPreset == true, function(v)
+            Config.AutoSelectedTeamPreset = v
+            RuntimeState.UnequippedForCurrentRaid = false
+            if v then
+                local inFight = select(1, isRaidUiActive())
+                if inFight then
+                    unequipTeamForActiveRaid(false)
+                else
+                    equipSelectedTeamPreset(false, true)
+                end
+            end
+        end)
+        MakeChoiceRow(teamSlotCard, tsOrd, "Team Slot", { "Team 1", "Team 2", "Team 3" }, "Team " .. tostring(Config.SelectedTeamSlot or 1), function(v)
+            local s = tonumber(v:match("%d+")) or 1
+            Config.SelectedTeamSlot = s
+            if Config.AutoSelectedTeamPreset then
+                local inFight = select(1, isRaidUiActive())
+                if not inFight then
+                    equipSelectedTeamPreset(false, true)
+                end
+            end
+        end)
+        MakeActionBtn(teamSlotCard, tsOrd, "Save Current Team to Selected Slot", TH.Green, function()
+            saveCurrentTeamToSlot(Config.SelectedTeamSlot)
         end)
 
         local monCard, monOrd = MakeCard(RaidPage, "Party Monitor (Live)")
@@ -2255,6 +2402,17 @@ task.spawn(function()
             keepGameRaidAutoOn()
             local inFight, resultOpen = isRaidUiActive()
 
+            -- Clean team behavior when Selected Team Preset toggle is enabled
+            if Config.AutoSelectedTeamPreset then
+                if inFight then
+                    if not RuntimeState.UnequippedForCurrentRaid then
+                        unequipTeamForActiveRaid(true)
+                    end
+                elseif not resultOpen and not RuntimeState.InActiveParty then
+                    equipSelectedTeamPreset(true, false)
+                end
+            end
+
             -- Priority: Pause/Leave Raid when Boss Rush is ACTUALLY running (with hard unstuck timeout)
             if Config.AutoBossRush and Config.RushPriorityOverRaid and RuntimeState.RushActive then
                 local rushMax = tonumber(Config.RushMaxSeconds) or 45
@@ -2272,7 +2430,7 @@ task.spawn(function()
                     task.wait(2.0)
                     continue
                 end
-            elseif not Config.RushActive then
+            elseif not RuntimeState.RushActive then
                 RuntimeState.WantBossRush = false
                 RuntimeState.PriorityWaitStartedAt = 0
             end
@@ -2285,7 +2443,9 @@ task.spawn(function()
                 dropConfirmCount = 0
                 leaderStuckSince = 0
                 markProgress("raid_round_" .. tostring(RuntimeState.RaidRoundCount))
-                if Config.RaidMode == "AutoJoinLeader" then
+                if Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
+                    unequipTeamForActiveRaid(true)
+                elseif Config.RaidMode == "AutoJoinLeader" then
                     snapshotTeamIfEquipped()
                 end
                 if RuntimeState.LastVoteRound ~= RuntimeState.RaidRoundCount then
@@ -2299,11 +2459,15 @@ task.spawn(function()
             elseif RuntimeState.WasInRaidFight and not inFight then
                 RuntimeState.WasInRaidFight = false
                 RuntimeState.FightStartedAt = 0
+                RuntimeState.UnequippedForCurrentRaid = false
                 dropConfirmCount = 0
                 markProgress("raid_ended_" .. tostring(RuntimeState.RaidRoundCount))
+                if Config.AutoSelectedTeamPreset then
+                    equipSelectedTeamPreset(true, true)
+                end
             end
 
-            if Config.RaidMode == "AutoJoinLeader" and Config.AutoSubTeamCycle then
+            if Config.RaidMode == "AutoJoinLeader" and Config.AutoSubTeamCycle and not Config.AutoSelectedTeamPreset then
                 if not inFight and not resultOpen and not RuntimeState.InActiveParty and RuntimeState.RaidRoundCount == 0 then
                     equipSavedTeam(true)
                 elseif (resultOpen or not inFight) and RuntimeState.RaidRoundCount >= 1 and not RuntimeState.SubUnequippedForRaid2 and (os.clock() - RuntimeState.LastTeamAction) > 4 then
@@ -2353,7 +2517,6 @@ task.spawn(function()
                             RuntimeState.InActiveParty = false
                         end
 
-                        -- Leader anti-stuck: if not in fight and stuck waiting/creating for > 20s, reset room and start fresh
                         if not inFight and not RuntimeState.RushActive then
                             if leaderStuckSince == 0 then leaderStuckSince = os.clock() end
                             if (os.clock() - leaderStuckSince) > 20 then
@@ -2434,7 +2597,7 @@ task.spawn(function()
     end
 end)
 
--- 1b) Fast Join Loop (members): polls the room list quickly so the leader's lobby is never missed
+-- 1b) Fast Join Loop (members)
 task.spawn(function()
     local lastDbg = 0
     while isAlive() do
@@ -2465,7 +2628,7 @@ task.spawn(function()
     end
 end)
 
--- 2) Story / Boss Rush / World Boss Loop (Strict Anti-Stuck so Leader never blocks Raid)
+-- 2) Story / Boss Rush / World Boss Loop
 task.spawn(function()
     while isAlive() do
         if not Config.Paused then
@@ -2477,7 +2640,6 @@ task.spawn(function()
             end
             if Config.AutoBossRush and RuntimeState.RushActive then refreshCachedGuis(2) end
 
-            -- World Boss with strict timeout so it never holds the leader forever
             if Config.AutoWorldBoss then
                 if RuntimeState.LastWbAt == 0 or (os.time() - RuntimeState.LastWbAt) >= 45 then
                     local wb = safeInvoke(WorldBossFunc, "view")
@@ -2508,7 +2670,6 @@ task.spawn(function()
                     local cdReady = (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec
                     local rushMax = tonumber(Config.RushMaxSeconds) or 45
 
-                    -- If in RaidMode and RushPriorityOverRaid is ON, only trigger if Rush actually starts cleanly within 8s
                     if Config.RushPriorityOverRaid and cdReady and not RuntimeState.RushActive and not RuntimeState.WantBossRush then
                         RuntimeState.WantBossRush = true
                         RuntimeState.PriorityWaitStartedAt = os.clock()
