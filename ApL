@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (v11: Priority Queue Guild Boss + Boss Rush + Raid)
+-- Anime Pixel Legends | Fast AFK Raid Hub (v11.1: Thread Identity 2 Meta.TeamPower + MaxPower)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -292,7 +292,7 @@ local TH = {
     ItemTrans = 0.22,
 }
 
--- ==================== Player Data ====================
+-- ==================== Player Data & Power Engine ====================
 local ClientUI = nil
 pcall(function() ClientUI = require(ReplicatedStorage:WaitForChild("Client"):WaitForChild("UI")) end)
 
@@ -316,9 +316,47 @@ do
 end
 if not isAlive() then return end
 
+local function withGameIdentity(fn)
+    local setId = setthreadidentity or set_thread_identity or setidentity or (syn and syn.set_thread_identity)
+    local getId = getthreadidentity or get_thread_identity or getidentity or (syn and syn.get_thread_identity)
+    if not setId then return pcall(fn) end
+    local old = getId and getId() or 8
+    pcall(setId, 2)
+    local res = table.pack(pcall(fn))
+    pcall(setId, old)
+    return table.unpack(res, 1, res.n)
+end
+
+local function teamPowerOf(d, team)
+    if type(Meta) ~= "table" or type(Meta.TeamPower) ~= "function" or type(d) ~= "table" then return nil end
+    local copy = {}
+    for k, v in pairs(d) do copy[k] = v end
+    copy.team = team
+    local ok, p = withGameIdentity(function() return Meta.TeamPower(copy) end)
+    return (ok and tonumber(p)) or nil
+end
+
 local function getTeamPower()
-    local ok, pwr = pcall(Meta.TeamPower, getPlayerData())
+    local d = getPlayerData()
+    if type(Meta) ~= "table" or type(Meta.TeamPower) ~= "function" or type(d) ~= "table" then return 0 end
+    local ok, pwr = withGameIdentity(function() return Meta.TeamPower(d) end)
     return (ok and tonumber(pwr)) or 0
+end
+
+local unitPowerCache, unitPowerAt = {}, 0
+local function refreshUnitPowers(d, maxAge)
+    if (os.clock() - unitPowerAt) < (maxAge or 30) and next(unitPowerCache) then return unitPowerCache end
+    local cache, n = {}, 0
+    for key in pairs((type(d) == "table" and d.owned) or {}) do
+        if type(key) == "string" then
+            local p = teamPowerOf(d, { key })
+            if p then cache[key] = p end
+            n += 1
+            if n % 12 == 0 then task.wait() end
+        end
+    end
+    unitPowerCache, unitPowerAt = cache, os.clock()
+    return cache
 end
 
 local function getRaidOnlyList()
@@ -402,9 +440,9 @@ local function getDefaultConfig()
         UIScale = 1.25,
         UIOpacity = 1.0,
         ToggleKeybind = "RightShift",
-        ShowMobileButton = true,
-        StartHidden = true,
-        StartHiddenButton = true,
+        ShowMobileButton = false,
+        StartHidden = false,
+        StartHiddenButton = false,
 
         -- Raid Mode: "None" | "AutoCreateLeader" | "AutoJoinLeader" | "SoloRaid"
         RaidMode = "None",
@@ -413,7 +451,7 @@ local function getDefaultConfig()
         BossKey = RaidOnlyKeys[1] or "raid_gun",
         DifficultyIndex = 2,
         RaidMedalHunt = false,
-        AutoVoteLeaderPet = true,
+        AutoVoteLeaderPet = false,
         LobbyWait = 20,
 
         -- Team 1 / 2 / 3 Toggle + Clean Raid Unequip
@@ -421,16 +459,17 @@ local function getDefaultConfig()
         SelectedTeamSlot = 1,
         TeamSlotPresets = { [1] = {}, [2] = {}, [3] = {} },
 
-        -- Smart Auto-Equip & Role Gear Distribution
-        SmartAutoEquip = true,
-        LeaderOnlyAutoEquip = true,
-        AutoEquipRoleGear = true,
-        SmartTeamComp = "DPS+Tank+Healer",
+        -- Smart Auto-Equip & Power Protection
+        SmartAutoEquip = false,
+        LeaderOnlyAutoEquip = false,
+        AutoEquipRoleGear = false,
+        SmartTeamComp = "MaxPower",
+        MaxPowerDropPct = 15,
         TargetElement = "Auto",
-        AvoidWeakCounters = true,
+        AvoidWeakCounters = false,
 
         -- Sub Team Cycle
-        AutoSubTeamCycle = true,
+        AutoSubTeamCycle = false,
         SavedSubTeam = {},
 
         -- Story
@@ -439,33 +478,33 @@ local function getDefaultConfig()
         StoryChapter = 1,
         StoryStage = 1,
         StoryDiff = 1,
-        StoryPowerGate = true,
+        StoryPowerGate = false,
 
         -- Boss Rush, Guild Boss & Priority Queue
-        PriorityOrder = "Guild>Rush>Raid", -- "Guild>Rush>Raid" | "Rush>Guild>Raid"
+        PriorityOrder = "Guild>Rush>Raid",
         AutoGuildBoss = false,
         GuildBossCooldownMin = 60,
         AutoBossRush = false,
         RushId = (BossRushModule.Rushes and BossRushModule.Rushes[1] and BossRushModule.Rushes[1].id) or "bijuu",
         RushBankAfter = 5,
-        RushPowerGate = true,
-        RushPriorityOverRaid = true,
+        RushPowerGate = false,
+        RushPriorityOverRaid = false,
         RushCooldownMinutes = 60,
         RushMaxSeconds = 45,
-        AutoEquipBestForRush = true,
+        AutoEquipBestForRush = false,
 
         -- World & Secret Boss
         AutoWorldBoss = false,
         SecretBossMode = "Fight",
 
         -- Combat, Revive & Roll
-        GameAutoBattle = true,
+        GameAutoBattle = false,
         BattleSpeed = 2,
-        AutoSpecials = true,
-        AutoGearAbilities = true,
+        AutoSpecials = false,
+        AutoGearAbilities = false,
         AutoRetry = false,
         AutoReviveToken = false,
-        AutoGiveUp = true,
+        AutoGiveUp = false,
         AutoRoll = false,
         RollBanner = "cloverrivals",
         RollCount = 50,
@@ -1140,117 +1179,7 @@ unequipTeamForActiveRaid = function(silent)
     return false
 end
 
--- ==================== Role-Based Gear Distribution ====================
-local function scoreGearForRole(gearUid, gearEntry, roleName)
-    if type(gearEntry) ~= "table" then return -1 end
-    local gType = tostring(gearEntry.t or "")
-    local rarity = tonumber(gearEntry.r or 1) or 1
-    local lvl = tonumber(gearEntry.l or 0) or 0
-    local score = (rarity * 10000) + (lvl * 500) + lookupBonus(GEAR_TYPE_TIER_BONUS, gType, gearEntry)
-
-    local gDef = (type(EquipModule) == "table" and type(EquipModule.Defs) == "table") and EquipModule.Defs[gType] or nil
-    local statsList = (type(gDef) == "table" and type(gDef.stats) == "table") and gDef.stats or {}
-
-    local roleWeights
-    if roleName == "Tank" then
-        roleWeights = { hp = 4000, dr = 3500, dodge = 2500, heal = 1500, atk = 800 }
-    elseif roleName == "Healer" then
-        roleWeights = { heal = 4000, en = 3000, spd = 2500, sp = 1500, hp = 1000 }
-    else
-        roleWeights = { atk = 4000, crit = 2500, critDmg = 2500, sp = 2200, spd = 1200 }
-    end
-
-    for _, stName in ipairs(statsList) do
-        local w = roleWeights[tostring(stName)]
-        if w then score += w end
-    end
-
-    return score
-end
-
-local function equipGearByRoleForTeam(silent, force)
-    if Config.AutoEquipRoleGear == false and not force then return false end
-    if not GearFunc then return false end
-    if not force and (os.clock() - (RuntimeState.LastRoleGearEquipAt or 0)) < 25 then
-        return false
-    end
-
-    local d = getPlayerData()
-    if type(d.gear) ~= "table" or type(d.team) ~= "table" or #d.team == 0 then
-        return false
-    end
-
-    local wornBy = {}
-    if type(d.equip) == "table" then
-        for uKey, eqList in pairs(d.equip) do
-            if type(eqList) == "table" then
-                for _, gUid in pairs(eqList) do
-                    if type(gUid) == "string" and gUid ~= "" then
-                        wornBy[gUid] = uKey
-                    end
-                end
-            end
-        end
-    end
-
-    local usedGear = {}
-    local equippedCount = 0
-
-    for _, charKey in ipairs(d.team) do
-        if type(charKey) == "string" and charKey ~= "" then
-            local uInfo = d.owned and d.owned[charKey]
-            local roleName = detectUnitRole(charKey, uInfo)
-            local curEq = (type(d.equip) == "table" and type(d.equip[charKey]) == "table") and d.equip[charKey] or {}
-
-            local pool = {}
-            for gUid, gEntry in pairs(d.gear) do
-                if type(gUid) == "string" and type(gEntry) == "table" then
-                    local ownerOfGear = wornBy[gUid]
-                    if not usedGear[gUid] and (ownerOfGear == nil or ownerOfGear == charKey) then
-                        pool[#pool + 1] = {
-                            uid = gUid,
-                            sc = scoreGearForRole(gUid, gEntry, roleName),
-                        }
-                    end
-                end
-            end
-
-            table.sort(pool, function(a, b) return a.sc > b.sc end)
-
-            for slotIdx = 1, 2 do
-                local bestCandidate = nil
-                for _, cand in ipairs(pool) do
-                    if not usedGear[cand.uid] then
-                        bestCandidate = cand
-                        break
-                    end
-                end
-                if bestCandidate and curEq[slotIdx] ~= bestCandidate.uid then
-                    usedGear[bestCandidate.uid] = true
-                    local res = safeInvoke(GearFunc, "equip", charKey, slotIdx, bestCandidate.uid)
-                    if isRemoteSuccess(res) then
-                        equippedCount += 1
-                    end
-                    task.wait(0.25)
-                elseif bestCandidate then
-                    usedGear[bestCandidate.uid] = true
-                end
-            end
-        end
-    end
-
-    RuntimeState.LastRoleGearEquipAt = os.clock()
-    if equippedCount > 0 then
-        markProgress("role_gear_equipped_" .. tostring(equippedCount))
-        if not silent then
-            setStatus("Equipped role gear on " .. tostring(equippedCount) .. " slots")
-        end
-        return true
-    end
-    return false
-end
-
--- ==================== Mode & Counter Intelligence ====================
+-- ==================== Mode, Counter & Power Scoring ====================
 local function getActiveModeContext()
     if RuntimeState.GuildBossActive or RuntimeState.WantGuildBoss then
         return "GuildBoss", "guild_boss"
@@ -1271,72 +1200,37 @@ local function getCounterAdjustment(modeName, targetKey, charKey, info)
     local elem = detectUnitElement(charKey, info)
     local preferredElem = tostring(Config.TargetElement or "Auto")
     local adj = 0
-
     if preferredElem ~= "" and preferredElem ~= "Auto" then
-        if elem == preferredElem then
-            adj += 95000
-        elseif Config.AvoidWeakCounters and elem ~= "Neutral" then
-            adj -= 90000
-        end
+        if elem == preferredElem then adj += 0.30
+        elseif Config.AvoidWeakCounters and elem ~= "Neutral" then adj -= 0.30 end
     end
-
     local weakEl = getBossWeakElement(targetKey)
     if weakEl and elem ~= "Neutral" then
         if elem == weakEl then
-            adj += 90000
+            adj += 0.30
         elseif Config.AvoidWeakCounters and type(ElementsModule) == "table" and type(ElementsModule.Beats) == "table" then
             local beatsWeak = tostring(ElementsModule.Beats[elem:lower()] or ""):lower() == weakEl:lower()
-            if not beatsWeak then
-                adj -= 160000
-            end
+            if not beatsWeak then adj -= 0.25 end
         end
     end
-
     if modeName == "BossRush" or modeName == "GuildBoss" then
         local role = detectUnitRole(charKey, info)
-        if role == "DPS" then adj += 20000 elseif role == "Healer" then adj += 12000 end
+        if role == "DPS" then adj += 0.08 elseif role == "Healer" then adj += 0.05 end
     elseif modeName == "Story" then
-        local role = detectUnitRole(charKey, info)
-        if role == "DPS" then adj += 15000 end
+        if detectUnitRole(charKey, info) == "DPS" then adj += 0.05 end
     end
-
     return adj
 end
 
 local function getUnitPowerScore(d, charKey, info)
-    local tierBonus = lookupBonus(UNIT_TIER_BONUS, charKey, info)
-    local basePwr = 0
-    if type(Meta) == "table" then
-        for _, fnName in ipairs({ "CharPower", "UnitPower", "Power", "GetPower" }) do
-            if type(Meta[fnName]) == "function" then
-                local ok, val = pcall(Meta[fnName], d, charKey)
-                if ok and tonumber(val) and tonumber(val) > 0 then
-                    basePwr = tonumber(val)
-                    break
-                end
-            end
-        end
-    end
-    if basePwr == 0 then
-        if type(info) == "table" then
-            local lvl = tonumber(info.lvl or info.level or 1) or 1
-            local evo = (d.evo and d.evo[charKey]) and 50000 or 0
-            local shiny = info.shiny and 10000 or 0
-            local star = tonumber(info.star or info.stars or info.rarity or 0) or 0
-            basePwr = evo + shiny + (star * 2500) + lvl
-        else
-            basePwr = tonumber(info) or 1
-        end
-    end
-
+    local power = unitPowerCache[charKey] or 1
     local modeName, targetKey = getActiveModeContext()
-    local counterAdj = getCounterAdjustment(modeName, targetKey, charKey, info)
-    return tierBonus + basePwr + counterAdj
+    return power * math.max(0.1, 1 + getCounterAdjustment(modeName, targetKey, charKey, info))
 end
 
 local function canThisAccountRunSmartEquip()
-    if Config.SmartAutoEquip == false then return false end
-    if Config.LeaderOnlyAutoEquip ~= false and Config.RaidMode == "AutoJoinLeader" then
+    if not Config.SmartAutoEquip then return false end
+    if Config.LeaderOnlyAutoEquip and Config.RaidMode == "AutoJoinLeader" then
         return false
     end
     return true
@@ -1356,8 +1250,10 @@ local function buildSmartTeamForComp(candidates, maxSlots, compMode)
         end
     end
 
-    compMode = tostring(compMode or "DPS+Tank+Healer")
-    if compMode == "DPSOnly" then
+    compMode = tostring(compMode or "MaxPower")
+    if compMode == "MaxPower" then
+        -- no forced roles: the fill loop below takes the strongest units
+    elseif compMode == "DPSOnly" then
         pickByRole("DPS", maxSlots)
     elseif compMode == "DPS+Tank" then
         pickByRole("Tank", 1)
@@ -1394,10 +1290,12 @@ local function equipBestUnits(silent, allowMember)
         return false
     end
 
+    refreshUnitPowers(d, 20)
+
     local maxSlots = math.clamp(#curTeam > 0 and #curTeam or (#(Config.SavedSubTeam or {}) > 0 and #Config.SavedSubTeam or 4), 1, 6)
     local candidates = {}
     for charKey, info in pairs(d.owned) do
-        if charKey ~= nil then
+        if type(charKey) == "string" and unitPowerCache[charKey] then
             candidates[#candidates + 1] = {
                 key = charKey,
                 role = detectUnitRole(charKey, info),
@@ -1405,18 +1303,35 @@ local function equipBestUnits(silent, allowMember)
             }
         end
     end
-
     if #candidates == 0 then
         if not silent then setStatus("No valid units to equip") end
         return false
     end
-
     table.sort(candidates, function(a, b)
         if a.score ~= b.score then return a.score > b.score end
         return tostring(a.key) < tostring(b.key)
     end)
 
     local bestTeam = buildSmartTeamForComp(candidates, maxSlots, Config.SmartTeamComp)
+
+    -- already the same set of units -> nothing to do
+    if #bestTeam == #curTeam then
+        local cur, same = {}, true
+        for _, k in ipairs(curTeam) do cur[k] = true end
+        for _, k in ipairs(bestTeam) do if not cur[k] then same = false break end end
+        if same then return true end
+    end
+
+    -- never lower the team power by more than MaxPowerDropPct (default 15%)
+    local before = getTeamPower()
+    local projected = teamPowerOf(d, bestTeam)
+    local maxDrop = (tonumber(Config.MaxPowerDropPct) or 15) / 100
+    if before > 0 and projected and projected < before * (1 - maxDrop) then
+        if not silent then
+            setStatus("Smart equip skipped: power " .. tostring(math.floor(before)) .. " -> " .. tostring(math.floor(projected)))
+        end
+        return false
+    end
 
     if #curTeam > 0 and not RuntimeState.UsingBestTeam then
         Config.SavedSubTeam = curTeam
@@ -1431,14 +1346,12 @@ local function equipBestUnits(silent, allowMember)
             RuntimeState.UsingBestTeam = true
             RuntimeState.SubUnequippedForRaid2 = false
             saveConfigProfile()
-            equipGearByRoleForTeam(true, false)
             if not silent then
-                setStatus("Smart Equip (" .. tostring(Config.SmartTeamComp) .. ") -> " .. tostring(#afterTeam) .. " units")
+                setStatus("Smart Equip (" .. tostring(Config.SmartTeamComp) .. ") " .. tostring(math.floor(before)) .. " -> " .. tostring(math.floor(projected or 0)))
             end
             return true
         end
     end
-
     if not silent then setStatus("Failed to equip smart units") end
     return false
 end
@@ -1458,7 +1371,7 @@ local function restoreSavedTeam(silent)
 end
 
 local function equipBestAll(silent, force, allowMember)
-    if Config.AutoEquipBestForRush == false and not force then
+    if not Config.AutoEquipBestForRush and not force then
         return equipSavedTeam(silent)
     end
     if not force and (os.clock() - (RuntimeState.LastBestEquipAt or 0)) < 30 then
@@ -1678,7 +1591,7 @@ buildMainUI = function()
     local function toggleMainWindow()
         closeOpenPopup()
         MainWin.Visible = not MainWin.Visible
-        if MainWin.Visible and MobileBtn then MobileBtn.Visible = (Config.ShowMobileButton ~= false) end
+        if MainWin.Visible and MobileBtn then MobileBtn.Visible = (Config.ShowMobileButton == true) end
     end
 
     MobileBtn = Instance.new("TextButton")
@@ -1691,15 +1604,15 @@ buildMainUI = function()
     MobileBtn.TextColor3 = TH.Gold
     MobileBtn.Text = "APL"
     MobileBtn.AutoButtonColor = false
-    MobileBtn.Visible = Config.ShowMobileButton ~= false
+    MobileBtn.Visible = (Config.ShowMobileButton == true)
     MobileBtn.ZIndex = 200
     MobileBtn.Parent = ScreenGui
     AddCorner(MobileBtn, 14)
     AddStroke(MobileBtn, TH.Gold, 1.6, 0.22)
 
-    if uiFirstBuild and Config.StartHidden ~= false then
+    if uiFirstBuild and Config.StartHidden == true then
         MainWin.Visible = false
-        if Config.StartHiddenButton ~= false then MobileBtn.Visible = false end
+        if Config.StartHiddenButton == true then MobileBtn.Visible = false end
     end
     uiFirstBuild = false
 
@@ -2372,8 +2285,8 @@ buildMainUI = function()
             Config.LobbyWait = tonumber(v:match("%d+")) or 20
         end)
 
-        MakeToggle(setCard, sOrd, "Auto Vote Leader Pet", Config.AutoVoteLeaderPet ~= false, function(v) Config.AutoVoteLeaderPet = v end)
-        MakeToggle(setCard, sOrd, "Stop When Awakening Medals Owned", Config.RaidMedalHunt, function(v) Config.RaidMedalHunt = v end)
+        MakeToggle(setCard, sOrd, "Auto Vote Leader Pet", Config.AutoVoteLeaderPet == true, function(v) Config.AutoVoteLeaderPet = v end)
+        MakeToggle(setCard, sOrd, "Stop When Awakening Medals Owned", Config.RaidMedalHunt == true, function(v) Config.RaidMedalHunt = v end)
 
         MakeActionBtn(setCard, sOrd, "Leave Raid Now", TH.Cyan, function()
             leaveRaidNow()
@@ -2394,7 +2307,7 @@ buildMainUI = function()
     -- ==================== 2. Story Tab ====================
     do
         local card, ord = MakeCard(StoryPage, "Auto Story", TH.Cyan)
-        MakeToggle(card, ord, "Enable Auto Story", Config.AutoStory, function(v)
+        MakeToggle(card, ord, "Enable Auto Story", Config.AutoStory == true, function(v)
             Config.AutoStory = v
             RuntimeState.StoryActive = false
             if v then markProgress("story_enabled") end
@@ -2436,7 +2349,7 @@ buildMainUI = function()
             Config.StoryDiff = tonumber(val) or 1
             btn.Text = "  " .. lbl .. "  v"
         end)
-        MakeToggle(card, ord, "Story Power Gate", Config.StoryPowerGate, function(v) Config.StoryPowerGate = v end)
+        MakeToggle(card, ord, "Story Power Gate", Config.StoryPowerGate == true, function(v) Config.StoryPowerGate = v end)
     end
 
     -- ==================== 3. Boss Modes Tab ====================
@@ -2454,18 +2367,18 @@ buildMainUI = function()
         end)
 
         local card, ord = MakeCard(BossesPage, "Boss Rush & World Boss", TH.Purple)
-        MakeToggle(card, ord, "Enable Auto Boss Rush", Config.AutoBossRush, function(v)
+        MakeToggle(card, ord, "Enable Auto Boss Rush", Config.AutoBossRush == true, function(v)
             Config.AutoBossRush = v
             clearSideModeStuck(v and "rush_enabled" or "rush_disabled")
         end)
-        MakeToggle(card, ord, "Priority: Leave Raid for Boss Rush", Config.RushPriorityOverRaid, function(v)
+        MakeToggle(card, ord, "Priority: Leave Raid for Boss Rush", Config.RushPriorityOverRaid == true, function(v)
             Config.RushPriorityOverRaid = v
             if not v then
                 RuntimeState.WantBossRush = false
                 RuntimeState.PriorityWaitStartedAt = 0
             end
         end)
-        MakeToggle(card, ord, "Auto Equip Best Units for Rush", Config.AutoEquipBestForRush ~= false, function(v)
+        MakeToggle(card, ord, "Auto Equip Best Units for Rush", Config.AutoEquipBestForRush == true, function(v)
             Config.AutoEquipBestForRush = v
         end)
         MakeChoiceRow(card, ord, "Rush CD (Min)", { "30", "60", "90" }, tostring(Config.RushCooldownMinutes or 60), function(v)
@@ -2480,8 +2393,8 @@ buildMainUI = function()
             return t
         end, tostring(Config.RushId), function(val, lbl, btn) Config.RushId = tostring(val) btn.Text = "  " .. lbl .. "  v" end)
         MakeChoiceRow(card, ord, "Bank After", { "3", "5", "7", "10" }, tostring(Config.RushBankAfter), function(v) Config.RushBankAfter = tonumber(v) or 5 end)
-        MakeToggle(card, ord, "Rush Power Gate", Config.RushPowerGate, function(v) Config.RushPowerGate = v end)
-        MakeToggle(card, ord, "Auto World Boss", Config.AutoWorldBoss, function(v) Config.AutoWorldBoss = v if v then markProgress("wb_enabled") end end)
+        MakeToggle(card, ord, "Rush Power Gate", Config.RushPowerGate == true, function(v) Config.RushPowerGate = v end)
+        MakeToggle(card, ord, "Auto World Boss", Config.AutoWorldBoss == true, function(v) Config.AutoWorldBoss = v if v then markProgress("wb_enabled") end end)
         MakeChoiceRow(card, ord, "Secret Boss", { "Fight", "Ignore" }, Config.SecretBossMode, function(v)
             Config.SecretBossMode = v
             pcall(function() SettingRemote:FireServer("opt", { "sbAuto", v == "Fight" }) SettingRemote:FireServer("opt", { "sbIgnore", v == "Ignore" }) end)
@@ -2491,16 +2404,16 @@ buildMainUI = function()
     -- ==================== 4. Combat, Revive & Roll Tab ====================
     do
         local card, ord = MakeCard(CombatPage, "Combat, Revive & Roll", TH.Green)
-        MakeToggle(card, ord, "Game Auto Battle", Config.GameAutoBattle, function(v) Config.GameAutoBattle = v pcall(function() SettingRemote:FireServer("auto", v) end) end)
+        MakeToggle(card, ord, "Game Auto Battle", Config.GameAutoBattle == true, function(v) Config.GameAutoBattle = v pcall(function() SettingRemote:FireServer("auto", v) end) end)
         MakeChoiceRow(card, ord, "Speed", { "1x", "2x", "3x" }, tostring(Config.BattleSpeed) .. "x", function(v)
             local spd = tonumber(v:match("%d+")) or 2 Config.BattleSpeed = spd pcall(function() SettingRemote:FireServer("speed", spd) end)
         end)
-        MakeToggle(card, ord, "Auto Specials", Config.AutoSpecials, function(v) Config.AutoSpecials = v end)
-        MakeToggle(card, ord, "Auto Gear Abilities", Config.AutoGearAbilities, function(v) Config.AutoGearAbilities = v end)
-        MakeToggle(card, ord, "Auto Retry on Defeat", Config.AutoRetry, function(v) Config.AutoRetry = v end)
-        MakeToggle(card, ord, "Auto Use Revive Tokens", Config.AutoReviveToken, function(v) Config.AutoReviveToken = v end)
-        MakeToggle(card, ord, "Auto Give Up (No Token)", Config.AutoGiveUp, function(v) Config.AutoGiveUp = v end)
-        MakeToggle(card, ord, "Auto Summon (Roll)", Config.AutoRoll, function(v) Config.AutoRoll = v end)
+        MakeToggle(card, ord, "Auto Specials", Config.AutoSpecials == true, function(v) Config.AutoSpecials = v end)
+        MakeToggle(card, ord, "Auto Gear Abilities", Config.AutoGearAbilities == true, function(v) Config.AutoGearAbilities = v end)
+        MakeToggle(card, ord, "Auto Retry on Defeat", Config.AutoRetry == true, function(v) Config.AutoRetry = v end)
+        MakeToggle(card, ord, "Auto Use Revive Tokens", Config.AutoReviveToken == true, function(v) Config.AutoReviveToken = v end)
+        MakeToggle(card, ord, "Auto Give Up (No Token)", Config.AutoGiveUp == true, function(v) Config.AutoGiveUp = v end)
+        MakeToggle(card, ord, "Auto Summon (Roll)", Config.AutoRoll == true, function(v) Config.AutoRoll = v end)
         MakeDropdownRow(card, ord, "Roll Banner", function()
             return RollBannersList
         end, tostring(Config.RollBanner or "cloverrivals"), function(val, lbl, btn)
@@ -2513,17 +2426,17 @@ buildMainUI = function()
 
     -- ==================== 5. Gear, Smart Auto-Equip & Claims Tab ====================
     do
-        local smartCard, smOrd = MakeCard(LootPage, "Smart Auto-Equip (Elements.Chars + Defs.Chars + Gear)", TH.Gold)
-        MakeToggle(smartCard, smOrd, "Enable Smart Auto-Equip", Config.SmartAutoEquip ~= false, function(v)
+        local smartCard, smOrd = MakeCard(LootPage, "Smart Auto-Equip (Identity 2 Meta.TeamPower)", TH.Gold)
+        MakeToggle(smartCard, smOrd, "Enable Smart Auto-Equip", Config.SmartAutoEquip == true, function(v)
             Config.SmartAutoEquip = v
         end)
-        MakeToggle(smartCard, smOrd, "Auto Equip Gear by Role (DPS/Tank/Healer)", Config.AutoEquipRoleGear ~= false, function(v)
+        MakeToggle(smartCard, smOrd, "Auto Equip Gear by Role (Experimental)", Config.AutoEquipRoleGear == true, function(v)
             Config.AutoEquipRoleGear = v
         end)
-        MakeToggle(smartCard, smOrd, "Leader Only Smart Equip (No Member Overlap)", Config.LeaderOnlyAutoEquip ~= false, function(v)
+        MakeToggle(smartCard, smOrd, "Leader Only Smart Equip (No Member Overlap)", Config.LeaderOnlyAutoEquip == true, function(v)
             Config.LeaderOnlyAutoEquip = v
         end)
-        MakeToggle(smartCard, smOrd, "Avoid Weak Elements vs Boss/Mode", Config.AvoidWeakCounters ~= false, function(v)
+        MakeToggle(smartCard, smOrd, "Avoid Weak Elements vs Boss/Mode", Config.AvoidWeakCounters == true, function(v)
             Config.AvoidWeakCounters = v
         end)
         MakeDropdownRow(smartCard, smOrd, "Target Element", function()
@@ -2539,25 +2452,25 @@ buildMainUI = function()
             Config.TargetElement = tostring(val)
             btn.Text = "  " .. lbl .. "  v"
         end)
-        MakeChoiceRow(smartCard, smOrd, "Team Comp", { "DPSOnly", "DPS+Tank", "DPS+Healer", "DPS+Tank+Healer" }, tostring(Config.SmartTeamComp or "DPS+Tank+Healer"), function(v)
+        MakeChoiceRow(smartCard, smOrd, "Team Comp", { "MaxPower", "DPSOnly", "DPS+Tank", "DPS+Healer", "DPS+Tank+Healer" }, tostring(Config.SmartTeamComp or "MaxPower"), function(v)
             Config.SmartTeamComp = tostring(v)
         end)
-        MakeActionBtn(smartCard, smOrd, "Apply Smart Comp & Role Gear Now", TH.Gold, function()
+        MakeActionBtn(smartCard, smOrd, "Apply Smart Comp Now", TH.Gold, function()
+            unitPowerAt = 0
             equipBestUnits(false, true)
-            equipGearByRoleForTeam(false, true)
         end)
 
         local card, ord = MakeCard(LootPage, "Auto Claims", TH.Cyan)
-        MakeToggle(card, ord, "Auto Claim Daily, Quests & Index", Config.AutoClaimAll, function(v) Config.AutoClaimAll = v end)
-        MakeToggle(card, ord, "Auto Open World & Guild Loot Bags", Config.AutoOpenLootBags, function(v) Config.AutoOpenLootBags = v end)
+        MakeToggle(card, ord, "Auto Claim Daily, Quests & Index", Config.AutoClaimAll == true, function(v) Config.AutoClaimAll = v end)
+        MakeToggle(card, ord, "Auto Open World & Guild Loot Bags", Config.AutoOpenLootBags == true, function(v) Config.AutoOpenLootBags = v end)
 
         local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest (Verified)", TH.Green)
-        MakeToggle(gCard, gOrd, "Auto Upgrade Equipped Gear", Config.AutoUpgradeGear, function(v) Config.AutoUpgradeGear = v end)
-        MakeToggle(gCard, gOrd, "Auto Reforge Equipped Gear", Config.AutoReforgeGear, function(v) Config.AutoReforgeGear = v end)
+        MakeToggle(gCard, gOrd, "Auto Upgrade Equipped Gear", Config.AutoUpgradeGear == true, function(v) Config.AutoUpgradeGear = v end)
+        MakeToggle(gCard, gOrd, "Auto Reforge Equipped Gear", Config.AutoReforgeGear == true, function(v) Config.AutoReforgeGear = v end)
         MakeChoiceRow(gCard, gOrd, "Reforge Grade", { "A", "S" }, tostring(Config.ReforgeTargetGrade or "S"), function(v) Config.ReforgeTargetGrade = tostring(v) end)
-        MakeToggle(gCard, gOrd, "Auto Roll Team Crests", Config.AutoRollCrests, function(v) Config.AutoRollCrests = v end)
+        MakeToggle(gCard, gOrd, "Auto Roll Team Crests", Config.AutoRollCrests == true, function(v) Config.AutoRollCrests = v end)
         MakeChoiceRow(gCard, gOrd, "Crest Tier", { "4", "5" }, tostring(Config.CrestTargetTier or 5), function(v) Config.CrestTargetTier = tonumber(v) or 5 end)
-        MakeToggle(gCard, gOrd, "Auto Hatch Beast Eggs", Config.AutoHatchBeastEggs, function(v) Config.AutoHatchBeastEggs = v end)
+        MakeToggle(gCard, gOrd, "Auto Hatch Beast Eggs", Config.AutoHatchBeastEggs == true, function(v) Config.AutoHatchBeastEggs = v end)
     end
 
     -- ==================== 6. UI & Keys Tab ====================
@@ -2577,13 +2490,13 @@ buildMainUI = function()
         MakeActionBtn(card, ord, "Reset Window Position", TH.Cyan, function()
             MainWin.Position = UDim2.fromScale(0.5, 0.5)
         end)
-        MakeToggle(card, ord, "Show Mobile Floating Button (APL)", Config.ShowMobileButton ~= false, function(v)
+        MakeToggle(card, ord, "Show Mobile Floating Button (APL)", Config.ShowMobileButton == true, function(v)
             Config.ShowMobileButton = v MobileBtn.Visible = v
         end)
-        MakeToggle(card, ord, "Auto Hold UI", Config.StartHidden ~= false, function(v)
+        MakeToggle(card, ord, "Auto Hold UI", Config.StartHidden == true, function(v)
             Config.StartHidden = v
         end)
-        MakeToggle(card, ord, "Hold: Also Hide APL Button At Start", Config.StartHiddenButton ~= false, function(v)
+        MakeToggle(card, ord, "Hold: Also Hide APL Button At Start", Config.StartHiddenButton == true, function(v)
             Config.StartHiddenButton = v
         end)
         local listening = false
@@ -3178,10 +3091,6 @@ task.spawn(function()
                         break
                     end
                 end
-            end
-
-            if Config.AutoEquipRoleGear and not RuntimeState.WasInRaidFight then
-                equipGearByRoleForTeam(true, false)
             end
 
             if GearFunc and type(d.gear) == "table" then
