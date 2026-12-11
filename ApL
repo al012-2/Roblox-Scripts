@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (v3: Lobby Wait + Fast Join + Smart Auto-Equip)
+-- Anime Pixel Legends | Fast AFK Raid Hub (v4: Anti-Stuck Rush/WB + Fast Join + Smart Auto-Equip)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -208,13 +208,23 @@ local function lookupBonus(map, key, info)
 end
 
 local function detectUnitRole(charKey, info)
-    -- FIX: the mapped role (Tank/Healer/DPS) used to be ignored, so every unit counted as DPS
-    local mapped = lookupBonus(UNIT_ROLE_MAP, charKey, info)
-    if mapped ~= 0 then return mapped end
+    local k = normKey(charKey)
+    if k ~= "" and UNIT_ROLE_MAP[k] then
+        return UNIT_ROLE_MAP[k]
+    end
     if type(info) == "table" then
-        local raw = tostring(info.role or info.class or info.type or ""):lower()
-        if raw:find("heal", 1, true) or raw:find("supp", 1, true) then return "Healer" end
-        if raw:find("tank", 1, true) or raw:find("def", 1, true) then return "Tank" end
+        for _, f in ipairs({ "id", "key", "name", "unit", "role", "class", "type" }) do
+            local val = info[f]
+            if type(val) == "string" then
+                local nk = normKey(val)
+                if UNIT_ROLE_MAP[nk] then
+                    return UNIT_ROLE_MAP[nk]
+                end
+                local low = val:lower()
+                if low:find("heal", 1, true) or low:find("supp", 1, true) then return "Healer" end
+                if low:find("tank", 1, true) or low:find("def", 1, true) then return "Tank" end
+            end
+        end
     end
     return "DPS"
 end
@@ -379,7 +389,7 @@ local function getDefaultConfig()
         DifficultyIndex = 2,
         RaidMedalHunt = false,
         AutoVoteLeaderPet = true,
-        LobbyWait = 20, -- seconds the leader keeps the room open for members before Start
+        LobbyWait = 20,
 
         -- Smart Auto-Equip & Anti-Overlap
         SmartAutoEquip = true,
@@ -399,13 +409,14 @@ local function getDefaultConfig()
         StoryDiff = 1,
         StoryPowerGate = true,
 
-        -- Boss Rush
+        -- Boss Rush & World Boss Anti-Stuck
         AutoBossRush = false,
         RushId = (BossRushModule.Rushes and BossRushModule.Rushes[1] and BossRushModule.Rushes[1].id) or "bijuu",
         RushBankAfter = 5,
         RushPowerGate = true,
         RushPriorityOverRaid = false,
         RushCooldownMinutes = 60,
+        RushMaxSeconds = 45,
         AutoEquipBestForRush = true,
 
         -- World & Secret Boss
@@ -456,6 +467,8 @@ local RuntimeState = {
     StoryActive = false,
     StoryRounds = 0,
     RushActive = false,
+    RushStartedAt = 0,
+    PriorityWaitStartedAt = 0,
     LastRushAutoMode = nil,
     WantBossRush = false,
     LastRushRunAt = 0,
@@ -471,6 +484,15 @@ local RuntimeState = {
 local function markProgress(reason)
     RuntimeState.LastProgressAt = os.time()
     RuntimeState.LastReason = tostring(reason or "event")
+end
+
+local function clearSideModeStuck(reason)
+    RuntimeState.RushActive = false
+    RuntimeState.RushStartedAt = 0
+    RuntimeState.WantBossRush = false
+    RuntimeState.PriorityWaitStartedAt = 0
+    RuntimeState.LastRushRunAt = os.time()
+    markProgress(reason or "side_mode_released")
 end
 
 local statusLabel = nil
@@ -588,7 +610,8 @@ local function applyShareCode(code)
             n += 1
         end
     end
-    RuntimeState.StoryActive, RuntimeState.RushActive, RuntimeState.LastRushAutoMode, RuntimeState.WantBossRush = false, false, nil, false
+    clearSideModeStuck("imported_code")
+    RuntimeState.StoryActive = false
     saveConfigProfile()
     pcall(function()
         SettingRemote:FireServer("auto", Config.GameAutoBattle)
@@ -681,7 +704,6 @@ local function isRaidUiActive()
         refreshCachedGuis(2)
     end
     local freshParty = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
-    -- the "party exists" fallback only counts as a fight AFTER the lobby wait is over
     local inFight = isEffectivelyVisible(cachedUi.leaveRaid)
         or isEffectivelyVisible(cachedUi.raidHud)
         or (freshParty and RuntimeState.InActiveParty and (os.clock() - RuntimeState.PartyCreatedAt) > ((tonumber(Config.LobbyWait) or 20) + 4))
@@ -1141,7 +1163,6 @@ local function createAndStartRaid(isSolo)
         markProgress("raid_created")
 
         if not isSolo and #Config.Members > 0 then
-            -- keep the room open until every online member is in (or the lobby wait runs out)
             local lobbyWait = tonumber(Config.LobbyWait) or 20
             local waitStart = os.clock()
             while (os.clock() - waitStart) < lobbyWait and isAlive() do
@@ -1999,18 +2020,24 @@ buildMainUI = function()
     do
         local card, ord = MakeCard(BossesPage, "Boss Rush & World Boss")
         MakeToggle(card, ord, "Enable Auto Boss Rush", Config.AutoBossRush, function(v)
-            Config.AutoBossRush = v RuntimeState.RushActive = false RuntimeState.LastRushAutoMode = nil
-            if v then markProgress("rush_enabled") else RuntimeState.WantBossRush = false end
+            Config.AutoBossRush = v
+            clearSideModeStuck(v and "rush_enabled" or "rush_disabled")
         end)
         MakeToggle(card, ord, "Priority: Leave Raid for Boss Rush", Config.RushPriorityOverRaid, function(v)
             Config.RushPriorityOverRaid = v
-            if not v then RuntimeState.WantBossRush = false end
+            if not v then
+                RuntimeState.WantBossRush = false
+                RuntimeState.PriorityWaitStartedAt = 0
+            end
         end)
         MakeToggle(card, ord, "Auto Equip Best Units for Rush", Config.AutoEquipBestForRush ~= false, function(v)
             Config.AutoEquipBestForRush = v
         end)
         MakeChoiceRow(card, ord, "Rush CD (Min)", { "30", "60", "90" }, tostring(Config.RushCooldownMinutes or 60), function(v)
             Config.RushCooldownMinutes = tonumber(v) or 60
+        end)
+        MakeChoiceRow(card, ord, "Rush Cap (Sec)", { "30", "45", "60" }, tostring(Config.RushMaxSeconds or 45), function(v)
+            Config.RushMaxSeconds = tonumber(v) or 45
         end)
         MakeDropdownRow(card, ord, "Rush Tier", function()
             local t = {}
@@ -2222,21 +2249,32 @@ end
 -- 1) Fast Raid Loop
 task.spawn(function()
     local dropConfirmCount = 0
+    local leaderStuckSince = 0
     while isAlive() do
         if not Config.Paused and Config.RaidMode ~= "None" then
             keepGameRaidAutoOn()
             local inFight, resultOpen = isRaidUiActive()
 
-            if Config.AutoBossRush and Config.RushPriorityOverRaid and (RuntimeState.WantBossRush or RuntimeState.RushActive) then
-                if inFight or RuntimeState.InActiveParty then
-                    setStatus("Boss Rush ready -> Leaving Raid...")
-                    leaveRaidNow()
+            -- Priority: Pause/Leave Raid when Boss Rush is ACTUALLY running (with hard unstuck timeout)
+            if Config.AutoBossRush and Config.RushPriorityOverRaid and RuntimeState.RushActive then
+                local rushMax = tonumber(Config.RushMaxSeconds) or 45
+                if (os.clock() - (RuntimeState.RushStartedAt or 0)) > rushMax then
+                    pcall(function() safeInvoke(RushFunc, "quit") end)
+                    clearSideModeStuck("rush_timeout_unstick")
                 else
-                    setStatus("Running Boss Rush (Priority)...")
+                    if inFight or RuntimeState.InActiveParty then
+                        setStatus("Boss Rush active -> Leaving Raid...")
+                        leaveRaidNow()
+                    else
+                        setStatus("Running Boss Rush (Priority)...")
+                    end
+                    equipBestAll(true)
+                    task.wait(2.0)
+                    continue
                 end
-                equipBestAll(true)
-                task.wait(2.0)
-                continue
+            elseif not Config.RushActive then
+                RuntimeState.WantBossRush = false
+                RuntimeState.PriorityWaitStartedAt = 0
             end
 
             if inFight and not RuntimeState.WasInRaidFight then
@@ -2245,6 +2283,7 @@ task.spawn(function()
                 RuntimeState.RaidRoundCount += 1
                 RuntimeState.RevivesUsed = 0
                 dropConfirmCount = 0
+                leaderStuckSince = 0
                 markProgress("raid_round_" .. tostring(RuntimeState.RaidRoundCount))
                 if Config.RaidMode == "AutoJoinLeader" then
                     snapshotTeamIfEquipped()
@@ -2310,9 +2349,26 @@ task.spawn(function()
                     else
                         dropConfirmCount = 0
                         local freshParty = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
-                        if RuntimeState.InActiveParty and not inFight and not resultOpen and not freshParty and (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
+                        if RuntimeState.InActiveParty and not inFight and not resultOpen and not freshParty and (os.clock() - RuntimeState.PartyCreatedAt) > 20 then
                             RuntimeState.InActiveParty = false
                         end
+
+                        -- Leader anti-stuck: if not in fight and stuck waiting/creating for > 20s, reset room and start fresh
+                        if not inFight and not RuntimeState.RushActive then
+                            if leaderStuckSince == 0 then leaderStuckSince = os.clock() end
+                            if (os.clock() - leaderStuckSince) > 20 then
+                                leaderStuckSince = os.clock()
+                                RuntimeState.InActiveParty = false
+                                pcall(function() safeInvoke(RaidRemote, "leave", nil, nil) end)
+                                setStatus("Leader unstuck -> Recreating raid...")
+                                createAndStartRaid(false)
+                                task.wait(1.0)
+                                continue
+                            end
+                        else
+                            leaderStuckSince = 0
+                        end
+
                         if inFight or RuntimeState.InActiveParty or freshParty then
                             if #missingServer > 0 then
                                 setStatus("Offline: " .. table.concat(missingServer, ", ") .. " -> continuing, will re-invite when back")
@@ -2347,13 +2403,6 @@ task.spawn(function()
                 elseif inFight and hasFreshParty and (os.clock() - RuntimeState.FightStartedAt) > 6 and not leaderInMyParty then
                     setStatus("Leader left raid -> Leaving!")
                     leaveRaidNow()
-                    if Config.AutoBossRush and Config.RushPriorityOverRaid then
-                        local cdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
-                        if (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec then
-                            RuntimeState.WantBossRush = true
-                            equipBestAll(true)
-                        end
-                    end
                     markProgress("leader_left_sync")
                 elseif inFight and pid ~= nil and tostring(pid) ~= tostring(PartyState.id) then
                     setStatus("Leader opened new room -> Leave Raid to join!")
@@ -2361,14 +2410,13 @@ task.spawn(function()
                     equipSavedTeam(true)
                 elseif not inFight then
                     if not RuntimeState.InActiveParty then
-                        -- joining is handled by the Fast Join loop (polls every ~0.6s so the short lobby is never missed)
                         setStatus("Waiting for " .. Config.LeaderName .. " room...")
                         markProgress("waiting_leader_room")
                     else
                         if Config.AutoSubTeamCycle and not RuntimeState.SubUnequippedForRaid2 then
                             unequipSubTeam(true)
                         end
-                        if not hasFreshParty and pid == nil and (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
+                        if not hasFreshParty and pid == nil and (os.clock() - RuntimeState.PartyCreatedAt) > 20 then
                             RuntimeState.InActiveParty = false
                         end
                         setStatus("In lobby -> Waiting for Start...")
@@ -2380,6 +2428,7 @@ task.spawn(function()
         else
             RuntimeState.WasInRaidFight = false
             dropConfirmCount = 0
+            leaderStuckSince = 0
         end
         task.wait(2.0)
     end
@@ -2407,7 +2456,6 @@ task.spawn(function()
                 end
             elseif os.clock() - lastDbg > 30 then
                 lastDbg = os.clock()
-                -- helps diagnose how the leader appears in the room list if joining never works
                 pcall(function() print("[APL] raid list:", HttpService:JSONEncode(RuntimeState.LastList or {})) end)
             end
             task.wait(0.6)
@@ -2417,7 +2465,7 @@ task.spawn(function()
     end
 end)
 
--- 2) Story / Boss Rush / World Boss Loop
+-- 2) Story / Boss Rush / World Boss Loop (Strict Anti-Stuck so Leader never blocks Raid)
 task.spawn(function()
     while isAlive() do
         if not Config.Paused then
@@ -2429,12 +2477,18 @@ task.spawn(function()
             end
             if Config.AutoBossRush and RuntimeState.RushActive then refreshCachedGuis(2) end
 
+            -- World Boss with strict timeout so it never holds the leader forever
             if Config.AutoWorldBoss then
-                local wb = safeInvoke(WorldBossFunc, "view")
-                if wb and wb.ok and not wb.dead then
-                    local res = safeInvoke(WorldBossFunc, "fight")
-                    if isRemoteSuccess(res) then acted = true markProgress("world_boss") end
-                    task.wait(8)
+                if RuntimeState.LastWbAt == 0 or (os.time() - RuntimeState.LastWbAt) >= 45 then
+                    local wb = safeInvoke(WorldBossFunc, "view")
+                    if wb and wb.ok and not wb.dead then
+                        local res = safeInvoke(WorldBossFunc, "fight")
+                        if isRemoteSuccess(res) then
+                            acted = true
+                            RuntimeState.LastWbAt = os.time()
+                            markProgress("world_boss")
+                        end
+                    end
                 end
             end
 
@@ -2452,49 +2506,60 @@ task.spawn(function()
 
                     local cdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
                     local cdReady = (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec
+                    local rushMax = tonumber(Config.RushMaxSeconds) or 45
 
+                    -- If in RaidMode and RushPriorityOverRaid is ON, only trigger if Rush actually starts cleanly within 8s
                     if Config.RushPriorityOverRaid and cdReady and not RuntimeState.RushActive and not RuntimeState.WantBossRush then
                         RuntimeState.WantBossRush = true
-                        markProgress("rush_priority_triggered")
+                        RuntimeState.PriorityWaitStartedAt = os.clock()
+                        markProgress("rush_priority_check")
                     end
 
-                    if not RuntimeState.WasInRaidFight and (not Config.RushPriorityOverRaid or RuntimeState.WantBossRush or RuntimeState.RushActive) then
+                    if RuntimeState.WantBossRush and not RuntimeState.RushActive and (os.clock() - (RuntimeState.PriorityWaitStartedAt or 0)) > 8 then
+                        clearSideModeStuck("rush_priority_skip")
+                    end
+
+                    local allowRushRun = (Config.RaidMode == "None") or RuntimeState.RushActive or (Config.RushPriorityOverRaid and RuntimeState.WantBossRush)
+
+                    if allowRushRun and not RuntimeState.WasInRaidFight then
                         local nextIdx = ((d.rush and d.rush[Config.RushId]) or 0) + 1
                         local rec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, math.min(nextIdx, totalBosses))) or 0
                         local mustBank = nextIdx > Config.RushBankAfter or (Config.RushPowerGate and myPower < rec)
                         local rushRes = isResultOpen("rush")
-                        if rushRes and not RuntimeState.RushActive then RuntimeState.RushActive = true end
+                        if rushRes and not RuntimeState.RushActive then
+                            RuntimeState.RushActive = true
+                            RuntimeState.RushStartedAt = RuntimeState.RushStartedAt > 0 and RuntimeState.RushStartedAt or os.clock()
+                        end
 
                         if RuntimeState.RushActive then
-                            if rushRes then
+                            if (os.clock() - (RuntimeState.RushStartedAt or 0)) > rushMax then
+                                pcall(function() safeInvoke(RushFunc, "quit") end)
+                                clearSideModeStuck("rush_max_cap")
+                            elseif rushRes then
                                 if mustBank then
                                     local res = safeInvoke(RushFunc, "quit")
                                     if isRemoteSuccess(res) then
-                                        RuntimeState.RushActive = false
-                                        RuntimeState.WantBossRush = false
-                                        RuntimeState.LastRushRunAt = os.time()
-                                        markProgress("rush_banked")
+                                        clearSideModeStuck("rush_banked")
                                     end
                                 else
                                     local res = safeInvoke(RushFunc, "continue", nil)
                                     if isRemoteSuccess(res) then markProgress("rush_continue_" .. nextIdx) end
                                 end
-                            elseif (os.time() - RuntimeState.LastProgressAt) > 120 then
-                                RuntimeState.RushActive = false
-                                RuntimeState.WantBossRush = false
-                                RuntimeState.LastRushRunAt = os.time()
+                            elseif (os.time() - RuntimeState.LastProgressAt) > 35 then
+                                clearSideModeStuck("rush_stalled")
                             end
                         elseif not mustBank then
                             equipBestAll(true)
                             local res = safeInvoke(RushFunc, "start", Config.RushId)
                             if isRemoteSuccess(res) then
                                 RuntimeState.RushActive = true
+                                RuntimeState.RushStartedAt = os.clock()
                                 markProgress("rush_start_" .. nextIdx)
+                            else
+                                clearSideModeStuck("rush_start_failed")
                             end
                         else
-                            RuntimeState.WantBossRush = false
-                            RuntimeState.LastRushRunAt = os.time()
-                            markProgress("rush_power_wait")
+                            clearSideModeStuck("rush_power_skip")
                         end
                     end
                 end
@@ -2517,7 +2582,7 @@ task.spawn(function()
                     else
                         markProgress("story_power_wait")
                     end
-                elseif (os.time() - RuntimeState.LastProgressAt) > 120 then
+                elseif (os.time() - RuntimeState.LastProgressAt) > 60 then
                     RuntimeState.StoryActive = false
                 end
             end
