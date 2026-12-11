@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (v9: Fallback Random Unit for Empty Team + Raid Join Recovery)
+-- Anime Pixel Legends | Fast AFK Raid Hub (v10: UI Polish + Anti-Premature Leave + Stable Party Sync)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -287,9 +287,9 @@ local TH = {
     Text = Color3.fromRGB(255, 255, 255),
     SubText = Color3.fromRGB(224, 232, 245),
     Muted = Color3.fromRGB(185, 196, 218),
-    BackTrans = 0.20,
-    PanelTrans = 0.16,
-    ItemTrans = 0.24,
+    BackTrans = 0.16,
+    PanelTrans = 0.14,
+    ItemTrans = 0.22,
 }
 
 -- ==================== Player Data ====================
@@ -1607,6 +1607,11 @@ local function AddHover(btn, baseTrans, hoverTrans)
     btn.MouseLeave:Connect(function() Tween(btn, { BackgroundTransparency = baseTrans }, 0.1) end)
 end
 
+local function closeOpenPopup()
+    local pop = ScreenGui:FindFirstChild("APL_PopupDrop")
+    if pop then pop:Destroy() end
+end
+
 local buildMainUI
 local uiFirstBuild = true
 local function rebuildUI()
@@ -1644,7 +1649,7 @@ buildMainUI = function()
     MainWin.GroupTransparency = 1 - math.clamp(tonumber(Config.UIOpacity) or 1, 0.3, 1)
     MainWin.Parent = ScreenGui
     AddCorner(MainWin, 13)
-    AddStroke(MainWin, TH.Gold, 1.5, 0.35)
+    AddStroke(MainWin, TH.Gold, 1.5, 0.28)
 
     local uiScale = Instance.new("UIScale")
     uiScale.Scale = effectiveScale(Config.UIScale or 1.25)
@@ -1652,8 +1657,7 @@ buildMainUI = function()
 
     local MobileBtn
     local function toggleMainWindow()
-        local pop = ScreenGui:FindFirstChild("APL_PopupDrop")
-        if pop then pop:Destroy() end
+        closeOpenPopup()
         MainWin.Visible = not MainWin.Visible
         if MainWin.Visible and MobileBtn then MobileBtn.Visible = (Config.ShowMobileButton ~= false) end
     end
@@ -1672,7 +1676,7 @@ buildMainUI = function()
     MobileBtn.ZIndex = 200
     MobileBtn.Parent = ScreenGui
     AddCorner(MobileBtn, 14)
-    AddStroke(MobileBtn, TH.Gold, 1.6, 0.25)
+    AddStroke(MobileBtn, TH.Gold, 1.6, 0.22)
 
     if uiFirstBuild and Config.StartHidden ~= false then
         MainWin.Visible = false
@@ -1729,6 +1733,7 @@ buildMainUI = function()
         local dragging, startPos, startInput
         trackConn(TopBar.InputBegan:Connect(function(inp)
             if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                closeOpenPopup()
                 dragging, startInput, startPos = true, inp.Position, MainWin.Position
             end
         end))
@@ -1753,6 +1758,7 @@ buildMainUI = function()
     winTitle.TextSize = 13
     winTitle.TextColor3 = TH.Text
     winTitle.TextXAlignment = Enum.TextXAlignment.Left
+    winTitle.TextTruncate = Enum.TextTruncate.AtEnd
     winTitle.Text = "APL HUB [SMART AFK]  •  " .. LocalPlayer.Name
     winTitle.Parent = TopBar
 
@@ -1824,7 +1830,7 @@ buildMainUI = function()
     Footer.BackgroundTransparency = TH.PanelTrans
     Footer.Parent = MainWin
     AddCorner(Footer, 8)
-    AddStroke(Footer, TH.Border, 1, 0.4)
+    AddStroke(Footer, TH.Border, 1, 0.38)
 
     local statusDot = Instance.new("Frame")
     statusDot.Size = UDim2.fromOffset(8, 8)
@@ -1874,7 +1880,7 @@ buildMainUI = function()
     Sidebar.BackgroundTransparency = TH.PanelTrans
     Sidebar.Parent = Body
     AddCorner(Sidebar, 10)
-    AddStroke(Sidebar, TH.Border, 1, 0.3)
+    AddStroke(Sidebar, TH.Border, 1, 0.28)
     local sideList = Instance.new("UIListLayout") sideList.SortOrder = Enum.SortOrder.LayoutOrder sideList.Padding = UDim.new(0, 5) sideList.Parent = Sidebar
     local sidePad = Instance.new("UIPadding") sidePad.PaddingTop = UDim.new(0, 8) sidePad.PaddingLeft = UDim.new(0, 8) sidePad.PaddingRight = UDim.new(0, 8) sidePad.Parent = Sidebar
 
@@ -1892,16 +1898,17 @@ buildMainUI = function()
         p.CanvasSize = UDim2.new(0, 0, 0, 0) p.AutomaticCanvasSize = Enum.AutomaticSize.Y p.BorderSizePixel = 0 p.Visible = false p.Parent = ContentArea
         local l = Instance.new("UIListLayout") l.SortOrder = Enum.SortOrder.LayoutOrder l.Padding = UDim.new(0, 8) l.Parent = p
         local pad = Instance.new("UIPadding") pad.PaddingBottom = UDim.new(0, 10) pad.PaddingRight = UDim.new(0, 6) pad.Parent = p
+        p:GetPropertyChangedSignal("CanvasPosition"):Connect(closeOpenPopup)
         Pages[name] = p
         return p
     end
 
     local function SetActiveTab(name)
-        local pop = ScreenGui:FindFirstChild("APL_PopupDrop") if pop then pop:Destroy() end
+        closeOpenPopup()
         for k, pg in pairs(Pages) do pg.Visible = (k == name) end
         for k, b in pairs(TabButtons) do
             local sel = (k == name)
-            Tween(b, { BackgroundColor3 = sel and Color3.fromRGB(58, 48, 24) or TH.Main, BackgroundTransparency = sel and 0.18 or TH.ItemTrans, TextColor3 = sel and TH.Gold or TH.SubText }, 0.12)
+            Tween(b, { BackgroundColor3 = sel and Color3.fromRGB(58, 48, 24) or TH.Main, BackgroundTransparency = sel and 0.16 or TH.ItemTrans, TextColor3 = sel and TH.Gold or TH.SubText }, 0.12)
             Tween(TabBars[k], { BackgroundTransparency = sel and 0 or 1 }, 0.12)
         end
     end
@@ -1926,12 +1933,13 @@ buildMainUI = function()
     end
 
     local cardOrder = 0
-    local function MakeCard(parent, titleText)
+    local function MakeCard(parent, titleText, accentColor)
+        accentColor = accentColor or TH.Gold
         cardOrder += 1
         local card = Instance.new("Frame")
         card.LayoutOrder = cardOrder card.Size = UDim2.new(1, 0, 0, 38) card.AutomaticSize = Enum.AutomaticSize.Y
         card.BackgroundColor3 = TH.Panel card.BackgroundTransparency = TH.PanelTrans card.Parent = parent
-        AddCorner(card, 10) AddStroke(card, TH.Border, 1, 0.3)
+        AddCorner(card, 10) AddStroke(card, accentColor, 1, 0.58)
         local list = Instance.new("UIListLayout") list.SortOrder = Enum.SortOrder.LayoutOrder list.Padding = UDim.new(0, 7) list.Parent = card
         local pad = Instance.new("UIPadding") pad.PaddingTop = UDim.new(0, 10) pad.PaddingBottom = UDim.new(0, 10) pad.PaddingLeft = UDim.new(0, 11) pad.PaddingRight = UDim.new(0, 11) pad.Parent = card
         local itemOrder = 0
@@ -1939,10 +1947,11 @@ buildMainUI = function()
         if titleText then
             local hdr = Instance.new("TextLabel")
             hdr.LayoutOrder = nextOrder() hdr.Size = UDim2.new(1, 0, 0, 20) hdr.BackgroundTransparency = 1
-            hdr.Font = TH.BodyFont hdr.TextSize = 13 hdr.TextColor3 = TH.Gold hdr.TextXAlignment = Enum.TextXAlignment.Left hdr.Text = titleText hdr.Parent = card
+            hdr.Font = TH.BodyFont hdr.TextSize = 13 hdr.TextColor3 = accentColor hdr.TextXAlignment = Enum.TextXAlignment.Left
+            hdr.TextTruncate = Enum.TextTruncate.AtEnd hdr.Text = titleText hdr.Parent = card
             local hdrLine = Instance.new("Frame")
             hdrLine.LayoutOrder = nextOrder() hdrLine.Size = UDim2.new(1, 0, 0, 1) hdrLine.BorderSizePixel = 0
-            hdrLine.BackgroundColor3 = TH.Gold hdrLine.BackgroundTransparency = 0.7 hdrLine.Parent = card
+            hdrLine.BackgroundColor3 = accentColor hdrLine.BackgroundTransparency = 0.72 hdrLine.Parent = card
         end
         return card, nextOrder
     end
@@ -1953,7 +1962,8 @@ buildMainUI = function()
         AddCorner(row, 8) AddStroke(row, TH.Border, 1, 0.35) AddHover(row, TH.ItemTrans, 0.12)
         local lbl = Instance.new("TextLabel")
         lbl.Size = UDim2.new(1, -60, 1, 0) lbl.Position = UDim2.new(0, 10, 0, 0) lbl.BackgroundTransparency = 1
-        lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = text lbl.Parent = row
+        lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.TextTruncate = Enum.TextTruncate.AtEnd lbl.Text = text lbl.Parent = row
         local state = initial == true
         local track = Instance.new("Frame")
         track.Size = UDim2.fromOffset(42, 22) track.Position = UDim2.new(1, -50, 0.5, -11)
@@ -1979,9 +1989,10 @@ buildMainUI = function()
     local function MakeChoiceRow(parent, orderFn, labelText, choices, initial, onChanged)
         local row = Instance.new("Frame") row.LayoutOrder = orderFn() row.Size = UDim2.new(1, 0, 0, 30) row.BackgroundTransparency = 1 row.Parent = parent
         local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(0.28, 0, 1, 0) lbl.BackgroundTransparency = 1 lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = labelText lbl.Parent = row
+        lbl.Size = UDim2.new(0.26, 0, 1, 0) lbl.BackgroundTransparency = 1 lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.TextTruncate = Enum.TextTruncate.AtEnd lbl.Text = labelText lbl.Parent = row
         local holder = Instance.new("Frame")
-        holder.Size = UDim2.new(0.72, 0, 1, 0) holder.Position = UDim2.new(0.28, 0, 0, 0) holder.BackgroundColor3 = TH.Back holder.BackgroundTransparency = 0.3 holder.Parent = row
+        holder.Size = UDim2.new(0.74, 0, 1, 0) holder.Position = UDim2.new(0.26, 0, 0, 0) holder.BackgroundColor3 = TH.Back holder.BackgroundTransparency = 0.3 holder.Parent = row
         AddCorner(holder, 8) AddStroke(holder, TH.Border, 1, 0.35)
         local grid = Instance.new("UIGridLayout") grid.CellSize = UDim2.new(1 / math.max(#choices, 1), -3, 1, -4) grid.CellPadding = UDim2.new(0, 3, 0, 0) grid.Parent = holder
         local pad = Instance.new("UIPadding") pad.PaddingTop = UDim.new(0, 2) pad.PaddingLeft = UDim.new(0, 2) pad.PaddingRight = UDim.new(0, 2) pad.Parent = holder
@@ -1990,7 +2001,8 @@ buildMainUI = function()
             local b = Instance.new("TextButton")
             local sel = (cVal == cur)
             b.BackgroundColor3 = sel and TH.Gold or TH.Main b.BackgroundTransparency = sel and 0.1 or 0.35
-            b.Font = TH.BodyFont b.TextSize = 11 b.TextColor3 = sel and TH.Line or TH.Text b.Text = tostring(cVal) b.AutoButtonColor = false b.Parent = holder
+            b.Font = TH.BodyFont b.TextSize = 10 b.TextColor3 = sel and TH.Line or TH.Text
+            b.TextTruncate = Enum.TextTruncate.AtEnd b.Text = tostring(cVal) b.AutoButtonColor = false b.Parent = holder
             AddCorner(b, 6)
             btns[cVal] = b
             b.Activated:Connect(function()
@@ -2008,13 +2020,14 @@ buildMainUI = function()
     local function MakeDropdownRow(parent, orderFn, labelText, getOptions, currentText, onPicked, extraBtnText, onExtraBtn, extra2BtnText, onExtra2Btn)
         local row = Instance.new("Frame") row.LayoutOrder = orderFn() row.Size = UDim2.new(1, 0, 0, 32) row.BackgroundTransparency = 1 row.Parent = parent
         local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(0.28, 0, 1, 0) lbl.BackgroundTransparency = 1 lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = labelText lbl.Parent = row
+        lbl.Size = UDim2.new(0.26, 0, 1, 0) lbl.BackgroundTransparency = 1 lbl.Font = TH.SubFont lbl.TextSize = 12 lbl.TextColor3 = TH.Text lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.TextTruncate = Enum.TextTruncate.AtEnd lbl.Text = labelText lbl.Parent = row
         local hasExtra = (extraBtnText ~= nil)
         local hasExtra2 = (extra2BtnText ~= nil)
-        local dropScale = (hasExtra and hasExtra2 and 0.44) or (hasExtra and 0.52) or 0.72
+        local dropScale = (hasExtra and hasExtra2 and 0.46) or (hasExtra and 0.54) or 0.74
         local dropBtn = Instance.new("TextButton")
         dropBtn.Size = UDim2.new(dropScale, -4, 1, 0)
-        dropBtn.Position = UDim2.new(0.28, 0, 0, 0)
+        dropBtn.Position = UDim2.new(0.26, 0, 0, 0)
         dropBtn.BackgroundColor3 = TH.Main dropBtn.BackgroundTransparency = TH.ItemTrans
         dropBtn.Font = TH.BodyFont dropBtn.TextSize = 12 dropBtn.TextColor3 = TH.Gold dropBtn.TextXAlignment = Enum.TextXAlignment.Left dropBtn.TextTruncate = Enum.TextTruncate.AtEnd
         dropBtn.Text = "  " .. tostring(currentText) .. "  v" dropBtn.AutoButtonColor = false dropBtn.Parent = row
@@ -2086,7 +2099,8 @@ buildMainUI = function()
     local function MakeActionBtn(parent, orderFn, text, accentColor, onClick)
         local b = Instance.new("TextButton")
         b.LayoutOrder = orderFn() b.Size = UDim2.new(1, 0, 0, 32) b.BackgroundColor3 = TH.Main b.BackgroundTransparency = 0.22
-        b.Font = TH.BodyFont b.TextSize = 12 b.TextColor3 = accentColor or TH.Text b.Text = text b.AutoButtonColor = false b.Parent = parent
+        b.Font = TH.BodyFont b.TextSize = 12 b.TextColor3 = accentColor or TH.Text
+        b.TextTruncate = Enum.TextTruncate.AtEnd b.Text = text b.AutoButtonColor = false b.Parent = parent
         AddCorner(b, 8) AddStroke(b, accentColor or TH.Border, 1.2, 0.35) AddHover(b, 0.22, 0.08)
         b.Activated:Connect(function() if onClick then onClick(b) end end)
         return b
@@ -2109,7 +2123,7 @@ buildMainUI = function()
 
     -- ==================== 1. Fast Raid Tab ====================
     do
-        local modeCard, mOrd = MakeCard(RaidPage, "1. Choose Role (Lobby Unequip + Always Auto Raid)")
+        local modeCard, mOrd = MakeCard(RaidPage, "1. Choose Role (Lobby Unequip + Always Auto Raid)", TH.Gold)
         local setLeaderVis, setJoinVis, setSoloVis
 
         local function setRaidMode(newMode)
@@ -2155,7 +2169,7 @@ buildMainUI = function()
             setRaidMode(v and "SoloRaid" or "None")
         end)
 
-        local teamSlotCard, tsOrd = MakeCard(RaidPage, "Team 1 / 2 / 3 Slot (Unequip Inside Raid)")
+        local teamSlotCard, tsOrd = MakeCard(RaidPage, "Team 1 / 2 / 3 Slot (Unequip Inside Raid)", TH.Cyan)
         MakeToggle(teamSlotCard, tsOrd, "Enable Selected Team (Unequip When In Raid)", Config.AutoSelectedTeamPreset == true, function(v)
             Config.AutoSelectedTeamPreset = v
             RuntimeState.UnequippedForCurrentRaid = false
@@ -2185,11 +2199,11 @@ buildMainUI = function()
             saveCurrentTeamToSlot(Config.SelectedTeamSlot)
         end)
 
-        local monCard, monOrd = MakeCard(RaidPage, "Party Monitor (Live)")
+        local monCard, monOrd = MakeCard(RaidPage, "Party Monitor (Live)", TH.Green)
         local monSummary = Instance.new("TextLabel")
         monSummary.LayoutOrder = monOrd() monSummary.Size = UDim2.new(1, 0, 0, 18) monSummary.BackgroundTransparency = 1
         monSummary.Font = TH.SubFont monSummary.TextSize = 11 monSummary.TextColor3 = TH.Muted
-        monSummary.TextXAlignment = Enum.TextXAlignment.Left monSummary.Text = "Idle" monSummary.Parent = monCard
+        monSummary.TextXAlignment = Enum.TextXAlignment.Left monSummary.TextTruncate = Enum.TextTruncate.AtEnd monSummary.Text = "Idle" monSummary.Parent = monCard
 
         local monHolder = Instance.new("Frame")
         monHolder.LayoutOrder = monOrd() monHolder.Size = UDim2.new(1, 0, 0, 0) monHolder.AutomaticSize = Enum.AutomaticSize.Y
@@ -2224,11 +2238,14 @@ buildMainUI = function()
                 local keep, inCount = {}, 0
                 for i, nm in ipairs(names) do
                     keep[nm] = true
+                    local isLeaderRow = (nm == Config.LeaderName)
                     local r = monRows[nm]
                     if not r then
                         local f = Instance.new("Frame")
                         f.Size = UDim2.new(1, 0, 0, 22) f.BackgroundColor3 = TH.Main f.BackgroundTransparency = 0.45 f.Parent = monHolder
                         AddCorner(f, 6)
+                        local stroke = Instance.new("UIStroke")
+                        stroke.Thickness = 1 stroke.Transparency = 0.65 stroke.Parent = f
                         local nl = Instance.new("TextLabel")
                         nl.Size = UDim2.new(0.58, -8, 1, 0) nl.Position = UDim2.new(0, 8, 0, 0) nl.BackgroundTransparency = 1
                         nl.Font = TH.SubFont nl.TextSize = 11 nl.TextColor3 = TH.Text nl.TextXAlignment = Enum.TextXAlignment.Left
@@ -2236,16 +2253,19 @@ buildMainUI = function()
                         local sl = Instance.new("TextLabel")
                         sl.Size = UDim2.new(0.42, -8, 1, 0) sl.Position = UDim2.new(0.58, 0, 0, 0) sl.BackgroundTransparency = 1
                         sl.Font = TH.BodyFont sl.TextSize = 11 sl.TextXAlignment = Enum.TextXAlignment.Right sl.Parent = f
-                        r = { frame = f, name = nl, status = sl }
+                        r = { frame = f, stroke = stroke, name = nl, status = sl }
                         monRows[nm] = r
                     end
                     r.frame.LayoutOrder = i
+                    r.stroke.Color = isLeaderRow and TH.Gold or TH.Border
+                    r.stroke.Transparency = isLeaderRow and 0.35 or 0.72
                     local txt, col = monStatusFor(nm)
                     if txt == "IN RAID" then inCount += 1 end
                     local tag = ""
                     if nm == LocalPlayer.Name then tag = " (You)"
                     elseif Config.RaidMode == "AutoJoinLeader" and nm == Config.LeaderName then tag = " (Leader)" end
                     r.name.Text = nm .. tag
+                    r.name.TextColor3 = isLeaderRow and TH.Gold or TH.Text
                     r.status.Text = txt
                     r.status.TextColor3 = col
                 end
@@ -2257,12 +2277,13 @@ buildMainUI = function()
                 end
                 local modeTxt = (Config.RaidMode == "AutoCreateLeader" and "Leader") or (Config.RaidMode == "AutoJoinLeader" and "Member")
                     or (Config.RaidMode == "SoloRaid" and "Solo") or "Idle"
-                monSummary.Text = modeTxt .. "  -  " .. tostring(inCount) .. "/" .. tostring(#names) .. " in raid  -  round " .. tostring(RuntimeState.RaidRoundCount)
+                local eqTag = readCurrentTeamKeys() and "TEAM_ON" or "TEAM_EMPTY"
+                monSummary.Text = modeTxt .. "  -  " .. tostring(inCount) .. "/" .. tostring(#names) .. " in raid  -  round " .. tostring(RuntimeState.RaidRoundCount) .. "  -  " .. eqTag
                 task.wait(1.5)
             end
         end)
 
-        local setCard, sOrd = MakeCard(RaidPage, "2. Raid Settings")
+        local setCard, sOrd = MakeCard(RaidPage, "2. Raid Settings", TH.Gold)
         MakeDropdownRow(setCard, sOrd, "Leader Name", function()
             local t = {}
             for _, plr in ipairs(Players:GetPlayers()) do
@@ -2353,7 +2374,7 @@ buildMainUI = function()
 
     -- ==================== 2. Story Tab ====================
     do
-        local card, ord = MakeCard(StoryPage, "Auto Story")
+        local card, ord = MakeCard(StoryPage, "Auto Story", TH.Cyan)
         MakeToggle(card, ord, "Enable Auto Story", Config.AutoStory, function(v)
             Config.AutoStory = v
             RuntimeState.StoryActive = false
@@ -2401,7 +2422,7 @@ buildMainUI = function()
 
     -- ==================== 3. Boss Modes Tab ====================
     do
-        local card, ord = MakeCard(BossesPage, "Boss Rush & World Boss")
+        local card, ord = MakeCard(BossesPage, "Boss Rush & World Boss", TH.Purple)
         MakeToggle(card, ord, "Enable Auto Boss Rush", Config.AutoBossRush, function(v)
             Config.AutoBossRush = v
             clearSideModeStuck(v and "rush_enabled" or "rush_disabled")
@@ -2438,7 +2459,7 @@ buildMainUI = function()
 
     -- ==================== 4. Combat, Revive & Roll Tab ====================
     do
-        local card, ord = MakeCard(CombatPage, "Combat, Revive & Roll")
+        local card, ord = MakeCard(CombatPage, "Combat, Revive & Roll", TH.Green)
         MakeToggle(card, ord, "Game Auto Battle", Config.GameAutoBattle, function(v) Config.GameAutoBattle = v pcall(function() SettingRemote:FireServer("auto", v) end) end)
         MakeChoiceRow(card, ord, "Speed", { "1x", "2x", "3x" }, tostring(Config.BattleSpeed) .. "x", function(v)
             local spd = tonumber(v:match("%d+")) or 2 Config.BattleSpeed = spd pcall(function() SettingRemote:FireServer("speed", spd) end)
@@ -2461,7 +2482,7 @@ buildMainUI = function()
 
     -- ==================== 5. Gear, Smart Auto-Equip & Claims Tab ====================
     do
-        local smartCard, smOrd = MakeCard(LootPage, "Smart Auto-Equip (Elements.Chars + Defs.Chars + Gear)")
+        local smartCard, smOrd = MakeCard(LootPage, "Smart Auto-Equip (Elements.Chars + Defs.Chars + Gear)", TH.Gold)
         MakeToggle(smartCard, smOrd, "Enable Smart Auto-Equip", Config.SmartAutoEquip ~= false, function(v)
             Config.SmartAutoEquip = v
         end)
@@ -2495,11 +2516,11 @@ buildMainUI = function()
             equipGearByRoleForTeam(false, true)
         end)
 
-        local card, ord = MakeCard(LootPage, "Auto Claims")
+        local card, ord = MakeCard(LootPage, "Auto Claims", TH.Cyan)
         MakeToggle(card, ord, "Auto Claim Daily, Quests & Index", Config.AutoClaimAll, function(v) Config.AutoClaimAll = v end)
         MakeToggle(card, ord, "Auto Open World & Guild Loot Bags", Config.AutoOpenLootBags, function(v) Config.AutoOpenLootBags = v end)
 
-        local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest (Verified)")
+        local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest (Verified)", TH.Green)
         MakeToggle(gCard, gOrd, "Auto Upgrade Equipped Gear", Config.AutoUpgradeGear, function(v) Config.AutoUpgradeGear = v end)
         MakeToggle(gCard, gOrd, "Auto Reforge Equipped Gear", Config.AutoReforgeGear, function(v) Config.AutoReforgeGear = v end)
         MakeChoiceRow(gCard, gOrd, "Reforge Grade", { "A", "S" }, tostring(Config.ReforgeTargetGrade or "S"), function(v) Config.ReforgeTargetGrade = tostring(v) end)
@@ -2510,7 +2531,7 @@ buildMainUI = function()
 
     -- ==================== 6. UI & Keys Tab ====================
     do
-        local card, ord = MakeCard(ConfigsPage, "Hide / Show & Scale")
+        local card, ord = MakeCard(ConfigsPage, "Hide / Show & Scale", TH.Cyan)
         MakeChoiceRow(card, ord, "UI Scale", { "80%", "100%", "125%", "150%" }, tostring(math.floor((Config.UIScale or 1.25) * 100 + 0.5)) .. "%", function(v)
             local pct = tonumber(v:match("%d+")) or 125
             Config.UIScale = pct / 100
@@ -2556,7 +2577,7 @@ buildMainUI = function()
 
     -- ==================== 7. Account Config & Share ====================
     do
-        local card, ord = MakeCard(ConfigsPage, "Account Config (Auto-Save) & Share")
+        local card, ord = MakeCard(ConfigsPage, "Account Config (Auto-Save) & Share", TH.Gold)
 
         local info = Instance.new("TextLabel")
         info.LayoutOrder = ord()
