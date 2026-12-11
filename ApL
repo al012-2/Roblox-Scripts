@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (v7: Instant raidend Listener + Elements/Defs + Role Gear + TeamSlot)
+-- Anime Pixel Legends | Fast AFK Raid Hub (v8: Anti-Premature Leave + Stable Party Sync)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -76,7 +76,7 @@ local RollFunc = Remotes:WaitForChild("Roll", 10)
 local PartyEv = Remotes:WaitForChild("Party", 10)
 local BattleEv = Remotes:FindFirstChild("Battle", 10)
 
-local PartyState = { ids = {}, names = {}, emptyTeam = {}, count = 0, at = 0, id = nil }
+local PartyState = { ids = {}, names = {}, emptyTeam = {}, count = 0, at = 0, id = nil, state = nil }
 if PartyEv and PartyEv:IsA("RemoteEvent") then
     bindGlobal(PartyEv.OnClientEvent:Connect(function(kind, data)
         if kind ~= "party" or type(data) ~= "table" or type(data.members) ~= "table" then return end
@@ -97,8 +97,13 @@ if PartyEv and PartyEv:IsA("RemoteEvent") then
                 end
             end
         end
-        PartyState.ids, PartyState.names, PartyState.emptyTeam, PartyState.count = ids, names, emptyTeam, c
-        PartyState.at, PartyState.id = os.clock(), data.id
+        PartyState.ids = ids
+        PartyState.names = names
+        PartyState.emptyTeam = emptyTeam
+        PartyState.count = c
+        PartyState.at = os.clock()
+        PartyState.id = data.id
+        PartyState.state = data.state
     end))
 end
 
@@ -550,18 +555,22 @@ if BattleEv and BattleEv:IsA("RemoteEvent") then
                     end
                 end)
             end
-        elseif kind == "state" and type(payload) == "table" and payload.state == "fight" then
-            if not RuntimeState.WasInRaidFight then
-                RuntimeState.WasInRaidFight = true
-                RuntimeState.FightStartedAt = os.clock()
-                markProgress("fight_state")
-            end
-            if Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
-                task.defer(function()
-                    if isAlive() and Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
-                        unequipTeamForActiveRaid(true)
-                    end
-                end)
+        elseif kind == "state" and type(payload) == "table" then
+            if payload.state == "fight" and payload.raid ~= nil then
+                if not RuntimeState.WasInRaidFight then
+                    RuntimeState.WasInRaidFight = true
+                    RuntimeState.FightStartedAt = os.clock()
+                    markProgress("fight_state")
+                end
+                if Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
+                    task.defer(function()
+                        if isAlive() and Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
+                            unequipTeamForActiveRaid(true)
+                        end
+                    end)
+                end
+            elseif payload.state == "idle" then
+                RuntimeState.WasInRaidFight = false
             end
         end
     end))
@@ -774,7 +783,7 @@ local function isRaidUiActive()
     local freshParty = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
     local inFight = isEffectivelyVisible(cachedUi.leaveRaid)
         or isEffectivelyVisible(cachedUi.raidHud)
-        or (freshParty and RuntimeState.InActiveParty and (os.clock() - RuntimeState.PartyCreatedAt) > ((tonumber(Config.LobbyWait) or 20) + 4))
+        or (freshParty and tostring(PartyState.state or ""):lower() == "fight")
     return inFight, isResultOpen("raid")
 end
 
@@ -913,6 +922,7 @@ end
 local function getDroppedMembersInRaid()
     if Config.RaidMode == "SoloRaid" or #Config.Members == 0 then return {} end
     if PartyState.count == 0 or (os.clock() - PartyState.at) > 12 then return {} end
+    if tostring(PartyState.state or ""):lower() ~= "fight" then return {} end
     RuntimeState.DropStrikes = RuntimeState.DropStrikes or {}
 
     local dropped = {}
@@ -2718,11 +2728,12 @@ task.spawn(function()
                 else
                     local missingServer = getMissingServerMembers()
                     local hasFreshPartyRoster = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
-                    local droppedInFight = (inFight and hasFreshPartyRoster and (os.clock() - RuntimeState.FightStartedAt) > 12) and getDroppedMembersInRaid() or {}
+                    local isFightState = tostring(PartyState.state or ""):lower() == "fight"
+                    local droppedInFight = (inFight and isFightState and hasFreshPartyRoster and (os.clock() - RuntimeState.FightStartedAt) > 20) and getDroppedMembersInRaid() or {}
 
                     if #droppedInFight > 0 then
                         dropConfirmCount += 1
-                        if dropConfirmCount >= 3 then
+                        if dropConfirmCount >= 4 then
                             dropConfirmCount = 0
                             RuntimeState.DropStrikes = RuntimeState.DropStrikes or {}
                             RuntimeState.IgnoredUntil = RuntimeState.IgnoredUntil or {}
@@ -2740,13 +2751,13 @@ task.spawn(function()
                     else
                         dropConfirmCount = 0
                         local freshParty = (PartyState.count > 0) and ((os.clock() - PartyState.at) <= 12)
-                        if RuntimeState.InActiveParty and not inFight and not resultOpen and not freshParty and (os.clock() - RuntimeState.PartyCreatedAt) > 20 then
+                        if RuntimeState.InActiveParty and not inFight and not resultOpen and not freshParty and (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
                             RuntimeState.InActiveParty = false
                         end
 
-                        if not inFight and not RuntimeState.RushActive then
+                        if not inFight and not RuntimeState.InActiveParty and not freshParty and not RuntimeState.RushActive then
                             if leaderStuckSince == 0 then leaderStuckSince = os.clock() end
-                            if (os.clock() - leaderStuckSince) > 20 then
+                            if (os.clock() - leaderStuckSince) > 22 then
                                 leaderStuckSince = os.clock()
                                 RuntimeState.InActiveParty = false
                                 pcall(function() safeInvoke(RaidRemote, "leave", nil, nil) end)
@@ -2790,11 +2801,11 @@ task.spawn(function()
                     end
                     equipSavedTeam(true)
                     markProgress("waiting_leader_online")
-                elseif inFight and hasFreshParty and (os.clock() - RuntimeState.FightStartedAt) > 6 and not leaderInMyParty then
+                elseif hasFreshParty and tostring(PartyState.state or ""):lower() == "fight" and (os.clock() - RuntimeState.FightStartedAt) > 10 and not leaderInMyParty then
                     setStatus("Leader left raid -> Leaving!")
                     leaveRaidNow()
                     markProgress("leader_left_sync")
-                elseif inFight and pid ~= nil and tostring(pid) ~= tostring(PartyState.id) then
+                elseif hasFreshParty and pid ~= nil and tostring(pid) ~= tostring(PartyState.id) and tostring(PartyState.state or ""):lower() ~= "fight" then
                     setStatus("Leader opened new room -> Leave Raid to join!")
                     leaveRaidNow()
                     equipSavedTeam(true)
@@ -2806,7 +2817,7 @@ task.spawn(function()
                         if Config.AutoSubTeamCycle and not RuntimeState.SubUnequippedForRaid2 then
                             unequipSubTeam(true)
                         end
-                        if not hasFreshParty and pid == nil and (os.clock() - RuntimeState.PartyCreatedAt) > 20 then
+                        if not hasFreshParty and pid == nil and (os.clock() - RuntimeState.PartyCreatedAt) > 25 then
                             RuntimeState.InActiveParty = false
                         end
                         setStatus("In lobby -> Waiting for Start...")
@@ -2848,7 +2859,7 @@ task.spawn(function()
                 lastDbg = os.clock()
                 pcall(function() print("[APL] raid list:", HttpService:JSONEncode(RuntimeState.LastList or {})) end)
             end
-            task.wait(0.6)
+            task.wait(0.8)
         else
             task.wait(1)
         end
