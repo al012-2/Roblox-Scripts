@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (v11.1: Thread Identity 2 Meta.TeamPower + MaxPower)
+-- Anime Pixel Legends | Fast AFK Raid Hub (v11.2: Timed Specials & Gear Abilities)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -497,11 +497,13 @@ local function getDefaultConfig()
         AutoWorldBoss = false,
         SecretBossMode = "Fight",
 
-        -- Combat, Revive & Roll
+        -- Combat, Revive & Roll (Timing: "Always" | "BossOnly" | "Wave1" | "Wave2" | "Wave1+2" | "Off")
         GameAutoBattle = false,
         BattleSpeed = 2,
         AutoSpecials = false,
+        SpecialTiming = "BossOnly",
         AutoGearAbilities = false,
+        GearTiming = "BossOnly",
         AutoRetry = false,
         AutoReviveToken = false,
         AutoGiveUp = false,
@@ -559,6 +561,8 @@ local RuntimeState = {
     DropStrikes = {},
     IgnoredUntil = {},
     LastList = nil,
+    CurrentWave = 0,
+    CurrentWaveHasBoss = false,
 }
 
 local function markProgress(reason)
@@ -593,14 +597,32 @@ end
 local equipSelectedTeamPreset
 local unequipTeamForActiveRaid
 
+local function payloadHasBoss(p)
+    if type(p) ~= "table" then return false end
+    if p.boss == true or (type(p.bossKey) == "string" and p.bossKey ~= "") then return true end
+    if type(p.foes) == "table" then
+        for _, foe in pairs(p.foes) do
+            if type(foe) == "table" and foe.boss == true then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 if BattleEv and BattleEv:IsA("RemoteEvent") then
     bindGlobal(BattleEv.OnClientEvent:Connect(function(kind, payload)
         if not isAlive() or Config.Paused then return end
-        if kind == "raidend" and type(payload) == "table" then
+        if kind == "wave" and type(payload) == "table" then
+            RuntimeState.CurrentWave = tonumber(payload.wave) or RuntimeState.CurrentWave
+            RuntimeState.CurrentWaveHasBoss = payloadHasBoss(payload)
+        elseif kind == "raidend" and type(payload) == "table" then
             local resStr = tostring(payload.result or "done")
             RuntimeState.WasInRaidFight = false
             RuntimeState.FightStartedAt = 0
             RuntimeState.UnequippedForCurrentRaid = false
+            RuntimeState.CurrentWave = 0
+            RuntimeState.CurrentWaveHasBoss = false
             markProgress("raidend_" .. resStr)
             if Config.AutoSelectedTeamPreset then
                 task.defer(function()
@@ -610,24 +632,51 @@ if BattleEv and BattleEv:IsA("RemoteEvent") then
                 end)
             end
         elseif kind == "state" and type(payload) == "table" then
-            if payload.state == "fight" and payload.raid ~= nil then
-                if not RuntimeState.WasInRaidFight then
-                    RuntimeState.WasInRaidFight = true
-                    RuntimeState.FightStartedAt = os.clock()
-                    markProgress("fight_state")
-                end
-                if Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
-                    task.defer(function()
-                        if isAlive() and Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
-                            unequipTeamForActiveRaid(true)
-                        end
-                    end)
+            if type(payload.wave) == "number" then
+                RuntimeState.CurrentWave = payload.wave
+            end
+            if payload.state == "fight" then
+                RuntimeState.CurrentWaveHasBoss = payloadHasBoss(payload)
+                if payload.raid ~= nil then
+                    if not RuntimeState.WasInRaidFight then
+                        RuntimeState.WasInRaidFight = true
+                        RuntimeState.FightStartedAt = os.clock()
+                        markProgress("fight_state")
+                    end
+                    if Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
+                        task.defer(function()
+                            if isAlive() and Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
+                                unequipTeamForActiveRaid(true)
+                            end
+                        end)
+                    end
                 end
             elseif payload.state == "idle" then
                 RuntimeState.WasInRaidFight = false
+                RuntimeState.CurrentWave = 0
+                RuntimeState.CurrentWaveHasBoss = false
             end
         end
     end))
+end
+
+local function shouldTriggerAbility(enabledFlag, timingMode)
+    if not enabledFlag then return false end
+    local mode = tostring(timingMode or "BossOnly")
+    if mode == "Off" then return false end
+    if mode == "Always" then return true end
+    local w = tonumber(RuntimeState.CurrentWave) or 0
+    local isBoss = RuntimeState.CurrentWaveHasBoss == true
+    if mode == "BossOnly" then
+        return isBoss
+    elseif mode == "Wave1" then
+        return w == 1
+    elseif mode == "Wave2" then
+        return w == 2
+    elseif mode == "Wave1+2" then
+        return w == 1 or w == 2
+    end
+    return isBoss
 end
 
 local ACCOUNT_PROFILE = "Account_" .. LocalPlayer.Name
@@ -903,6 +952,8 @@ local function leaveRaidNow()
     RuntimeState.RaidRoundCount = 0
     RuntimeState.SubUnequippedForRaid2 = false
     RuntimeState.UnequippedForCurrentRaid = false
+    RuntimeState.CurrentWave = 0
+    RuntimeState.CurrentWaveHasBoss = false
     keepGameRaidAutoOn()
     safeInvoke(RaidRemote, "leave", nil, nil)
     if cachedUi.leaveRaid and isEffectivelyVisible(cachedUi.leaveRaid) and cachedUi.leaveRaid:IsA("GuiButton") then
@@ -932,6 +983,8 @@ local function pressLeaveRaidButton()
     RuntimeState.RaidRoundCount = 0
     RuntimeState.SubUnequippedForRaid2 = false
     RuntimeState.UnequippedForCurrentRaid = false
+    RuntimeState.CurrentWave = 0
+    RuntimeState.CurrentWaveHasBoss = false
     keepGameRaidAutoOn()
 
     safeInvoke(RaidRemote, "leave", nil, nil)
@@ -1347,12 +1400,10 @@ local function equipBestUnits(silent, allowMember)
 
     local bestTeam = buildSmartTeamForComp(candidates, maxSlots, Config.SmartTeamComp)
 
-    -- already the same set of units -> nothing to do
     if sameTeamSet(bestTeam, curTeam) then
         return true
     end
 
-    -- never lower the team power by more than MaxPowerDropPct (default 15%)
     local before = getTeamPower()
     local projected = teamPowerOf(d, bestTeam)
     local maxDrop = (tonumber(Config.MaxPowerDropPct) or 15) / 100
@@ -1829,7 +1880,8 @@ buildMainUI = function()
     task.spawn(function()
         while isAlive() and Footer.Parent do
             local age = os.time() - RuntimeState.LastProgressAt
-            lastLabel.Text = tostring(RuntimeState.LastReason) .. "  " .. tostring(age) .. "s"
+            local wTag = RuntimeState.CurrentWave > 0 and ("W" .. tostring(RuntimeState.CurrentWave) .. (RuntimeState.CurrentWaveHasBoss and "B" or "")) or ""
+            lastLabel.Text = tostring(RuntimeState.LastReason) .. (wTag ~= "" and (" [" .. wTag .. "]") or "") .. " " .. tostring(age) .. "s"
             local anyMode = (Config.RaidMode ~= "None") or Config.AutoStory or Config.AutoBossRush or Config.AutoGuildBoss or Config.AutoWorldBoss
             statusDot.BackgroundColor3 = Config.Paused and TH.Red or ((anyMode and age > 90) and TH.Gold or TH.Green)
             task.wait(1)
@@ -2440,7 +2492,13 @@ buildMainUI = function()
             local spd = tonumber(v:match("%d+")) or 2 Config.BattleSpeed = spd pcall(function() SettingRemote:FireServer("speed", spd) end)
         end)
         MakeToggle(card, ord, "Auto Specials", Config.AutoSpecials == true, function(v) Config.AutoSpecials = v end)
+        MakeChoiceRow(card, ord, "Special When", { "BossOnly", "Always", "Wave1", "Wave2", "Wave1+2" }, tostring(Config.SpecialTiming or "BossOnly"), function(v)
+            Config.SpecialTiming = tostring(v)
+        end)
         MakeToggle(card, ord, "Auto Gear Abilities", Config.AutoGearAbilities == true, function(v) Config.AutoGearAbilities = v end)
+        MakeChoiceRow(card, ord, "Gear When", { "BossOnly", "Always", "Wave1", "Wave2", "Wave1+2" }, tostring(Config.GearTiming or "BossOnly"), function(v)
+            Config.GearTiming = tostring(v)
+        end)
         MakeToggle(card, ord, "Auto Retry on Defeat", Config.AutoRetry == true, function(v) Config.AutoRetry = v end)
         MakeToggle(card, ord, "Auto Use Revive Tokens", Config.AutoReviveToken == true, function(v) Config.AutoReviveToken = v end)
         MakeToggle(card, ord, "Auto Give Up (No Token)", Config.AutoGiveUp == true, function(v) Config.AutoGiveUp = v end)
@@ -2707,6 +2765,8 @@ task.spawn(function()
                 RuntimeState.WasInRaidFight = false
                 RuntimeState.FightStartedAt = 0
                 RuntimeState.UnequippedForCurrentRaid = false
+                RuntimeState.CurrentWave = 0
+                RuntimeState.CurrentWaveHasBoss = false
                 dropConfirmCount = 0
                 markProgress("raid_ended_" .. tostring(RuntimeState.RaidRoundCount))
                 if Config.AutoSelectedTeamPreset then
@@ -3059,10 +3119,10 @@ task.spawn(function()
     while isAlive() do
         if not Config.Paused then
             local d = getPlayerData()
-            if Config.AutoSpecials then
+            if shouldTriggerAbility(Config.AutoSpecials, Config.SpecialTiming) then
                 for _, charId in ipairs(d.team or {}) do pcall(function() SpecialRemote:FireServer(charId) end) end
             end
-            if Config.AutoGearAbilities then
+            if shouldTriggerAbility(Config.AutoGearAbilities, Config.GearTiming) then
                 for _, charId in ipairs(d.team or {}) do
                     local eq = (d.equip and d.equip[charId]) or {}
                     for slotIdx = 1, 4 do if eq[slotIdx] and eq[slotIdx] ~= "" then pcall(function() GearAbilityRemote:FireServer(charId, slotIdx) end) end end
