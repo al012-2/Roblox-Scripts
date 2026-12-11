@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (v10: UI Polish + Anti-Premature Leave + Stable Party Sync)
+-- Anime Pixel Legends | Fast AFK Raid Hub (v11: Priority Queue Guild Boss + Boss Rush + Raid)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -441,12 +441,15 @@ local function getDefaultConfig()
         StoryDiff = 1,
         StoryPowerGate = true,
 
-        -- Boss Rush & World Boss Anti-Stuck
+        -- Boss Rush, Guild Boss & Priority Queue
+        PriorityOrder = "Guild>Rush>Raid", -- "Guild>Rush>Raid" | "Rush>Guild>Raid"
+        AutoGuildBoss = false,
+        GuildBossCooldownMin = 60,
         AutoBossRush = false,
         RushId = (BossRushModule.Rushes and BossRushModule.Rushes[1] and BossRushModule.Rushes[1].id) or "bijuu",
         RushBankAfter = 5,
         RushPowerGate = true,
-        RushPriorityOverRaid = false,
+        RushPriorityOverRaid = true,
         RushCooldownMinutes = 60,
         RushMaxSeconds = 45,
         AutoEquipBestForRush = true,
@@ -506,6 +509,10 @@ local RuntimeState = {
     LastRushAutoMode = nil,
     WantBossRush = false,
     LastRushRunAt = 0,
+    GuildBossActive = false,
+    GuildBossStartedAt = 0,
+    LastGuildBossAt = 0,
+    WantGuildBoss = false,
     LastWbAt = 0,
     LastVoteRound = 0,
     UsingBestTeam = false,
@@ -527,6 +534,14 @@ local function clearSideModeStuck(reason)
     RuntimeState.PriorityWaitStartedAt = 0
     RuntimeState.LastRushRunAt = os.time()
     markProgress(reason or "side_mode_released")
+end
+
+local function clearGuildBossState(reason)
+    RuntimeState.GuildBossActive = false
+    RuntimeState.GuildBossStartedAt = 0
+    RuntimeState.WantGuildBoss = false
+    RuntimeState.LastGuildBossAt = os.time()
+    markProgress(reason or "guild_boss_done")
 end
 
 local statusLabel = nil
@@ -688,6 +703,7 @@ local function applyShareCode(code)
         end
     end
     clearSideModeStuck("imported_code")
+    clearGuildBossState("imported_code")
     RuntimeState.StoryActive = false
     saveConfigProfile()
     pcall(function()
@@ -702,7 +718,7 @@ task.spawn(function()
     local hbFile = "APL_heartbeat_" .. LocalPlayer.Name .. ".txt"
     while isAlive() do
         if writefile then
-            local active = (Config.RaidMode ~= "None") or Config.AutoStory or Config.AutoBossRush or Config.AutoWorldBoss
+            local active = (Config.RaidMode ~= "None") or Config.AutoStory or Config.AutoBossRush or Config.AutoGuildBoss or Config.AutoWorldBoss
             local stamp = active and RuntimeState.LastProgressAt or os.time()
             local reason = active and RuntimeState.LastReason or "idle"
             pcall(writefile, hbFile, tostring(stamp) .. "|" .. reason)
@@ -1236,6 +1252,9 @@ end
 
 -- ==================== Mode & Counter Intelligence ====================
 local function getActiveModeContext()
+    if RuntimeState.GuildBossActive or RuntimeState.WantGuildBoss then
+        return "GuildBoss", "guild_boss"
+    end
     if RuntimeState.RushActive or RuntimeState.WantBossRush then
         return "BossRush", tostring(Config.RushId or "")
     end
@@ -1273,7 +1292,7 @@ local function getCounterAdjustment(modeName, targetKey, charKey, info)
         end
     end
 
-    if modeName == "BossRush" then
+    if modeName == "BossRush" or modeName == "GuildBoss" then
         local role = detectUnitRole(charKey, info)
         if role == "DPS" then adj += 20000 elseif role == "Healer" then adj += 12000 end
     elseif modeName == "Story" then
@@ -1867,7 +1886,7 @@ buildMainUI = function()
         while isAlive() and Footer.Parent do
             local age = os.time() - RuntimeState.LastProgressAt
             lastLabel.Text = tostring(RuntimeState.LastReason) .. "  " .. tostring(age) .. "s"
-            local anyMode = (Config.RaidMode ~= "None") or Config.AutoStory or Config.AutoBossRush or Config.AutoWorldBoss
+            local anyMode = (Config.RaidMode ~= "None") or Config.AutoStory or Config.AutoBossRush or Config.AutoGuildBoss or Config.AutoWorldBoss
             statusDot.BackgroundColor3 = Config.Paused and TH.Red or ((anyMode and age > 90) and TH.Gold or TH.Green)
             task.wait(1)
         end
@@ -2422,6 +2441,18 @@ buildMainUI = function()
 
     -- ==================== 3. Boss Modes Tab ====================
     do
+        local prioCard, pOrd = MakeCard(BossesPage, "Priority Queue (Cooldown Modes > Infinite Raid)", TH.Gold)
+        MakeChoiceRow(prioCard, pOrd, "Priority", { "Guild>Rush>Raid", "Rush>Guild>Raid" }, tostring(Config.PriorityOrder or "Guild>Rush>Raid"), function(v)
+            Config.PriorityOrder = tostring(v)
+        end)
+        MakeToggle(prioCard, pOrd, "Auto Guild Boss (When Ready)", Config.AutoGuildBoss == true, function(v)
+            Config.AutoGuildBoss = v
+            if v then markProgress("guild_boss_enabled") else clearGuildBossState("guild_boss_off") end
+        end)
+        MakeChoiceRow(prioCard, pOrd, "Guild CD (Min)", { "30", "60", "120" }, tostring(Config.GuildBossCooldownMin or 60), function(v)
+            Config.GuildBossCooldownMin = tonumber(v) or 60
+        end)
+
         local card, ord = MakeCard(BossesPage, "Boss Rush & World Boss", TH.Purple)
         MakeToggle(card, ord, "Enable Auto Boss Rush", Config.AutoBossRush, function(v)
             Config.AutoBossRush = v
@@ -2665,6 +2696,14 @@ env.APL_SmartHub_Cleanup = function()
     if guiRoot:FindFirstChild(GUI_NAME) then pcall(function() guiRoot:FindFirstChild(GUI_NAME):Destroy() end) end
 end
 
+local function isSideModeBlockingRaid()
+    if RuntimeState.GuildBossActive or RuntimeState.WantGuildBoss then return true end
+    if Config.AutoBossRush and Config.RushPriorityOverRaid and (RuntimeState.RushActive or RuntimeState.WantBossRush) then
+        return true
+    end
+    return false
+end
+
 -- ==================== Automation Loops ====================
 
 -- 1) Fast Raid Loop
@@ -2675,6 +2714,15 @@ task.spawn(function()
         if not Config.Paused and Config.RaidMode ~= "None" then
             keepGameRaidAutoOn()
             local inFight, resultOpen = isRaidUiActive()
+
+            if isSideModeBlockingRaid() then
+                if inFight or RuntimeState.InActiveParty then
+                    setStatus("Priority mode active -> Leaving Raid...")
+                    leaveRaidNow()
+                end
+                task.wait(2.0)
+                continue
+            end
 
             if not inFight and not readCurrentTeamKeys() then
                 equipAnyFallbackUnit(true)
@@ -2688,27 +2736,6 @@ task.spawn(function()
                 elseif not resultOpen and not RuntimeState.InActiveParty then
                     equipSelectedTeamPreset(true, false)
                 end
-            end
-
-            if Config.AutoBossRush and Config.RushPriorityOverRaid and RuntimeState.RushActive then
-                local rushMax = tonumber(Config.RushMaxSeconds) or 45
-                if (os.clock() - (RuntimeState.RushStartedAt or 0)) > rushMax then
-                    pcall(function() safeInvoke(RushFunc, "quit") end)
-                    clearSideModeStuck("rush_timeout_unstick")
-                else
-                    if inFight or RuntimeState.InActiveParty then
-                        setStatus("Boss Rush active -> Leaving Raid...")
-                        leaveRaidNow()
-                    else
-                        setStatus("Running Boss Rush (Priority)...")
-                    end
-                    equipBestAll(true)
-                    task.wait(2.0)
-                    continue
-                end
-            elseif not RuntimeState.RushActive then
-                RuntimeState.WantBossRush = false
-                RuntimeState.PriorityWaitStartedAt = 0
             end
 
             if inFight and not RuntimeState.WasInRaidFight then
@@ -2794,7 +2821,7 @@ task.spawn(function()
                             RuntimeState.InActiveParty = false
                         end
 
-                        if not inFight and not RuntimeState.InActiveParty and not freshParty and not RuntimeState.RushActive then
+                        if not inFight and not RuntimeState.InActiveParty and not freshParty and not RuntimeState.RushActive and not RuntimeState.GuildBossActive then
                             if leaderStuckSince == 0 then leaderStuckSince = os.clock() end
                             if (os.clock() - leaderStuckSince) > 22 then
                                 leaderStuckSince = os.clock()
@@ -2878,8 +2905,8 @@ end)
 task.spawn(function()
     local lastDbg = 0
     while isAlive() do
-        if not Config.Paused and Config.RaidMode == "AutoJoinLeader" and not RuntimeState.InActiveParty
-            and not RuntimeState.WasInRaidFight and Players:FindFirstChild(Config.LeaderName) then
+        if not Config.Paused and not isSideModeBlockingRaid() and Config.RaidMode == "AutoJoinLeader"
+            and not RuntimeState.InActiveParty and not RuntimeState.WasInRaidFight and Players:FindFirstChild(Config.LeaderName) then
             if not readCurrentTeamKeys() then
                 equipAnyFallbackUnit(true)
             end
@@ -2908,14 +2935,15 @@ task.spawn(function()
     end
 end)
 
--- 2) Story / Boss Rush / World Boss Loop
+-- 2) Priority Queue: Guild Boss / Boss Rush / Story / World Boss Loop
 task.spawn(function()
     while isAlive() do
         if not Config.Paused then
             local d, myPower, acted = getPlayerData(), getTeamPower(), false
             isRaidUiActive()
-            if RuntimeState.UsingBestTeam and not RuntimeState.RushActive and not RuntimeState.WantBossRush
-                and (os.clock() - (RuntimeState.LastBestEquipAt or 0)) > 60 then
+
+            local sideBusy = RuntimeState.RushActive or RuntimeState.WantBossRush or RuntimeState.GuildBossActive or RuntimeState.WantGuildBoss
+            if RuntimeState.UsingBestTeam and not sideBusy and (os.clock() - (RuntimeState.LastBestEquipAt or 0)) > 60 then
                 restoreSavedTeam(true)
             end
             if Config.AutoBossRush and RuntimeState.RushActive then refreshCachedGuis(2) end
@@ -2934,79 +2962,129 @@ task.spawn(function()
                 end
             end
 
-            if Config.AutoBossRush and not acted then
-                local rushInfo = BossRushModule.Rush and BossRushModule.Rush(Config.RushId)
-                if rushInfo then
-                    local totalBosses = (type(rushInfo.bosses) == "table" and #rushInfo.bosses) or 10
-                    local lastRec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, totalBosses)) or 0
-                    local canFullClear = (Config.RushBankAfter >= totalBosses) and ((not Config.RushPowerGate) or (myPower >= lastRec))
+            local guildCdSec = (tonumber(Config.GuildBossCooldownMin) or 60) * 60
+            local guildReady = Config.AutoGuildBoss and ((os.time() - (RuntimeState.LastGuildBossAt or 0)) >= guildCdSec)
 
-                    if RuntimeState.LastRushAutoMode ~= canFullClear then
-                        RuntimeState.LastRushAutoMode = canFullClear
-                        pcall(function() SettingRemote:FireServer("opt", { "rushAuto", canFullClear }) end)
+            local rushInfo = (Config.AutoBossRush and BossRushModule.Rush) and BossRushModule.Rush(Config.RushId) or nil
+            local rushCdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
+            local rushReady = rushInfo and ((os.time() - (RuntimeState.LastRushRunAt or 0)) >= rushCdSec)
+
+            local guildFirst = (tostring(Config.PriorityOrder or "Guild>Rush>Raid") ~= "Rush>Guild>Raid")
+
+            local function runGuildStep()
+                if not guildReady and not RuntimeState.GuildBossActive then return false end
+                if (os.clock() - (RuntimeState.GuildBossStartedAt or 0)) > 45 and RuntimeState.GuildBossActive then
+                    clearGuildBossState("guild_boss_timeout")
+                    return false
+                end
+                RuntimeState.WantGuildBoss = true
+                if not RuntimeState.GuildBossActive then
+                    RuntimeState.GuildBossActive = true
+                    RuntimeState.GuildBossStartedAt = os.clock()
+                    equipBestAll(true, true, true)
+                    local res = safeInvoke(GuildFunc, "boss")
+                    if isRemoteSuccess(res) then
+                        acted = true
+                        markProgress("guild_boss_start")
+                        return true
+                    else
+                        clearGuildBossState("guild_boss_cd_or_done")
+                        return false
                     end
-
-                    local cdSec = (tonumber(Config.RushCooldownMinutes) or 60) * 60
-                    local cdReady = (os.time() - (RuntimeState.LastRushRunAt or 0)) >= cdSec
-                    local rushMax = tonumber(Config.RushMaxSeconds) or 45
-
-                    if Config.RushPriorityOverRaid and cdReady and not RuntimeState.RushActive and not RuntimeState.WantBossRush then
-                        RuntimeState.WantBossRush = true
-                        RuntimeState.PriorityWaitStartedAt = os.clock()
-                        markProgress("rush_priority_check")
+                else
+                    if (os.clock() - (RuntimeState.GuildBossStartedAt or 0)) > 18 then
+                        clearGuildBossState("guild_boss_finished")
+                    else
+                        acted = true
+                        setStatus("Fighting Guild Boss...")
                     end
+                    return true
+                end
+            end
 
-                    if RuntimeState.WantBossRush and not RuntimeState.RushActive and (os.clock() - (RuntimeState.PriorityWaitStartedAt or 0)) > 8 then
-                        clearSideModeStuck("rush_priority_skip")
-                    end
+            local function runRushStep()
+                if not rushInfo then return false end
+                if not rushReady and not RuntimeState.RushActive then return false end
 
-                    local allowRushRun = (Config.RaidMode == "None") or RuntimeState.RushActive or (Config.RushPriorityOverRaid and RuntimeState.WantBossRush)
+                local totalBosses = (type(rushInfo.bosses) == "table" and #rushInfo.bosses) or 10
+                local lastRec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, totalBosses)) or 0
+                local canFullClear = (Config.RushBankAfter >= totalBosses) and ((not Config.RushPowerGate) or (myPower >= lastRec))
+                if RuntimeState.LastRushAutoMode ~= canFullClear then
+                    RuntimeState.LastRushAutoMode = canFullClear
+                    pcall(function() SettingRemote:FireServer("opt", { "rushAuto", canFullClear }) end)
+                end
 
-                    if allowRushRun and not RuntimeState.WasInRaidFight then
-                        local nextIdx = ((d.rush and d.rush[Config.RushId]) or 0) + 1
-                        local rec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, math.min(nextIdx, totalBosses))) or 0
-                        local mustBank = nextIdx > Config.RushBankAfter or (Config.RushPowerGate and myPower < rec)
-                        local rushRes = isResultOpen("rush")
-                        if rushRes and not RuntimeState.RushActive then
-                            RuntimeState.RushActive = true
-                            RuntimeState.RushStartedAt = RuntimeState.RushStartedAt > 0 and RuntimeState.RushStartedAt or os.clock()
-                        end
+                local rushMax = tonumber(Config.RushMaxSeconds) or 45
+                if Config.RushPriorityOverRaid and not RuntimeState.RushActive and not RuntimeState.WantBossRush then
+                    RuntimeState.WantBossRush = true
+                    RuntimeState.PriorityWaitStartedAt = os.clock()
+                    markProgress("rush_priority_check")
+                end
+                if RuntimeState.WantBossRush and not RuntimeState.RushActive and (os.clock() - (RuntimeState.PriorityWaitStartedAt or 0)) > 8 then
+                    clearSideModeStuck("rush_priority_skip")
+                    return false
+                end
 
-                        if RuntimeState.RushActive then
-                            if (os.clock() - (RuntimeState.RushStartedAt or 0)) > rushMax then
-                                pcall(function() safeInvoke(RushFunc, "quit") end)
-                                clearSideModeStuck("rush_max_cap")
-                            elseif rushRes then
-                                if mustBank then
-                                    local res = safeInvoke(RushFunc, "quit")
-                                    if isRemoteSuccess(res) then
-                                        clearSideModeStuck("rush_banked")
-                                    end
-                                else
-                                    local res = safeInvoke(RushFunc, "continue", nil)
-                                    if isRemoteSuccess(res) then markProgress("rush_continue_" .. nextIdx) end
-                                end
-                            elseif (os.time() - RuntimeState.LastProgressAt) > 35 then
-                                clearSideModeStuck("rush_stalled")
-                            end
-                        elseif not mustBank then
-                            equipBestAll(true)
-                            local res = safeInvoke(RushFunc, "start", Config.RushId)
-                            if isRemoteSuccess(res) then
-                                RuntimeState.RushActive = true
-                                RuntimeState.RushStartedAt = os.clock()
-                                markProgress("rush_start_" .. nextIdx)
-                            else
-                                clearSideModeStuck("rush_start_failed")
-                            end
+                local allowRushRun = (Config.RaidMode == "None") or RuntimeState.RushActive or (Config.RushPriorityOverRaid and RuntimeState.WantBossRush)
+                if not allowRushRun then return false end
+
+                local nextIdx = ((d.rush and d.rush[Config.RushId]) or 0) + 1
+                local rec = (BossRushModule.RecPower and BossRushModule.RecPower(rushInfo, math.min(nextIdx, totalBosses))) or 0
+                local mustBank = nextIdx > Config.RushBankAfter or (Config.RushPowerGate and myPower < rec)
+                local rushRes = isResultOpen("rush")
+                if rushRes and not RuntimeState.RushActive then
+                    RuntimeState.RushActive = true
+                    RuntimeState.RushStartedAt = RuntimeState.RushStartedAt > 0 and RuntimeState.RushStartedAt or os.clock()
+                end
+
+                if RuntimeState.RushActive then
+                    if (os.clock() - (RuntimeState.RushStartedAt or 0)) > rushMax then
+                        pcall(function() safeInvoke(RushFunc, "quit") end)
+                        clearSideModeStuck("rush_max_cap")
+                    elseif rushRes then
+                        if mustBank then
+                            local res = safeInvoke(RushFunc, "quit")
+                            if isRemoteSuccess(res) then clearSideModeStuck("rush_banked") end
                         else
-                            clearSideModeStuck("rush_power_skip")
+                            local res = safeInvoke(RushFunc, "continue", nil)
+                            if isRemoteSuccess(res) then markProgress("rush_continue_" .. nextIdx) end
                         end
+                    elseif (os.time() - RuntimeState.LastProgressAt) > 35 then
+                        clearSideModeStuck("rush_stalled")
+                    end
+                    acted = true
+                    return true
+                elseif not mustBank then
+                    equipBestAll(true)
+                    local res = safeInvoke(RushFunc, "start", Config.RushId)
+                    if isRemoteSuccess(res) then
+                        RuntimeState.RushActive = true
+                        RuntimeState.RushStartedAt = os.clock()
+                        markProgress("rush_start_" .. nextIdx)
+                        acted = true
+                        return true
+                    else
+                        clearSideModeStuck("rush_start_failed")
+                    end
+                else
+                    clearSideModeStuck("rush_power_skip")
+                end
+                return false
+            end
+
+            if not acted then
+                if guildFirst then
+                    if not runGuildStep() then
+                        runRushStep()
+                    end
+                else
+                    if not runRushStep() then
+                        runGuildStep()
                     end
                 end
             end
 
-            if Config.AutoStory and not acted and not RuntimeState.RushActive and not RuntimeState.WasInRaidFight then
+            if Config.AutoStory and not acted and not RuntimeState.RushActive and not RuntimeState.GuildBossActive and not RuntimeState.WasInRaidFight then
                 local stg, diff = Config.StoryStage, Config.StoryDiff
                 if Config.StoryMode == "BestCleared" then stg, diff = getBestClearedStory()
                 elseif Config.StoryMode == "Progress" then local cD, cS = StoryModule.Continue(d) diff, stg = cD or diff, cS or stg end
