@@ -454,10 +454,10 @@ local function getDefaultConfig()
         AutoVoteLeaderPet = false,
         LobbyWait = 20,
 
-        -- Team 1 / 2 / 3 Toggle + Clean Raid Unequip
+        -- Team 1 / 2 / 3 / 4 Toggle + Clean Raid Unequip
         AutoSelectedTeamPreset = false,
         SelectedTeamSlot = 1,
-        TeamSlotPresets = { [1] = {}, [2] = {}, [3] = {} },
+        TeamSlotPresets = { [1] = {}, [2] = {}, [3] = {}, [4] = {} },
 
         -- Smart Auto-Equip & Power Protection
         SmartAutoEquip = false,
@@ -664,7 +664,7 @@ local function loadConfigProfile(name)
         Config[k] = (decoded[k] ~= nil and type(decoded[k]) == type(v)) and decoded[k] or v
     end
     if type(Config.TeamSlotPresets) ~= "table" then
-        Config.TeamSlotPresets = { [1] = {}, [2] = {}, [3] = {} }
+        Config.TeamSlotPresets = { [1] = {}, [2] = {}, [3] = {}, [4] = {} }
     end
     return true
 end
@@ -1040,7 +1040,7 @@ local function snapshotTeamIfEquipped()
     local cur = readCurrentTeamKeys()
     if cur and #cur > 0 then
         Config.SavedSubTeam = cur
-        local slot = math.clamp(tonumber(Config.SelectedTeamSlot) or 1, 1, 3)
+        local slot = math.clamp(tonumber(Config.SelectedTeamSlot) or 1, 1, 4)
         Config.TeamSlotPresets = Config.TeamSlotPresets or {}
         if type(Config.TeamSlotPresets[slot]) ~= "table" or #Config.TeamSlotPresets[slot] == 0 then
             Config.TeamSlotPresets[slot] = cur
@@ -1056,7 +1056,7 @@ local function saveCurrentTeamToSlot(slotNum)
         setStatus("No equipped team to save to Team " .. tostring(slotNum))
         return false
     end
-    local s = math.clamp(tonumber(slotNum) or 1, 1, 3)
+    local s = math.clamp(tonumber(slotNum) or 1, 1, 4)
     Config.TeamSlotPresets = Config.TeamSlotPresets or {}
     local copy = {}
     for i, v in ipairs(cur) do copy[i] = v end
@@ -1074,7 +1074,7 @@ local function saveCurrentTeamToSlot(slotNum)
 end
 
 local function getPresetTeamForSlot(slotNum)
-    local s = math.clamp(tonumber(slotNum) or 1, 1, 3)
+    local s = math.clamp(tonumber(slotNum) or 1, 1, 4)
     local d = getPlayerData()
     if type(d.teams) == "table" then
         local entry = d.teams[s] or d.teams[tostring(s)]
@@ -1099,7 +1099,7 @@ local function getPresetTeamForSlot(slotNum)
 end
 
 equipSelectedTeamPreset = function(silent, force)
-    local slot = math.clamp(tonumber(Config.SelectedTeamSlot) or 1, 1, 3)
+    local slot = math.clamp(tonumber(Config.SelectedTeamSlot) or 1, 1, 4)
     local targetTeam = getPresetTeamForSlot(slot)
     if not targetTeam or #targetTeam == 0 then
         return equipAnyFallbackUnit(silent)
@@ -1278,6 +1278,39 @@ local function buildSmartTeamForComp(candidates, maxSlots, compMode)
     return picked
 end
 
+local function getMaxTeamSlots(d, curTeam)
+    local slots = 4
+    if type(Defs) == "table" then
+        local defMax = tonumber(Defs.TeamSize or Defs.MaxTeam or Defs.MaxTeamSize or Defs.TEAM_SIZE)
+        if defMax and defMax >= 1 then slots = math.max(slots, defMax) end
+    end
+    if type(Meta) == "table" then
+        if type(Meta.TeamSlots) == "function" then
+            local ok, v = withGameIdentity(function() return Meta.TeamSlots(d) end)
+            if ok and tonumber(v) and tonumber(v) >= 1 then slots = math.max(slots, tonumber(v)) end
+        elseif type(Meta.MaxTeam) == "function" then
+            local ok, v = withGameIdentity(function() return Meta.MaxTeam(d) end)
+            if ok and tonumber(v) and tonumber(v) >= 1 then slots = math.max(slots, tonumber(v)) end
+        elseif tonumber(Meta.MaxTeam) then
+            slots = math.max(slots, tonumber(Meta.MaxTeam))
+        end
+    end
+    if type(d) == "table" then
+        local dMax = tonumber(d.teamSlots or d.maxTeam or d.maxSlots)
+        if dMax and dMax >= 1 then slots = math.max(slots, dMax) end
+    end
+    slots = math.max(slots, #(curTeam or {}), #(Config.SavedSubTeam or {}))
+    return math.clamp(slots, 1, 6)
+end
+
+local function sameTeamSet(a, b)
+    if #(a or {}) ~= #(b or {}) then return false end
+    local map = {}
+    for _, k in ipairs(a) do map[k] = true end
+    for _, k in ipairs(b) do if not map[k] then return false end end
+    return true
+end
+
 local function equipBestUnits(silent, allowMember)
     if not allowMember and not canThisAccountRunSmartEquip() then
         return equipSavedTeam(silent)
@@ -1292,7 +1325,7 @@ local function equipBestUnits(silent, allowMember)
 
     refreshUnitPowers(d, 20)
 
-    local maxSlots = math.clamp(#curTeam > 0 and #curTeam or (#(Config.SavedSubTeam or {}) > 0 and #Config.SavedSubTeam or 4), 1, 6)
+    local maxSlots = getMaxTeamSlots(d, curTeam)
     local candidates = {}
     for charKey, info in pairs(d.owned) do
         if type(charKey) == "string" and unitPowerCache[charKey] then
@@ -1315,11 +1348,8 @@ local function equipBestUnits(silent, allowMember)
     local bestTeam = buildSmartTeamForComp(candidates, maxSlots, Config.SmartTeamComp)
 
     -- already the same set of units -> nothing to do
-    if #bestTeam == #curTeam then
-        local cur, same = {}, true
-        for _, k in ipairs(curTeam) do cur[k] = true end
-        for _, k in ipairs(bestTeam) do if not cur[k] then same = false break end end
-        if same then return true end
+    if sameTeamSet(bestTeam, curTeam) then
+        return true
     end
 
     -- never lower the team power by more than MaxPowerDropPct (default 15%)
@@ -1338,16 +1368,17 @@ local function equipBestUnits(silent, allowMember)
     end
 
     RuntimeState.LastTeamAction = os.clock()
-    for _ = 1, 2 do
+    local bestExpected = #bestTeam
+    for attempt = 1, 3 do
         pcall(function() SetTeamRemote:FireServer(bestTeam) end)
         task.wait(0.35)
         local afterTeam = readCurrentTeamKeys() or {}
-        if #afterTeam > 0 then
+        if sameTeamSet(afterTeam, bestTeam) or (attempt == 3 and #afterTeam > 0 and #afterTeam >= #curTeam) then
             RuntimeState.UsingBestTeam = true
             RuntimeState.SubUnequippedForRaid2 = false
             saveConfigProfile()
             if not silent then
-                setStatus("Smart Equip (" .. tostring(Config.SmartTeamComp) .. ") " .. tostring(math.floor(before)) .. " -> " .. tostring(math.floor(projected or 0)))
+                setStatus("Smart Equip (" .. tostring(Config.SmartTeamComp) .. ", " .. tostring(#afterTeam) .. "/" .. tostring(bestExpected) .. ") " .. tostring(math.floor(before)) .. " -> " .. tostring(math.floor(projected or 0)))
             end
             return true
         end
@@ -2101,7 +2132,7 @@ buildMainUI = function()
             setRaidMode(v and "SoloRaid" or "None")
         end)
 
-        local teamSlotCard, tsOrd = MakeCard(RaidPage, "Team 1 / 2 / 3 Slot (Unequip Inside Raid)", TH.Cyan)
+        local teamSlotCard, tsOrd = MakeCard(RaidPage, "Team 1 / 2 / 3 / 4 Slot (Unequip Inside Raid)", TH.Cyan)
         MakeToggle(teamSlotCard, tsOrd, "Enable Selected Team (Unequip When In Raid)", Config.AutoSelectedTeamPreset == true, function(v)
             Config.AutoSelectedTeamPreset = v
             RuntimeState.UnequippedForCurrentRaid = false
@@ -2114,7 +2145,7 @@ buildMainUI = function()
                 end
             end
         end)
-        MakeChoiceRow(teamSlotCard, tsOrd, "Team Slot", { "Team 1", "Team 2", "Team 3" }, "Team " .. tostring(Config.SelectedTeamSlot or 1), function(v)
+        MakeChoiceRow(teamSlotCard, tsOrd, "Team Slot", { "Team 1", "Team 2", "Team 3", "Team 4" }, "Team " .. tostring(Config.SelectedTeamSlot or 1), function(v)
             local s = tonumber(v:match("%d+")) or 1
             Config.SelectedTeamSlot = s
             if TeamSlotRemote then
