@@ -1,5 +1,5 @@
 -- =========================================================================
--- Anime Pixel Legends | Fast AFK Raid Hub (Team 1/2/3 Toggle + Clean Raid Unequip)
+-- Anime Pixel Legends | Fast AFK Raid Hub (v7: Instant raidend Listener + Elements/Defs + Role Gear + TeamSlot)
 -- =========================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -58,6 +58,8 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 
 local RaidRemote = Remotes:WaitForChild("Raid")
 local SetTeamRemote = Remotes:WaitForChild("SetTeam")
+local TeamSlotRemote = Remotes:FindFirstChild("TeamSlot")
+local TeamSaveRemote = Remotes:FindFirstChild("TeamSave")
 local SettingRemote = Remotes:WaitForChild("Setting")
 local SpecialRemote = Remotes:WaitForChild("Special")
 local GearAbilityRemote = Remotes:WaitForChild("GearAbility")
@@ -72,6 +74,7 @@ local GearFunc = Remotes:WaitForChild("Gear", 10)
 local CrestFunc = Remotes:WaitForChild("Crest", 10)
 local RollFunc = Remotes:WaitForChild("Roll", 10)
 local PartyEv = Remotes:WaitForChild("Party", 10)
+local BattleEv = Remotes:FindFirstChild("Battle", 10)
 
 local PartyState = { ids = {}, names = {}, emptyTeam = {}, count = 0, at = 0, id = nil }
 if PartyEv and PartyEv:IsA("RemoteEvent") then
@@ -105,100 +108,100 @@ local BossRushModule = require(Shared:WaitForChild("BossRush"))
 local Defs = require(Shared:WaitForChild("Defs"))
 local Meta = require(Shared:WaitForChild("Meta"))
 
--- ==================== Tier List & Role / Counter Maps ====================
-local UNIT_ROLE_MAP = {
-    soulking = "DPS",
-    numberonehero = "DPS",
-    finalmoonfang = "DPS",
-    crimsonlioness = "DPS",
-    spiritsaint = "DPS",
-    allcreationdevil = "DPS",
-    conquerorofflames = "DPS",
-    absolutedespair = "DPS",
-    theone = "DPS",
-    demonlordofthetempest = "DPS",
-    twinwolflord = "DPS",
-    knightofthesevereduniverse = "DPS",
-    beastofdarkness = "DPS",
-    kingofcurses = "DPS",
-    cosmicfearmonster = "DPS",
-    overlordofdeath = "DPS",
-    devilunion = "DPS",
-    thousandbladesknight = "Tank",
-    guardianoverseer = "Tank",
-    wrathshieldhero = "Tank",
-    sixpathswarlord = "Tank",
-    libragoldsaint = "Tank",
-    chiefofthekingdomofscience = "Healer",
-    wingofdarkness = "Healer",
-    requiemgangstar = "Healer",
-    goddessoflight = "Healer",
-    dragonscurse = "Healer",
-    rejectionprincess = "Healer",
-    goddessofthesacredflood = "Healer",
-    bankaicaptain = "Healer",
-}
+local ElementsModule = nil
+pcall(function() ElementsModule = require(Shared:FindFirstChild("Elements")) end)
 
-local UNIT_ELEMENT_MAP = {
-    crimsonlioness = "Fire",
-    conquerorofflames = "Fire",
-    theone = "Fire",
-    kingofcurses = "Fire",
-    devilunion = "Fire",
-    spiritsaint = "Nature",
-    chiefofthekingdomofscience = "Nature",
-    goddessofthesacredflood = "Water",
-    bankaicaptain = "Water",
-    goddessoflight = "Light",
-    wingofdarkness = "Dark",
-    cosmicfearmonster = "Dark",
-    overlordofdeath = "Dark",
-}
+local BalanceModule = nil
+pcall(function() BalanceModule = require(Shared:FindFirstChild("Balance")) end)
 
-local UNIT_TIER_BONUS = {
-    soulking = 250000,
-    numberonehero = 240000,
-    finalmoonfang = 230000,
-    thousandbladesknight = 220000,
-    guardianoverseer = 215000,
-    chiefofthekingdomofscience = 225000,
-    crimsonlioness = 150000,
-    spiritsaint = 145000,
-    wrathshieldhero = 140000,
-    wingofdarkness = 135000,
-    requiemgangstar = 135000,
-    goddessoflight = 135000,
-    dragonscurse = 135000,
-    rejectionprincess = 135000,
-}
-
-local GEAR_TIER_BONUS = {
-    hellfirefang = 200000,
-    bloodmoonscythe = 195000,
-    sacredsoulscythe = 190000,
-    judgementpool = 185000,
-    sundeitysroar = 180000,
-    blazingkat = 175000,
-    sorcerersendscythe = 170000,
-    thousandhandfan = 165000,
-    threesectionstaff = 160000,
-    lanceofthefirst = 155000,
-    undyingrosecuirass = 185000,
-    abyssalcarapace = 180000,
-    crownoftheblackogre = 185000,
-    eclipsescepter = 180000,
-}
+local EquipModule = nil
+pcall(function() EquipModule = require(Shared:FindFirstChild("Equip")) end)
 
 local function normKey(v)
     return tostring(v or ""):lower():gsub("[^%w]", "")
 end
+
+local function normalizeElementName(raw)
+    local s = tostring(raw or ""):lower()
+    if s:find("fire", 1, true) then return "Fire" end
+    if s:find("water", 1, true) then return "Water" end
+    if s:find("nature", 1, true) or s:find("wind", 1, true) then return "Nature" end
+    if s:find("light", 1, true) then return "Light" end
+    if s:find("dark", 1, true) then return "Dark" end
+    return "Neutral"
+end
+
+local function mapGameClassToRole(rawClass)
+    local k = tostring(rawClass or ""):lower()
+    if type(BalanceModule) == "table" and type(BalanceModule.ClassRole) == "table" and BalanceModule.ClassRole[k] then
+        k = tostring(BalanceModule.ClassRole[k]):lower()
+    end
+    if k == "tank" then return "Tank" end
+    if k == "healer" or k == "support" then return "Healer" end
+    return "DPS"
+end
+
+-- ==================== Tier List & Role / Counter Maps ====================
+local UNIT_ROLE_OVERRIDES = {
+    hawk = "Healer",
+    scientist = "Healer",
+    goddess = "Healer",
+    rctdoc = "Healer",
+    rejector = "Healer",
+    braid = "Healer",
+    blossom = "Healer",
+    sealer = "Healer",
+    namek = "Healer",
+    cherry = "Healer",
+    golden = "Healer",
+    reindeer = "Healer",
+    cleaver = "Healer",
+    twilight = "Healer",
+    gemmaster = "Healer",
+    diamond = "Healer",
+    shieldhero = "Tank",
+    overseer = "Tank",
+    knight = "Tank",
+    paladin = "Tank",
+    dragonsaint = "Tank",
+}
+
+local UNIT_TIER_BONUS = {
+    soulking = 250000,
+    herox = 240000,
+    moonfang = 230000,
+    knight = 220000,
+    overseer = 215000,
+    scientist = 225000,
+    lioness = 150000,
+    windspirit = 145000,
+    shieldhero = 140000,
+    hawk = 135000,
+    golden = 135000,
+    goddess = 135000,
+    rejector = 135000,
+}
+
+local GEAR_TYPE_TIER_BONUS = {
+    eq_sb_cannon = 200000,
+    eq_tw_scythe = 195000,
+    eq_sk_sword = 190000,
+    eq_gl_staff = 185000,
+    eq_gl_katana = 180000,
+    eq_tw_claws = 175000,
+    eq_rd_maw = 170000,
+    eq_sk_bulwark = 185000,
+    eq_wb_carapace = 180000,
+    eq_sb_halo = 185000,
+    eq_wb_crown = 180000,
+}
 
 local function lookupBonus(map, key, info)
     if type(key) == "string" and map[normKey(key)] then
         return map[normKey(key)]
     end
     if type(info) == "table" then
-        for _, f in ipairs({ "id", "key", "name", "unit", "gear" }) do
+        for _, f in ipairs({ "id", "key", "name", "unit", "gear", "t" }) do
             if type(info[f]) == "string" and map[normKey(info[f])] then
                 return map[normKey(info[f])]
             end
@@ -209,38 +212,55 @@ end
 
 local function detectUnitRole(charKey, info)
     local k = normKey(charKey)
-    if k ~= "" and UNIT_ROLE_MAP[k] then
-        return UNIT_ROLE_MAP[k]
+    if k ~= "" and UNIT_ROLE_OVERRIDES[k] then
+        return UNIT_ROLE_OVERRIDES[k]
+    end
+    if type(Defs) == "table" and type(Defs.Chars) == "table" and k ~= "" then
+        local cDef = Defs.Chars[k] or Defs.Chars[charKey]
+        if type(cDef) == "table" and cDef.class then
+            return mapGameClassToRole(cDef.class)
+        end
     end
     if type(info) == "table" then
-        for _, f in ipairs({ "id", "key", "name", "unit", "role", "class", "type" }) do
-            local val = info[f]
-            if type(val) == "string" then
-                local nk = normKey(val)
-                if UNIT_ROLE_MAP[nk] then
-                    return UNIT_ROLE_MAP[nk]
-                end
-                local low = val:lower()
-                if low:find("heal", 1, true) or low:find("supp", 1, true) then return "Healer" end
-                if low:find("tank", 1, true) or low:find("def", 1, true) then return "Tank" end
-            end
-        end
+        local raw = tostring(info.role or info.class or info.type or ""):lower()
+        if raw ~= "" then return mapGameClassToRole(raw) end
     end
     return "DPS"
 end
 
 local function detectUnitElement(charKey, info)
     local k = normKey(charKey)
-    if UNIT_ELEMENT_MAP[k] then return UNIT_ELEMENT_MAP[k] end
+    if type(ElementsModule) == "table" and type(ElementsModule.Chars) == "table" and k ~= "" then
+        local el = ElementsModule.Chars[k] or ElementsModule.Chars[charKey]
+        if type(el) == "string" and el ~= "" then
+            return normalizeElementName(el)
+        end
+    end
     if type(info) == "table" then
-        local el = tostring(info.element or info.elem or info.attr or ""):lower()
-        if el:find("fire", 1, true) then return "Fire" end
-        if el:find("water", 1, true) then return "Water" end
-        if el:find("nature", 1, true) or el:find("wind", 1, true) then return "Nature" end
-        if el:find("light", 1, true) then return "Light" end
-        if el:find("dark", 1, true) then return "Dark" end
+        local el = info.element or info.elem or info.el or info.attr
+        if el then return normalizeElementName(el) end
     end
     return "Neutral"
+end
+
+local function getBossWeakElement(targetKey)
+    local tLower = tostring(targetKey or ""):lower()
+    if tLower == "" then return nil end
+    if type(ElementsModule) == "table" and type(ElementsModule.Foes) == "table" then
+        local foeEl = ElementsModule.Foes[tLower] or ElementsModule.Foes[normKey(targetKey)]
+        if type(foeEl) == "string" and type(ElementsModule.Beats) == "table" then
+            local fNorm = foeEl:lower()
+            for attackerEl, defenderEl in pairs(ElementsModule.Beats) do
+                if tostring(defenderEl):lower() == fNorm then
+                    return normalizeElementName(attackerEl)
+                end
+            end
+        end
+    end
+    if tLower:find("golem", 1, true) then
+        return "Fire"
+    end
+    return nil
 end
 
 -- ==================== Theme ====================
@@ -393,13 +413,15 @@ local function getDefaultConfig()
 
         -- Team 1 / 2 / 3 Toggle + Clean Raid Unequip
         AutoSelectedTeamPreset = false,
-        SelectedTeamSlot = 1, -- 1 | 2 | 3
+        SelectedTeamSlot = 1,
         TeamSlotPresets = { [1] = {}, [2] = {}, [3] = {} },
 
-        -- Smart Auto-Equip & Anti-Overlap
+        -- Smart Auto-Equip & Role Gear Distribution
         SmartAutoEquip = true,
         LeaderOnlyAutoEquip = true,
+        AutoEquipRoleGear = true,
         SmartTeamComp = "DPS+Tank+Healer",
+        TargetElement = "Auto",
         AvoidWeakCounters = true,
 
         -- Sub Team Cycle
@@ -468,6 +490,7 @@ local RuntimeState = {
     SubUnequippedForRaid2 = false,
     UnequippedForCurrentRaid = false,
     LastTeamAction = 0,
+    LastRoleGearEquipAt = 0,
     LastProgressAt = os.time(),
     LastReason = "startup",
     StoryActive = false,
@@ -506,6 +529,42 @@ local function setStatus(txt)
     if statusLabel and statusLabel.Parent then
         statusLabel.Text = "Status: " .. tostring(txt)
     end
+end
+
+local equipSelectedTeamPreset
+local unequipTeamForActiveRaid
+
+if BattleEv and BattleEv:IsA("RemoteEvent") then
+    bindGlobal(BattleEv.OnClientEvent:Connect(function(kind, payload)
+        if not isAlive() or Config.Paused then return end
+        if kind == "raidend" and type(payload) == "table" then
+            local resStr = tostring(payload.result or "done")
+            RuntimeState.WasInRaidFight = false
+            RuntimeState.FightStartedAt = 0
+            RuntimeState.UnequippedForCurrentRaid = false
+            markProgress("raidend_" .. resStr)
+            if Config.AutoSelectedTeamPreset then
+                task.defer(function()
+                    if isAlive() and Config.AutoSelectedTeamPreset then
+                        equipSelectedTeamPreset(true, true)
+                    end
+                end)
+            end
+        elseif kind == "state" and type(payload) == "table" and payload.state == "fight" then
+            if not RuntimeState.WasInRaidFight then
+                RuntimeState.WasInRaidFight = true
+                RuntimeState.FightStartedAt = os.clock()
+                markProgress("fight_state")
+            end
+            if Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
+                task.defer(function()
+                    if isAlive() and Config.AutoSelectedTeamPreset and not RuntimeState.UnequippedForCurrentRaid then
+                        unequipTeamForActiveRaid(true)
+                    end
+                end)
+            end
+        end
+    end))
 end
 
 local ACCOUNT_PROFILE = "Account_" .. LocalPlayer.Name
@@ -922,6 +981,12 @@ local function saveCurrentTeamToSlot(slotNum)
     Config.TeamSlotPresets[s] = copy
     Config.SavedSubTeam = copy
     saveConfigProfile()
+    if TeamSlotRemote then
+        pcall(function() TeamSlotRemote:FireServer(s) end)
+    end
+    if TeamSaveRemote then
+        pcall(function() TeamSaveRemote:FireServer(s, copy) end)
+    end
     setStatus("Saved Team " .. tostring(s) .. " (" .. tostring(#copy) .. " units)")
     return true
 end
@@ -929,16 +994,13 @@ end
 local function getPresetTeamForSlot(slotNum)
     local s = math.clamp(tonumber(slotNum) or 1, 1, 3)
     local d = getPlayerData()
-    for _, tblName in ipairs({ "teams", "teamPresets", "presets", "savedTeams" }) do
-        local bag = d[tblName]
-        if type(bag) == "table" then
-            local entry = bag[s] or bag[tostring(s)]
-            local arr = (type(entry) == "table" and type(entry.team) == "table") and entry.team or entry
-            if type(arr) == "table" and #arr > 0 then
-                local copy = {}
-                for i, v in ipairs(arr) do copy[i] = v end
-                return copy
-            end
+    if type(d.teams) == "table" then
+        local entry = d.teams[s] or d.teams[tostring(s)]
+        local arr = (type(entry) == "table" and type(entry.team) == "table") and entry.team or entry
+        if type(arr) == "table" and #arr > 0 then
+            local copy = {}
+            for i, v in ipairs(arr) do copy[i] = v end
+            return copy
         end
     end
     if type(Config.TeamSlotPresets) == "table" and type(Config.TeamSlotPresets[s]) == "table" and #Config.TeamSlotPresets[s] > 0 then
@@ -954,7 +1016,7 @@ local function getPresetTeamForSlot(slotNum)
     return nil
 end
 
-local function equipSelectedTeamPreset(silent, force)
+equipSelectedTeamPreset = function(silent, force)
     local slot = math.clamp(tonumber(Config.SelectedTeamSlot) or 1, 1, 3)
     local targetTeam = getPresetTeamForSlot(slot)
     if not targetTeam or #targetTeam == 0 then
@@ -976,6 +1038,10 @@ local function equipSelectedTeamPreset(silent, force)
     end
 
     RuntimeState.LastTeamAction = os.clock()
+    if TeamSlotRemote then
+        pcall(function() TeamSlotRemote:FireServer(slot) end)
+        task.wait(0.2)
+    end
     for _ = 1, 2 do
         pcall(function() SetTeamRemote:FireServer(targetTeam) end)
         task.wait(0.35)
@@ -1017,7 +1083,7 @@ local function equipSavedTeam(silent)
     return false
 end
 
-local function unequipTeamForActiveRaid(silent)
+unequipTeamForActiveRaid = function(silent)
     if RuntimeState.UnequippedForCurrentRaid then
         if not readCurrentTeamKeys() then return true end
     end
@@ -1029,6 +1095,116 @@ local function unequipTeamForActiveRaid(silent)
         RuntimeState.UnequippedForCurrentRaid = true
         RuntimeState.SubUnequippedForRaid2 = true
         if not silent then setStatus("Unequipped team inside Raid") end
+        return true
+    end
+    return false
+end
+
+-- ==================== Role-Based Gear Distribution ====================
+local function scoreGearForRole(gearUid, gearEntry, roleName)
+    if type(gearEntry) ~= "table" then return -1 end
+    local gType = tostring(gearEntry.t or "")
+    local rarity = tonumber(gearEntry.r or 1) or 1
+    local lvl = tonumber(gearEntry.l or 0) or 0
+    local score = (rarity * 10000) + (lvl * 500) + lookupBonus(GEAR_TYPE_TIER_BONUS, gType, gearEntry)
+
+    local gDef = (type(EquipModule) == "table" and type(EquipModule.Defs) == "table") and EquipModule.Defs[gType] or nil
+    local statsList = (type(gDef) == "table" and type(gDef.stats) == "table") and gDef.stats or {}
+
+    local roleWeights
+    if roleName == "Tank" then
+        roleWeights = { hp = 4000, dr = 3500, dodge = 2500, heal = 1500, atk = 800 }
+    elseif roleName == "Healer" then
+        roleWeights = { heal = 4000, en = 3000, spd = 2500, sp = 1500, hp = 1000 }
+    else
+        roleWeights = { atk = 4000, crit = 2500, critDmg = 2500, sp = 2200, spd = 1200 }
+    end
+
+    for _, stName in ipairs(statsList) do
+        local w = roleWeights[tostring(stName)]
+        if w then score += w end
+    end
+
+    return score
+end
+
+local function equipGearByRoleForTeam(silent, force)
+    if Config.AutoEquipRoleGear == false and not force then return false end
+    if not GearFunc then return false end
+    if not force and (os.clock() - (RuntimeState.LastRoleGearEquipAt or 0)) < 25 then
+        return false
+    end
+
+    local d = getPlayerData()
+    if type(d.gear) ~= "table" or type(d.team) ~= "table" or #d.team == 0 then
+        return false
+    end
+
+    local wornBy = {}
+    if type(d.equip) == "table" then
+        for uKey, eqList in pairs(d.equip) do
+            if type(eqList) == "table" then
+                for _, gUid in pairs(eqList) do
+                    if type(gUid) == "string" and gUid ~= "" then
+                        wornBy[gUid] = uKey
+                    end
+                end
+            end
+        end
+    end
+
+    local usedGear = {}
+    local equippedCount = 0
+
+    for _, charKey in ipairs(d.team) do
+        if type(charKey) == "string" and charKey ~= "" then
+            local uInfo = d.owned and d.owned[charKey]
+            local roleName = detectUnitRole(charKey, uInfo)
+            local curEq = (type(d.equip) == "table" and type(d.equip[charKey]) == "table") and d.equip[charKey] or {}
+
+            local pool = {}
+            for gUid, gEntry in pairs(d.gear) do
+                if type(gUid) == "string" and type(gEntry) == "table" then
+                    local ownerOfGear = wornBy[gUid]
+                    if not usedGear[gUid] and (ownerOfGear == nil or ownerOfGear == charKey) then
+                        pool[#pool + 1] = {
+                            uid = gUid,
+                            sc = scoreGearForRole(gUid, gEntry, roleName),
+                        }
+                    end
+                end
+            end
+
+            table.sort(pool, function(a, b) return a.sc > b.sc end)
+
+            for slotIdx = 1, 2 do
+                local bestCandidate = nil
+                for _, cand in ipairs(pool) do
+                    if not usedGear[cand.uid] then
+                        bestCandidate = cand
+                        break
+                    end
+                end
+                if bestCandidate and curEq[slotIdx] ~= bestCandidate.uid then
+                    usedGear[bestCandidate.uid] = true
+                    local res = safeInvoke(GearFunc, "equip", charKey, slotIdx, bestCandidate.uid)
+                    if isRemoteSuccess(res) then
+                        equippedCount += 1
+                    end
+                    task.wait(0.25)
+                elseif bestCandidate then
+                    usedGear[bestCandidate.uid] = true
+                end
+            end
+        end
+    end
+
+    RuntimeState.LastRoleGearEquipAt = os.clock()
+    if equippedCount > 0 then
+        markProgress("role_gear_equipped_" .. tostring(equippedCount))
+        if not silent then
+            setStatus("Equipped role gear on " .. tostring(equippedCount) .. " slots")
+        end
         return true
     end
     return false
@@ -1050,16 +1226,30 @@ end
 
 local function getCounterAdjustment(modeName, targetKey, charKey, info)
     local elem = detectUnitElement(charKey, info)
-    local tLower = tostring(targetKey or ""):lower()
+    local preferredElem = tostring(Config.TargetElement or "Auto")
     local adj = 0
 
-    if modeName == "Raid" and tLower:find("golem", 1, true) then
-        if elem == "Fire" then
-            adj += 85000
-        elseif Config.AvoidWeakCounters and (elem == "Nature" or elem == "Water") then
-            adj -= 180000
+    if preferredElem ~= "" and preferredElem ~= "Auto" then
+        if elem == preferredElem then
+            adj += 95000
+        elseif Config.AvoidWeakCounters and elem ~= "Neutral" then
+            adj -= 90000
         end
-    elseif modeName == "BossRush" then
+    end
+
+    local weakEl = getBossWeakElement(targetKey)
+    if weakEl and elem ~= "Neutral" then
+        if elem == weakEl then
+            adj += 90000
+        elseif Config.AvoidWeakCounters and type(ElementsModule) == "table" and type(ElementsModule.Beats) == "table" then
+            local beatsWeak = tostring(ElementsModule.Beats[elem:lower()] or ""):lower() == weakEl:lower()
+            if not beatsWeak then
+                adj -= 160000
+            end
+        end
+    end
+
+    if modeName == "BossRush" then
         local role = detectUnitRole(charKey, info)
         if role == "DPS" then adj += 20000 elseif role == "Healer" then adj += 12000 end
     elseif modeName == "Story" then
@@ -1198,6 +1388,7 @@ local function equipBestUnits(silent, allowMember)
             RuntimeState.UsingBestTeam = true
             RuntimeState.SubUnequippedForRaid2 = false
             saveConfigProfile()
+            equipGearByRoleForTeam(true, false)
             if not silent then
                 setStatus("Smart Equip (" .. tostring(Config.SmartTeamComp) .. ") -> " .. tostring(#afterTeam) .. " units")
             end
@@ -1212,6 +1403,9 @@ end
 local function restoreSavedTeam(silent)
     if not RuntimeState.UsingBestTeam then return false end
     RuntimeState.UsingBestTeam = false
+    if Config.AutoSelectedTeamPreset then
+        return equipSelectedTeamPreset(silent, true)
+    end
     if type(Config.SavedSubTeam) ~= "table" or #Config.SavedSubTeam == 0 then return false end
     RuntimeState.LastTeamAction = os.clock()
     pcall(function() SetTeamRemote:FireServer(Config.SavedSubTeam) end)
@@ -1309,6 +1503,17 @@ local function createAndStartRaid(isSolo)
         return true
     end
     return false
+end
+
+local function forceRestartRaid()
+    leaveRaidNow()
+    task.wait(0.35)
+    if Config.RaidMode == "SoloRaid" then
+        createAndStartRaid(true)
+    elseif Config.RaidMode == "AutoCreateLeader" then
+        createAndStartRaid(false)
+    end
+    setStatus("Force restarted raid")
 end
 
 local function findLeaderPartyId(leaderName)
@@ -1926,7 +2131,7 @@ buildMainUI = function()
             setRaidMode(v and "SoloRaid" or "None")
         end)
 
-        local teamSlotCard, tsOrd = MakeCard(RaidPage, "Team 1 / 2 / 3 Toggle (Unequip Inside Raid)")
+        local teamSlotCard, tsOrd = MakeCard(RaidPage, "Team 1 / 2 / 3 Slot (Unequip Inside Raid)")
         MakeToggle(teamSlotCard, tsOrd, "Enable Selected Team (Unequip When In Raid)", Config.AutoSelectedTeamPreset == true, function(v)
             Config.AutoSelectedTeamPreset = v
             RuntimeState.UnequippedForCurrentRaid = false
@@ -1942,6 +2147,9 @@ buildMainUI = function()
         MakeChoiceRow(teamSlotCard, tsOrd, "Team Slot", { "Team 1", "Team 2", "Team 3" }, "Team " .. tostring(Config.SelectedTeamSlot or 1), function(v)
             local s = tonumber(v:match("%d+")) or 1
             Config.SelectedTeamSlot = s
+            if TeamSlotRemote then
+                pcall(function() TeamSlotRemote:FireServer(s) end)
+            end
             if Config.AutoSelectedTeamPreset then
                 local inFight = select(1, isRaidUiActive())
                 if not inFight then
@@ -2108,6 +2316,10 @@ buildMainUI = function()
             setStatus("Left Raid")
         end)
 
+        MakeActionBtn(setCard, sOrd, "Force Restart Raid", TH.Purple, function()
+            forceRestartRaid()
+        end)
+
         MakeActionBtn(setCard, sOrd, "Reset Ignored Members", TH.Gold, function()
             table.clear(RuntimeState.IgnoredUntil)
             table.clear(RuntimeState.DropStrikes)
@@ -2225,28 +2437,45 @@ buildMainUI = function()
 
     -- ==================== 5. Gear, Smart Auto-Equip & Claims Tab ====================
     do
-        local smartCard, smOrd = MakeCard(LootPage, "Smart Auto-Equip (Counter & Comp)")
+        local smartCard, smOrd = MakeCard(LootPage, "Smart Auto-Equip (Elements.Chars + Defs.Chars + Gear)")
         MakeToggle(smartCard, smOrd, "Enable Smart Auto-Equip", Config.SmartAutoEquip ~= false, function(v)
             Config.SmartAutoEquip = v
+        end)
+        MakeToggle(smartCard, smOrd, "Auto Equip Gear by Role (DPS/Tank/Healer)", Config.AutoEquipRoleGear ~= false, function(v)
+            Config.AutoEquipRoleGear = v
         end)
         MakeToggle(smartCard, smOrd, "Leader Only Smart Equip (No Member Overlap)", Config.LeaderOnlyAutoEquip ~= false, function(v)
             Config.LeaderOnlyAutoEquip = v
         end)
-        MakeToggle(smartCard, smOrd, "Avoid Weak Elements vs Boss/Mode (e.g. Golem)", Config.AvoidWeakCounters ~= false, function(v)
+        MakeToggle(smartCard, smOrd, "Avoid Weak Elements vs Boss/Mode", Config.AvoidWeakCounters ~= false, function(v)
             Config.AvoidWeakCounters = v
+        end)
+        MakeDropdownRow(smartCard, smOrd, "Target Element", function()
+            return {
+                { label = "Auto (Boss Weakness / Mode)", value = "Auto" },
+                { label = "Fire (نار)", value = "Fire" },
+                { label = "Water (ماء)", value = "Water" },
+                { label = "Nature (طبيعة)", value = "Nature" },
+                { label = "Light (ضوء)", value = "Light" },
+                { label = "Dark (ظلام)", value = "Dark" },
+            }
+        end, tostring(Config.TargetElement or "Auto"), function(val, lbl, btn)
+            Config.TargetElement = tostring(val)
+            btn.Text = "  " .. lbl .. "  v"
         end)
         MakeChoiceRow(smartCard, smOrd, "Team Comp", { "DPSOnly", "DPS+Tank", "DPS+Healer", "DPS+Tank+Healer" }, tostring(Config.SmartTeamComp or "DPS+Tank+Healer"), function(v)
             Config.SmartTeamComp = tostring(v)
         end)
-        MakeActionBtn(smartCard, smOrd, "Apply Smart Comp Now", TH.Gold, function()
+        MakeActionBtn(smartCard, smOrd, "Apply Smart Comp & Role Gear Now", TH.Gold, function()
             equipBestUnits(false, true)
+            equipGearByRoleForTeam(false, true)
         end)
 
         local card, ord = MakeCard(LootPage, "Auto Claims")
         MakeToggle(card, ord, "Auto Claim Daily, Quests & Index", Config.AutoClaimAll, function(v) Config.AutoClaimAll = v end)
         MakeToggle(card, ord, "Auto Open World & Guild Loot Bags", Config.AutoOpenLootBags, function(v) Config.AutoOpenLootBags = v end)
 
-        local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest (Cobalt Verified)")
+        local gCard, gOrd = MakeCard(LootPage, "Auto Gear, Pet & Crest (Verified)")
         MakeToggle(gCard, gOrd, "Auto Upgrade Equipped Gear", Config.AutoUpgradeGear, function(v) Config.AutoUpgradeGear = v end)
         MakeToggle(gCard, gOrd, "Auto Reforge Equipped Gear", Config.AutoReforgeGear, function(v) Config.AutoReforgeGear = v end)
         MakeChoiceRow(gCard, gOrd, "Reforge Grade", { "A", "S" }, tostring(Config.ReforgeTargetGrade or "S"), function(v) Config.ReforgeTargetGrade = tostring(v) end)
@@ -2402,7 +2631,6 @@ task.spawn(function()
             keepGameRaidAutoOn()
             local inFight, resultOpen = isRaidUiActive()
 
-            -- Clean team behavior when Selected Team Preset toggle is enabled
             if Config.AutoSelectedTeamPreset then
                 if inFight then
                     if not RuntimeState.UnequippedForCurrentRaid then
@@ -2413,7 +2641,6 @@ task.spawn(function()
                 end
             end
 
-            -- Priority: Pause/Leave Raid when Boss Rush is ACTUALLY running (with hard unstuck timeout)
             if Config.AutoBossRush and Config.RushPriorityOverRaid and RuntimeState.RushActive then
                 local rushMax = tonumber(Config.RushMaxSeconds) or 45
                 if (os.clock() - (RuntimeState.RushStartedAt or 0)) > rushMax then
@@ -2822,24 +3049,23 @@ task.spawn(function()
                 end
             end
 
-            if GearFunc and type(d.team) == "table" and type(d.equip) == "table" then
+            if Config.AutoEquipRoleGear and not RuntimeState.WasInRaidFight then
+                equipGearByRoleForTeam(true, false)
+            end
+
+            if GearFunc and type(d.gear) == "table" then
                 local gearTargets = {}
-                for _, charId in ipairs(d.team) do
-                    local eq = d.equip[charId]
-                    if type(eq) == "table" then
-                        for slotIdx = 1, 4 do
-                            local gearId = eq[slotIdx]
-                            if type(gearId) == "string" and gearId ~= "" then
-                                local gInfo = d.gears and d.gears[gearId]
-                                local prio = lookupBonus(GEAR_TIER_BONUS, gearId, gInfo)
-                                gearTargets[#gearTargets + 1] = { id = gearId, prio = prio }
-                            end
-                        end
+                for gearUid, gInfo in pairs(d.gear) do
+                    if type(gearUid) == "string" and type(gInfo) == "table" then
+                        local gType = tostring(gInfo.t or "")
+                        local prio = lookupBonus(GEAR_TYPE_TIER_BONUS, gType, gInfo) + ((tonumber(gInfo.r) or 0) * 1000)
+                        gearTargets[#gearTargets + 1] = { id = gearUid, prio = prio }
                     end
                 end
                 table.sort(gearTargets, function(a, b) return a.prio > b.prio end)
 
-                for _, g in ipairs(gearTargets) do
+                for i = 1, math.min(#gearTargets, 12) do
+                    local g = gearTargets[i]
                     if Config.AutoUpgradeGear then
                         local res = safeInvoke(GearFunc, "upgrade", g.id)
                         if isRemoteSuccess(res) then markProgress("gear_upgrade_" .. g.id) end
