@@ -1,17 +1,17 @@
--- ==================== UTD ELITE SMART HUB (UPDATE 57 - FIXED & ENHANCED) ====================
+-- ==================== UTD ELITE SMART HUB (UPDATE 59 - STRONGER) ====================
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local Players = game:GetService("Players")
 while not Players.LocalPlayer do task.wait() end
-
-local instance = {}
-getgenv().UTD_INSTANCE = instance
 
 -- Clean up any previous instance first
 if getgenv().UTDMacroLoaded then
     pcall(getgenv().UTDMacroLoaded)
     task.wait(0.25)
 end
+
+local instance = {}
+getgenv().UTD_INSTANCE = instance
 
 -- ==================== Services & Theme ====================
 local HttpService = game:GetService("HttpService")
@@ -448,6 +448,11 @@ local ConfigData = {
     AutoAbility = true,
     AutoLeaveEnabled = false,
     BountyTimeoutMinutes = 4,
+    JoinWaitPlayers = 1,
+    JoinWaitTimeout = 30,
+    StepDelay = 0,
+    AutoLeaveWaveEnabled = false,
+    AutoLeaveWave = 30,
     SelectedTeleporter = "Teleporter1",
     UIScale = 100,
     ToggleKeybind = "RightShift",
@@ -507,6 +512,8 @@ local ConfigData = {
     AutoUpgrade = true,
     FocusUpgradeFarms = true,
     AutoUpgradeWave = 1,
+    AutoUpgradePerTick = 4,
+    AutoUpgradeCooldown = 2.5,
     AutoSellFarms = false,
     AutoSellFarmsWave = 20,
     AutoSellUnits = false,
@@ -521,12 +528,50 @@ local ConfigData = {
     },
 }
 
-local function SaveConfig()
+-- Immediate save for toggles & discrete actions; debounced save only for sliders
+local saveQueued = false
+local isSliderSave = false
+local function SaveConfigNow()
+    saveQueued = false
     if writefile then
         fixIdentity()
         pcall(function()
             writefile(ConfigFileName, HttpService:JSONEncode(ConfigData))
         end)
+    end
+end
+instance.SaveNow = SaveConfigNow
+
+local function SaveConfigDebounced()
+    if saveQueued then return end
+    saveQueued = true
+    task.delay(0.6, function()
+        if saveQueued then
+            SaveConfigNow()
+        end
+    end)
+end
+
+local function SaveConfig()
+    if isSliderSave then
+        SaveConfigDebounced()
+    else
+        SaveConfigNow()
+    end
+end
+
+local function RunSliderCallback(fn, val)
+    isSliderSave = true
+    local ok, err = pcall(fn, val)
+    isSliderSave = false
+    if not ok then
+        warn("[UTD Smart Hub] Slider callback error:", err)
+    end
+end
+
+local function FlushConfigIfPending()
+    if saveQueued then
+        pcall(SaveConfigNow)
     end
 end
 
@@ -587,7 +632,8 @@ local function LoadConfig()
             end
         end
     end
-    if ConfigData.RecordMode ~= "Time" and ConfigData.RecordMode ~= "Cash" then
+    if ConfigData.RecordMode == "Cash" then ConfigData.RecordMode = "Money" end
+    if ConfigData.RecordMode ~= "Time" and ConfigData.RecordMode ~= "Money" and ConfigData.RecordMode ~= "Hybrid" then
         ConfigData.RecordMode = "Time"
     end
     NormalizePriorityOrder()
@@ -1036,7 +1082,9 @@ end
 
 local function AddRecordedStep(actionName, argsList, towerPosVec3, slotIdx)
     if not isRecording or not scriptAlive then return end
-    local mode = (ConfigData.RecordMode == "Cash") and "Cash" or "Time"
+    local mode = ConfigData.RecordMode
+    if mode == "Cash" then mode = "Money" end
+    if mode ~= "Money" and mode ~= "Hybrid" then mode = "Time" end
     local currentTime = math.floor((os.clock() - recordStartTime) * 10) / 10
     local currentCash = math.floor(GetCurrentCash())
 
@@ -1150,15 +1198,19 @@ local function StartPlayingMacro()
                 if not isPlaying or not scriptAlive or IsGameOver() then break end
 
                 local stepMode = step.Mode or "Time"
-                if stepMode == "Cash" and type(step.Cash) == "number" and step.Cash > 0 then
+                if stepMode == "Cash" then stepMode = "Money" end
+                local useCash = (stepMode ~= "Time") and type(step.Cash) == "number" and step.Cash > 0
+                local useTime = (stepMode == "Time") or (stepMode == "Hybrid") or not useCash
+                if useTime then
+                    local targetTime = step.Time or 0
+                    local waitTime = targetTime - (os.clock() - playStartTime)
+                    if waitTime > 0 then task.wait(waitTime) end
+                end
+                if useCash then
                     local waitDeadline = os.clock() + 45
                     while isPlaying and scriptAlive and not IsGameOver() and GetCurrentCash() < step.Cash and os.clock() < waitDeadline do
                         task.wait(0.25)
                     end
-                else
-                    local targetTime = step.Time or 0
-                    local waitTime = targetTime - (os.clock() - playStartTime)
-                    if waitTime > 0 then task.wait(waitTime) end
                 end
 
                 if not isPlaying or not scriptAlive or IsGameOver() then break end
@@ -1186,7 +1238,23 @@ local function StartPlayingMacro()
                         and os.clock() < waitGhost do
                         task.wait(0.25)
                     end
-                    FireDirectRemote("PlayerPlaceTower", table.unpack(restoredArgs))
+
+                    -- Verified placement with retry + nudged fallback position
+                    local tid = restoredArgs[1]
+                    local basePos = restoredArgs[2]
+                    for attempt = 1, 3 do
+                        if not isPlaying or not scriptAlive or IsGameOver() then break end
+                        local before = CountPlacedTower(tid)
+                        FireDirectRemote("PlayerPlaceTower", table.unpack(restoredArgs))
+                        if WaitTowerCountUp(tid, before, 1.5) then break end
+                        if typeof(basePos) == "Vector3" and instance.FloorAt then
+                            local ang = math.rad(attempt * 120)
+                            local p = instance.FloorAt(basePos + Vector3.new(math.cos(ang) * 3.6, 0, math.sin(ang) * 3.6))
+                            if p and not IsPositionOccupied(p, 3.4) then
+                                restoredArgs[2] = p
+                            end
+                        end
+                    end
                 else
                     if EntityActions[step.RemoteName] and step.TowerPos then
                         local resolvedId = FindClosestMyTowerEntityId(RestoreArg(step.TowerPos), 6)
@@ -1196,6 +1264,9 @@ local function StartPlayingMacro()
                     end
                     FireGameNetwork(step.RemoteName, table.unpack(restoredArgs))
                 end
+
+                local sd = tonumber(ConfigData.StepDelay) or 0
+                if sd > 0 and isPlaying and scriptAlive then task.wait(sd) end
             end
 
             if not ConfigData.LoopMacro or not isPlaying or not scriptAlive then break end
@@ -1207,6 +1278,52 @@ local function StartPlayingMacro()
 end
 
 LoadMacroByName(currentMacroName)
+
+-- Equip units used by the selected macro (best-effort: finds an Equip remote in the network folder)
+local function GetMacroUnitIds()
+    local ids, seen = {}, {}
+    for _, st in ipairs(MacroData) do
+        if st.RemoteName == "PlayerPlaceTower" and type(st.Arguments) == "table" then
+            local id = st.Arguments[1]
+            if id and not seen[id] then
+                seen[id] = true
+                table.insert(ids, id)
+            end
+        end
+    end
+    return ids
+end
+
+local function EquipMacroUnits()
+    local ids = GetMacroUnitIds()
+    if #ids == 0 then return false, "Macro has no placement steps" end
+    local have = {}
+    for _, t in pairs(GetEquippedTowers()) do if t and t.id then have[t.id] = true end end
+    local missing = {}
+    for _, id in ipairs(ids) do if not have[id] then table.insert(missing, id) end end
+    if #missing == 0 then return true, "All macro units already equipped" end
+    if not InLobby() then return false, "Go to the lobby to equip units" end
+
+    local remoteName
+    local folder = GetNetworkFolder()
+    if folder then
+        for _, r in ipairs(folder:GetChildren()) do
+            local ln = r.Name:lower()
+            if r:IsA("RemoteEvent") and ln:find("equip") and not ln:find("un") then
+                if not remoteName or ln:find("tower") then remoteName = r.Name end
+            end
+        end
+    end
+    if not remoteName then return false, "No equip remote found (missing: " .. #missing .. " units)" end
+
+    for _, id in ipairs(missing) do
+        FireGameNetwork(remoteName, id)
+        task.wait(0.4)
+    end
+    task.wait(0.8)
+    ScanEquippedTeam(false)
+    return true, string.format("Sent %d equip requests via %s", #missing, remoteName)
+end
 
 -- ==================== Smart Path Placement, Floor Raycast & Holograms ====================
 local placeRayParams = RaycastParams.new()
@@ -1225,6 +1342,7 @@ local function FloorAt(pos)
     end
     return nil
 end
+instance.FloorAt = FloorAt
 
 local function GetInfiniteTowerStart()
     local folder = Workspace:FindFirstChild("Map") and Workspace.Map:FindFirstChild("StartPositions")
@@ -1459,7 +1577,12 @@ local function UpdatePositionHolograms()
     for i = 1, 6 do
         local sc = ConfigData.SlotConfigs[i]
         local meta = EquippedMeta[i]
-        if sc and sc.Enabled and sc.PathMode == "Custom" then
+        if sc and sc.Enabled and sc.PlaceMode == "Manual" then
+            for k, mp in ipairs(sc.ManualPositions or {}) do
+                local uName = (meta and meta.Name ~= "Empty") and meta.Name or ("Unit " .. i)
+                CreateHologramDisc(HoloFolder, Vector3.new(mp.x, mp.y, mp.z), AA.Gold, uName .. " #" .. k)
+            end
+        elseif sc and sc.Enabled and sc.PathMode == "Custom" then
             local spot = FindSmartPlacementSpot(sc.Type, sc.CustomPath or 25, sc.Lane or "Auto", previewPositions)
             if spot then
                 table.insert(previewPositions, spot)
@@ -1786,7 +1909,7 @@ local function StepIntoClassicTeleporter()
     return pad
 end
 
--- FIXED: UTD requires PlayerSelectedStage("Casual") AND PlayerSelectedMap(mapId)
+-- UTD requires PlayerSelectedStage("Casual") AND PlayerSelectedMap(mapId)
 local function SendStorySelection(overrideMapId, overrideDiff, overrideWaves)
     local mapId = tostring(overrideMapId or ConfigData.StoryStageId or "Tutorial")
     local diff = tostring(overrideDiff or ConfigData.StoryDifficultyId or "BeginnerDifficulty")
@@ -1812,12 +1935,60 @@ local function SendStorySelection(overrideMapId, overrideDiff, overrideWaves)
     end
 end
 
+local function GetPadTeleporterName(pad)
+    local node = pad
+    while node and node.Parent do
+        if node.Parent.Name == "ClassicPartyTeleporters" then return node.Name end
+        node = node.Parent
+    end
+    return nil
+end
+
+local function CountPlayersOnTeleporter(name)
+    local n = 0
+    gameCall(function()
+        local g = GetGameEnv()
+        local tp = g.root and g.root.teleporters and g.root.teleporters[name]
+        if tp and tp.playerList and tp.playerList.Pairs then
+            for _ in tp.playerList:Pairs() do n += 1 end
+        end
+    end)
+    return n
+end
+
+-- Auto Join: wait for the configured number of players on the pad before starting
+local function WaitForPartyPlayers(pad)
+    local need = math.clamp(tonumber(ConfigData.JoinWaitPlayers) or 1, 1, 4)
+    if need <= 1 or not pad then return true end
+    local name = GetPadTeleporterName(pad)
+    if not name then return true end
+    local timeout = math.clamp(tonumber(ConfigData.JoinWaitTimeout) or 30, 5, 300)
+    local t0, last = os.clock(), -1
+    while scriptAlive and (os.clock() - t0) < timeout do
+        local n = CountPlayersOnTeleporter(name)
+        if n >= need then return true end
+        if n ~= last then
+            last = n
+            Notify("Waiting for players", string.format("%d/%d on %s", n, need, name), 2.5)
+        end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp and pad.Parent and (hrp.Position - pad.Position).Magnitude > 8 then
+            hrp.CFrame = pad.CFrame + Vector3.new(0, 3, 0)
+        end
+        task.wait(1)
+    end
+    Notify("Auto Join", "Wait timeout reached, starting anyway", 3)
+    return false
+end
+
 local function StartQuickstartMatch(pad)
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if hrp and pad then
         hrp.CFrame = pad.CFrame + Vector3.new(0, 3, 0)
     end
+    WaitForPartyPlayers(pad)
     return FireGameNetwork("PlayerQuickstartTeleport")
 end
 
@@ -1964,9 +2135,9 @@ do
             end
         end
 
-        -- Auto-scan workspace and macro folder for any saved copy of this hub
+        -- Scan only the macro folder (not the whole workspace) for a saved copy of this hub
         if listfiles and readfile then
-            for _, dir in ipairs({ FolderName, "" }) do
+            for _, dir in ipairs({ FolderName }) do
                 local okL, files = pcall(listfiles, dir)
                 if okL and type(files) == "table" then
                     for _, f in ipairs(files) do
@@ -2076,9 +2247,12 @@ do
 
     -- Also hook OnTeleport so toggling ON mid-session always queues before leaving server
     bind(LocalPlayer.OnTeleport:Connect(function(state)
-        if not scriptAlive or not ConfigData.AutoExecute then return end
-        if state == Enum.TeleportState.Started and not getgenv().UTD_SMARTHUB_QUEUED then
-            AutoExec.Queue(false)
+        if not scriptAlive then return end
+        if state == Enum.TeleportState.Started then
+            FlushConfigIfPending()
+            if ConfigData.AutoExecute and not getgenv().UTD_SMARTHUB_QUEUED then
+                AutoExec.Queue(false)
+            end
         end
     end))
 end
@@ -2471,7 +2645,7 @@ do
     VerBadge.Font = AA.BodyFont
     VerBadge.TextSize = 9
     VerBadge.TextColor3 = AA.Gold
-    VerBadge.Text = "U57+"
+    VerBadge.Text = "U59"
     VerBadge.Parent = TopBar
     AddCorner(VerBadge, 5)
     AddStroke(VerBadge, AA.Gold, 1, 0.55)
@@ -2891,7 +3065,7 @@ local function MakeSlider(parent, label, minVal, maxVal, initial, suffix, onChan
         barFill.Size = UDim2.new(r, 0, 1, 0)
         thumb.Position = UDim2.new(r, 0, 0.5, 0)
         valPill.Text = tostring(curVal) .. (suffix or "")
-        if onChanged then onChanged(curVal) end
+        if onChanged then RunSliderCallback(onChanged, curVal) end
     end
 
     local sliding = false
@@ -3480,7 +3654,7 @@ MakeToggle(LobbyExtrasCard, "Summon When Cash Reached", ConfigData.SummonWhenCas
     RefreshPriorityUI()
 end)
 MakeTextBoxRow(LobbyExtrasCard, "Target Cash", tostring(ConfigData.TargetCashAmount or 1000000), function(v)
-    local num = tonumber(v:gsub("[^%d]", ""))
+    local num = tonumber((v:gsub("[^%d]", "")))
     if num and num > 0 then
         ConfigData.TargetCashAmount = num
         SaveConfig()
@@ -3594,6 +3768,16 @@ MakeActionBtn(StoryCard, "📨 Step & Quickstart Story Now", function()
     SendStorySelection()
     StartQuickstartMatch(pad)
     Notify("Story Quickstart", tostring(ConfigData.StoryStageId) .. " • " .. tostring(ConfigData.StoryWaves) .. "W", 3)
+end)
+
+local JoinCard = MakeCard(StoryPage, "Auto Join: Wait For Players")
+MakeSlider(JoinCard, "Players to wait for (1 = solo)", 1, 4, ConfigData.JoinWaitPlayers or 1, "", function(v)
+    ConfigData.JoinWaitPlayers = v
+    SaveConfig()
+end)
+MakeSlider(JoinCard, "Wait timeout (sec)", 5, 120, ConfigData.JoinWaitTimeout or 30, "s", function(v)
+    ConfigData.JoinWaitTimeout = v
+    SaveConfig()
 end)
 
 local MatchFlowCard = MakeCard(StoryPage, "Match Flow & Auto Leave")
@@ -3733,81 +3917,112 @@ cardsListFrame.BackgroundTransparency = 1
 cardsListFrame.Parent = CardsPriorityCard
 local cardsListLayout = Instance.new("UIListLayout")
 cardsListLayout.Padding = UDim.new(0, 3)
+cardsListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 cardsListLayout.Parent = cardsListFrame
 
 local cardInfoCache = {}
+local cardRowsById = {}
+local cardOrderState = {}
+
+local function UpdateCardRowVisual(id, idx, total)
+    local entry = cardRowsById[id]
+    if not entry then return end
+    entry.Index = idx
+    entry.Row.LayoutOrder = idx
+    entry.Badge.Text = tostring(idx)
+    entry.Badge.BackgroundColor3 = (idx <= 5 and AA.Green) or (idx > total - #CARD_WORST and AA.Red) or AA.Muted
+end
+
+local function MoveCardById(id, delta)
+    local entry = cardRowsById[id]
+    if not entry then return end
+    local i = entry.Index
+    local j = i + delta
+    if j < 1 or j > #cardOrderState then return end
+    local otherId = cardOrderState[j]
+    cardOrderState[i], cardOrderState[j] = otherId, id
+    ConfigData.CardOrder = cardOrderState
+    SaveConfig()
+    local total = #cardOrderState
+    UpdateCardRowVisual(id, j, total)
+    UpdateCardRowVisual(otherId, i, total)
+end
+
 local function RenderCardPriorityTable()
-    for _, ch in ipairs(cardsListFrame:GetChildren()) do
-        if ch:IsA("GuiObject") then ch:Destroy() end
-    end
     local order = GetCardOrder()
+    cardOrderState = order
+    local total = #order
+    local present = {}
+
     for i, id in ipairs(order) do
-        cardInfoCache[id] = cardInfoCache[id] or GetCardInfo(id)
-        local info = cardInfoCache[id]
-        local tierColor = (i <= 5 and AA.Green) or (i > #order - #CARD_WORST and AA.Red) or AA.Muted
+        present[id] = true
+        local entry = cardRowsById[id]
+        if not entry or not (entry.Row and entry.Row.Parent) then
+            cardInfoCache[id] = cardInfoCache[id] or GetCardInfo(id)
+            local info = cardInfoCache[id]
 
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 28)
-        row.BackgroundColor3 = AA.Main
-        row.Parent = cardsListFrame
-        AddCorner(row, 6)
+            local row = Instance.new("Frame")
+            row.Size = UDim2.new(1, 0, 0, 28)
+            row.BackgroundColor3 = AA.Main
+            row.Parent = cardsListFrame
+            AddCorner(row, 6)
 
-        local badge = Instance.new("TextLabel")
-        badge.Size = UDim2.fromOffset(24, 20)
-        badge.Position = UDim2.new(0, 4, 0.5, -10)
-        badge.BackgroundColor3 = tierColor
-        badge.Font = AA.BodyFont
-        badge.TextSize = 10
-        badge.TextColor3 = AA.Line
-        badge.Text = tostring(i)
-        badge.Parent = row
-        AddCorner(badge, 5)
+            local badge = Instance.new("TextLabel")
+            badge.Size = UDim2.fromOffset(24, 20)
+            badge.Position = UDim2.new(0, 4, 0.5, -10)
+            badge.Font = AA.BodyFont
+            badge.TextSize = 10
+            badge.TextColor3 = AA.Line
+            badge.Parent = row
+            AddCorner(badge, 5)
 
-        local title = Instance.new("TextLabel")
-        title.Size = UDim2.new(1, -90, 1, 0)
-        title.Position = UDim2.new(0, 34, 0, 0)
-        title.BackgroundTransparency = 1
-        title.Font = AA.BodyFont
-        title.TextSize = 10
-        title.TextColor3 = AA.Text
-        title.TextXAlignment = Enum.TextXAlignment.Left
-        title.TextTruncate = Enum.TextTruncate.AtEnd
-        title.Text = string.format("%s (%s · %dt)", tostring(info.title), tostring(info.category), CARD_TOKENS[info.category] or 0)
-        title.Parent = row
+            local title = Instance.new("TextLabel")
+            title.Size = UDim2.new(1, -90, 1, 0)
+            title.Position = UDim2.new(0, 34, 0, 0)
+            title.BackgroundTransparency = 1
+            title.Font = AA.BodyFont
+            title.TextSize = 10
+            title.TextColor3 = AA.Text
+            title.TextXAlignment = Enum.TextXAlignment.Left
+            title.TextTruncate = Enum.TextTruncate.AtEnd
+            title.Text = string.format("%s (%s · %dt)", tostring(info.title), tostring(info.category), CARD_TOKENS[info.category] or 0)
+            title.Parent = row
 
-        local up = Instance.new("TextButton")
-        up.Size = UDim2.fromOffset(22, 20)
-        up.Position = UDim2.new(1, -50, 0.5, -10)
-        up.BackgroundColor3 = AA.Panel
-        up.Font = AA.BodyFont
-        up.TextSize = 10
-        up.TextColor3 = AA.Gold
-        up.Text = "▲"
-        up.Parent = row
-        AddCorner(up, 5)
+            local up = Instance.new("TextButton")
+            up.Size = UDim2.fromOffset(22, 20)
+            up.Position = UDim2.new(1, -50, 0.5, -10)
+            up.BackgroundColor3 = AA.Panel
+            up.Font = AA.BodyFont
+            up.TextSize = 10
+            up.TextColor3 = AA.Gold
+            up.Text = "▲"
+            up.Parent = row
+            AddCorner(up, 5)
 
-        local dn = Instance.new("TextButton")
-        dn.Size = UDim2.fromOffset(22, 20)
-        dn.Position = UDim2.new(1, -25, 0.5, -10)
-        dn.BackgroundColor3 = AA.Panel
-        dn.Font = AA.BodyFont
-        dn.TextSize = 10
-        dn.TextColor3 = AA.Gold
-        dn.Text = "▼"
-        dn.Parent = row
-        AddCorner(dn, 5)
+            local dn = Instance.new("TextButton")
+            dn.Size = UDim2.fromOffset(22, 20)
+            dn.Position = UDim2.new(1, -25, 0.5, -10)
+            dn.BackgroundColor3 = AA.Panel
+            dn.Font = AA.BodyFont
+            dn.TextSize = 10
+            dn.TextColor3 = AA.Gold
+            dn.Text = "▼"
+            dn.Parent = row
+            AddCorner(dn, 5)
 
-        local function moveCard(delta)
-            local j = i + delta
-            if j < 1 or j > #order then return end
-            order[i], order[j] = order[j], order[i]
-            ConfigData.CardOrder = order
-            SaveConfig()
-            RenderCardPriorityTable()
+            bind(up.Activated:Connect(function() MoveCardById(id, -1) end))
+            bind(dn.Activated:Connect(function() MoveCardById(id, 1) end))
+
+            cardRowsById[id] = { Row = row, Badge = badge, Index = i }
         end
+        UpdateCardRowVisual(id, i, total)
+    end
 
-        up.Activated:Connect(function() moveCard(-1) end)
-        dn.Activated:Connect(function() moveCard(1) end)
+    for id, entry in pairs(cardRowsById) do
+        if not present[id] then
+            if entry.Row and entry.Row.Parent then entry.Row:Destroy() end
+            cardRowsById[id] = nil
+        end
     end
 end
 RenderCardPriorityTable()
@@ -3994,6 +4209,83 @@ local setTarget = MakeChoiceRow(DetailPanel, "Target", { "Auto", "First", "Stron
     end
 end)
 
+-- Manual Auto Play (select positions on the map)
+local pickingSlot = nil
+local manualInfoLbl = Instance.new("TextLabel")
+manualInfoLbl.Size = UDim2.new(1, 0, 0, 18)
+manualInfoLbl.BackgroundTransparency = 1
+manualInfoLbl.Font = AA.SubFont
+manualInfoLbl.TextSize = 10
+manualInfoLbl.TextColor3 = AA.Muted
+manualInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
+manualInfoLbl.Text = "Manual positions: 0"
+manualInfoLbl.Parent = DetailPanel
+
+local function refreshManualInfo()
+    local sc = activeUnitPanelSlot and ConfigData.SlotConfigs[activeUnitPanelSlot]
+    local n = (sc and sc.ManualPositions) and #sc.ManualPositions or 0
+    manualInfoLbl.Text = string.format("Manual positions: %d%s", n, pickingSlot and "  ·  [click map to add · RMB stops]" or "")
+end
+
+local setPlaceMode = MakeChoiceRow(DetailPanel, "Placement", { "Smart", "Manual" }, "Smart", function(v)
+    if not isSyncing and activeUnitPanelSlot then
+        ConfigData.SlotConfigs[activeUnitPanelSlot].PlaceMode = v
+        SaveConfig()
+        UpdatePositionHolograms()
+    end
+end)
+
+MakeActionBtn(DetailPanel, "📍 Add Manual Positions (click map)", function()
+    if not activeUnitPanelSlot then return end
+    local sc = ConfigData.SlotConfigs[activeUnitPanelSlot]
+    sc.ManualPositions = sc.ManualPositions or {}
+    setPlaceMode("Manual")
+    pickingSlot = activeUnitPanelSlot
+    Notify("Manual Positions", "Left-click ground to add · Right-click to finish", 4)
+    refreshManualInfo()
+end)
+
+MakeActionBtn(DetailPanel, "🧹 Clear Manual Positions", function()
+    if not activeUnitPanelSlot then return end
+    ConfigData.SlotConfigs[activeUnitPanelSlot].ManualPositions = {}
+    SaveConfig()
+    refreshManualInfo()
+    UpdatePositionHolograms()
+end)
+
+bind(UserInputService.InputBegan:Connect(function(inp, gp)
+    if not scriptAlive or not pickingSlot or gp then return end
+    if inp.UserInputType == Enum.UserInputType.MouseButton2 then
+        pickingSlot = nil
+        refreshManualInfo()
+        UpdatePositionHolograms()
+        Notify("Manual Positions", "Finished", 2)
+    elseif inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+        local m = UserInputService:GetMouseLocation()
+        local ray = cam:ViewportPointToRay(m.X, m.Y)
+        placeRayParams.FilterDescendantsInstances = {
+            Workspace:FindFirstChild("EntityColliders"),
+            Workspace:FindFirstChild("EntityModels"),
+            Workspace:FindFirstChild("UTD_PositionHolograms"),
+        }
+        local hit = Workspace:Raycast(ray.Origin, ray.Direction * 1000, placeRayParams)
+        local pos = hit and FloorAt(hit.Position)
+        if not pos then
+            Notify("Manual Positions", "No valid ground there", 2)
+            return
+        end
+        local sc = ConfigData.SlotConfigs[pickingSlot]
+        sc.ManualPositions = sc.ManualPositions or {}
+        table.insert(sc.ManualPositions, { x = pos.X, y = pos.Y, z = pos.Z })
+        SaveConfig()
+        refreshManualInfo()
+        UpdatePositionHolograms()
+        Notify("Manual Positions", "Added #" .. #sc.ManualPositions, 1.5)
+    end
+end))
+
 local function ToggleSlotEditor(idx)
     if activeUnitPanelSlot == idx then
         activeUnitPanelSlot = nil
@@ -4031,7 +4323,9 @@ local function ToggleSlotEditor(idx)
     setPathMode(sc.PathMode or "Default")
     setLane(sc.Lane or "Auto")
     setTarget(sc.Target or "Auto")
+    setPlaceMode(sc.PlaceMode or "Smart")
     isSyncing = false
+    refreshManualInfo()
 end
 
 local function RefreshCardsVisual()
@@ -4122,6 +4416,14 @@ MakeSlider(WaveCard, "Global Upgrade Wave", 1, 50, ConfigData.AutoUpgradeWave, "
     ConfigData.AutoUpgradeWave = v
     SaveConfig()
 end)
+MakeSlider(WaveCard, "Upgrades Per Tick", 1, 20, ConfigData.AutoUpgradePerTick or 4, "", function(v)
+    ConfigData.AutoUpgradePerTick = v
+    SaveConfig()
+end)
+MakeSlider(WaveCard, "Upgrade Cooldown (x0.1s)", 5, 100, math.floor((tonumber(ConfigData.AutoUpgradeCooldown) or 2.5) * 10 + 0.5), "", function(v)
+    ConfigData.AutoUpgradeCooldown = v / 10
+    SaveConfig()
+end)
 MakeToggle(WaveCard, "Auto Sell Farms", ConfigData.AutoSellFarms, function(v)
     ConfigData.AutoSellFarms = v
     SaveConfig()
@@ -4130,7 +4432,7 @@ MakeSlider(WaveCard, "Sell Farms on Wave", 1, 100, ConfigData.AutoSellFarmsWave,
     ConfigData.AutoSellFarmsWave = v
     SaveConfig()
 end)
-MakeToggle(WaveCard, "Auto Sell Units", ConfigData.AutoSellUnits, function(v)
+MakeToggle(WaveCard, "Auto Sell Units (Stops Place & Upgrade)", ConfigData.AutoSellUnits, function(v)
     ConfigData.AutoSellUnits = v
     SaveConfig()
 end)
@@ -4138,12 +4440,20 @@ MakeSlider(WaveCard, "Sell Units on Wave", 1, 100, ConfigData.AutoSellUnitsWave,
     ConfigData.AutoSellUnitsWave = v
     SaveConfig()
 end)
+MakeToggle(WaveCard, "Auto Leave on Wave (Stops Place & Upgrade)", ConfigData.AutoLeaveWaveEnabled, function(v)
+    ConfigData.AutoLeaveWaveEnabled = v
+    SaveConfig()
+end)
+MakeSlider(WaveCard, "Leave on Wave", 1, 100, ConfigData.AutoLeaveWave or 30, "", function(v)
+    ConfigData.AutoLeaveWave = v
+    SaveConfig()
+end)
 end
 
 -- ==================== Tab 6: Smart Macro ====================
 do
 local MacroCard = MakeCard(MacroPage, "Smart Macro Recorder & Playback")
-MakeChoiceRow(MacroCard, "Record By", { "Time", "Cash" }, ConfigData.RecordMode or "Time", function(v)
+MakeChoiceRow(MacroCard, "Record By", { "Time", "Money", "Hybrid" }, ConfigData.RecordMode or "Time", function(v)
     ConfigData.RecordMode = v
     SaveConfig()
     Notify("Record Mode", "Recording mode set to: " .. v, 2)
@@ -4181,6 +4491,24 @@ end)
 MakeToggle(MacroCard, "Loop Macro (Every Match)", ConfigData.LoopMacro, function(v)
     ConfigData.LoopMacro = v
     SaveConfig()
+end)
+MakeSlider(MacroCard, "Step Delay (x0.1s)", 0, 50, math.floor((tonumber(ConfigData.StepDelay) or 0) * 10 + 0.5), "", function(v)
+    ConfigData.StepDelay = v / 10
+    SaveConfig()
+end)
+MakeActionBtn(MacroCard, "▶ Play Selected Macro Now", function()
+    if #MacroData == 0 then Notify("Macro", "Selected macro is empty", 3) return end
+    if isPlaying then Notify("Macro", "Already playing", 2) return end
+    StartPlayingMacro()
+    Notify("Macro", "Playing " .. tostring(currentMacroName) .. " (waits for match start)", 3)
+end)
+MakeActionBtn(MacroCard, "⏹ Stop Macro", function()
+    isPlaying = false
+    Notify("Macro", "Stopped", 2)
+end)
+MakeActionBtn(MacroCard, "🎒 Equip Macro Units (Lobby)", function()
+    local ok, msg = EquipMacroUnits()
+    Notify(ok and "Equip Units" or "Equip Warning", tostring(msg), 4)
 end)
 
 -- Interactive Macro Step Editor
@@ -4227,7 +4555,15 @@ end
 
 local function describeStep(st)
     local r = tostring(st.RemoteName or "Step")
-    local when = (st.Mode == "Cash" and st.Cash) and ("$" .. tostring(st.Cash)) or (tostring(st.Time or 0) .. "s")
+    local m = st.Mode
+    local when
+    if (m == "Cash" or m == "Money") and st.Cash then
+        when = "$" .. tostring(st.Cash)
+    elseif m == "Hybrid" then
+        when = string.format("%ss+$%s", tostring(st.Time or 0), tostring(st.Cash or 0))
+    else
+        when = tostring(st.Time or 0) .. "s"
+    end
     if r == "PlayerPlaceTower" then
         local eq = GetEquippedTowers()
         local tw = st.Slot and eq[st.Slot]
@@ -4460,6 +4796,24 @@ bind(loadSavedBtn.Activated:Connect(function()
         Notify("Loaded", "Loaded " .. pick .. " (" .. #MacroData .. " steps)", 3)
     end
 end))
+
+MakeActionBtn(ManageCard, "➕ Create Macro (name above)", function()
+    local n = (nameBox.Text or ""):gsub("[^%w_%- ]", "")
+    n = n:match("^%s*(.-)%s*$") or ""
+    if n == "" then Notify("Create Macro", "Type a valid macro name first", 3) return end
+    if isfile and isfile(FolderName .. "/" .. n .. ".json") then
+        Notify("Create Macro", "A macro with this name already exists", 3)
+        return
+    end
+    MacroData = {}
+    currentMacroName = n
+    ConfigData.SelectedMacro = n
+    nameBox.Text = n
+    SaveCurrentMacro()
+    SaveConfig()
+    if OnMacroStepsChanged then pcall(OnMacroStepsChanged) end
+    Notify("Create Macro", "Created '" .. n .. "' - turn on Manual Record to fill it", 3.5)
+end)
 
 MakeActionBtn(ManageCard, "📤 Export / Copy Macro JSON", function()
     local path = FolderName .. "/" .. currentMacroName .. ".json"
@@ -4697,6 +5051,9 @@ task.spawn(function()
     local appliedTargets = {}
     local placeCooldown = {}
     local abilityTries = {}
+    local upgradeState = {}
+    local soldAt = {}
+    local leaveAt = 0
     local lastHoloUpdate = 0
     local lastAbilityCheck = 0
     local lastFloorNum = nil
@@ -4707,6 +5064,9 @@ task.spawn(function()
             if not InMatch() or IsGameOver() then
                 table.clear(appliedTargets)
                 table.clear(abilityTries)
+                table.clear(upgradeState)
+                table.clear(soldAt)
+                leaveAt = 0
                 lastFloorNum = nil
                 ClearHolograms()
                 return
@@ -4722,6 +5082,7 @@ task.spawn(function()
                     table.clear(appliedTargets)
                     table.clear(placeCooldown)
                     table.clear(abilityTries)
+                    table.clear(upgradeState)
                     cachedEntities = nil
                 end
                 lastFloorNum = curFloor
@@ -4787,28 +5148,42 @@ task.spawn(function()
                 end
             end
 
-            if not ConfigData.SmartAutoPlay then return end
+            -- ===== Auto on wave (independent of Smart Auto Place): Leave / Sell Farms / Sell Units / Upgrade =====
+            if ConfigData.AutoLeaveWaveEnabled and currentWave >= (tonumber(ConfigData.AutoLeaveWave) or 30)
+                and (os.clock() - leaveAt) > 15 then
+                leaveAt = os.clock()
+                Notify("Auto Leave", "Wave " .. tostring(math.floor(currentWave)) .. " reached, returning to lobby", 3)
+                TriggerAutoLeaveToLobby()
+                return
+            end
 
-            -- Auto Sell Farms
             if ConfigData.AutoSellFarms and currentWave >= ConfigData.AutoSellFarmsWave then
                 for _, tw in ipairs(myTowers) do
                     local sc = tw.slotIdx and ConfigData.SlotConfigs[tw.slotIdx]
-                    if sc and sc.Type == "Farm" then
+                    local meta = tw.slotIdx and EquippedMeta[tw.slotIdx]
+                    local isFarm = (sc and sc.Type == "Farm") or (meta and meta.IsFarm)
+                    if isFarm and (os.clock() - (soldAt[tw.eidKey] or 0)) > 3 then
+                        soldAt[tw.eidKey] = os.clock()
                         FireDirectRemote("PlayerSellTower", tw.entityId)
                         task.wait(0.2)
                     end
                 end
             end
 
-            -- Auto Sell All Units
             if ConfigData.AutoSellUnits and currentWave >= ConfigData.AutoSellUnitsWave then
                 for _, tw in ipairs(myTowers) do
-                    FireDirectRemote("PlayerSellTower", tw.entityId)
-                    task.wait(0.2)
+                    if (os.clock() - (soldAt[tw.eidKey] or 0)) > 3 then
+                        soldAt[tw.eidKey] = os.clock()
+                        FireDirectRemote("PlayerSellTower", tw.entityId)
+                        task.wait(0.2)
+                    end
                 end
                 return
             end
 
+            local smartOn = ConfigData.SmartAutoPlay
+
+            if smartOn then
             -- Apply Target Mode
             for _, tw in ipairs(myTowers) do
                 if tw.slotIdx and not appliedTargets[tw.eidKey] then
@@ -4831,7 +5206,9 @@ task.spawn(function()
                 return sa.PlaceWave < sb.PlaceWave
             end)
 
+            local placeAttempts = 0
             for _, slotIdx in ipairs(order) do
+                if placeAttempts >= 2 then break end
                 local sc = ConfigData.SlotConfigs[slotIdx]
                 local towerObj = equipped[slotIdx]
                 if sc and sc.Enabled and towerObj and not IsDragonTower(towerObj) and currentWave >= sc.PlaceWave then
@@ -4842,9 +5219,22 @@ task.spawn(function()
                         local cost = GetTowerCosts(towerObj)[1] or 0
                         local canAffordOrGhost = (cash >= cost) or (ConfigData.UseGhosts and #GetMyPhantoms() < MAX_PHANTOMS)
                         if canAffordOrGhost then
-                            local pct = GetSlotTargetPercentage(sc)
-                            local spot = FindSmartPlacementSpot(sc.Type, pct, sc.Lane or "Auto", existingPositions)
+                            local spot
+                            if sc.PlaceMode == "Manual" then
+                                for _, mp in ipairs(sc.ManualPositions or {}) do
+                                    local v = Vector3.new(mp.x, mp.y, mp.z)
+                                    local occ = false
+                                    for _, ex in ipairs(existingPositions) do
+                                        if ((ex - v) * Vector3.new(1, 0, 1)).Magnitude < 3.4 then occ = true break end
+                                    end
+                                    if not occ then spot = v break end
+                                end
+                            else
+                                local pct = GetSlotTargetPercentage(sc)
+                                spot = FindSmartPlacementSpot(sc.Type, pct, sc.Lane or "Auto", existingPositions)
+                            end
                             if spot then
+                                placeAttempts += 1
                                 local before = placed
                                 FireDirectRemote("PlayerPlaceTower", towerObj.id, spot, 0)
                                 if WaitTowerCountUp(towerObj.id, before, 1.0) then
@@ -4859,7 +5249,9 @@ task.spawn(function()
                 end
             end
 
-            -- Auto Upgrade (only YOUR towers, with real level)
+            end -- smartOn
+
+            -- Auto Upgrade (only YOUR towers, configurable per-tick budget & per-tower cooldown)
             if ConfigData.AutoUpgrade then
                 table.sort(myTowers, function(a, b)
                     local sa = a.slotIdx and ConfigData.SlotConfigs[a.slotIdx]
@@ -4871,13 +5263,21 @@ task.spawn(function()
                     return a.level < b.level
                 end)
 
+                local budget = math.clamp(tonumber(ConfigData.AutoUpgradePerTick) or 4, 1, 20)
+                local upgCd = math.clamp(tonumber(ConfigData.AutoUpgradeCooldown) or 2.5, 0.5, 10)
                 for _, tw in ipairs(myTowers) do
+                    if budget <= 0 then break end
                     local sc = tw.slotIdx and ConfigData.SlotConfigs[tw.slotIdx]
                     local upgWave = (sc and sc.UpgradeWave) or ConfigData.AutoUpgradeWave
                     local maxUpg = (sc and sc.UpgradeCap) or 6
                     if currentWave >= upgWave and tw.level < maxUpg then
-                        FireGameNetwork("PlayerUpgradeTower", tw.entityId)
-                        task.wait(0.2)
+                        local st = upgradeState[tw.eidKey]
+                        if not st or st.level ~= tw.level or (os.clock() - st.t) > upgCd then
+                            upgradeState[tw.eidKey] = { level = tw.level, t = os.clock() }
+                            FireGameNetwork("PlayerUpgradeTower", tw.entityId)
+                            budget -= 1
+                            task.wait(0.15)
+                        end
                     end
                 end
             end
@@ -5126,15 +5526,19 @@ task.spawn(function()
                 endStart = os.clock()
                 gameoverVotes = nil
 
-                ConfigData.Stats = ConfigData.Stats or { Matches = 0, Wins = 0, Losses = 0 }
-                ConfigData.Stats.Matches = (ConfigData.Stats.Matches or 0) + 1
-                local wonMatch = gameCall(function() return g.root and g.root.roundStats and g.root.roundStats.health > 0 end) == true
-                if wonMatch then
-                    ConfigData.Stats.Wins = (ConfigData.Stats.Wins or 0) + 1
-                else
-                    ConfigData.Stats.Losses = (ConfigData.Stats.Losses or 0) + 1
+                local hp = gameCall(function()
+                    return g.root and g.root.roundStats and g.root.roundStats.health
+                end)
+                if type(hp) == "number" then
+                    ConfigData.Stats = ConfigData.Stats or { Matches = 0, Wins = 0, Losses = 0 }
+                    ConfigData.Stats.Matches = (ConfigData.Stats.Matches or 0) + 1
+                    if hp > 0 then
+                        ConfigData.Stats.Wins = (ConfigData.Stats.Wins or 0) + 1
+                    else
+                        ConfigData.Stats.Losses = (ConfigData.Stats.Losses or 0) + 1
+                    end
+                    SaveConfig()
                 end
-                SaveConfig()
             end
 
             local action = nil
@@ -5194,8 +5598,46 @@ task.spawn(function()
     end
 end)
 
+-- ==================== Anti-AFK & Auto Reconnect ====================
+bind(LocalPlayer.Idled:Connect(function()
+    if not scriptAlive then return end
+    pcall(function()
+        local vu = game:GetService("VirtualUser")
+        vu:CaptureController()
+        vu:ClickButton2(Vector2.new())
+    end)
+end))
+
+bind(Players.PlayerRemoving:Connect(function(plr)
+    if plr == LocalPlayer then
+        FlushConfigIfPending()
+    end
+end))
+
+task.spawn(function()
+    local ok, overlay = pcall(function()
+        local cg = game:GetService("CoreGui")
+        local gui = cg:WaitForChild("RobloxPromptGui", 10)
+        return gui and gui:WaitForChild("promptOverlay", 10)
+    end)
+    if ok and overlay then
+        bind(overlay.ChildAdded:Connect(function(ch)
+            if scriptAlive and ch.Name == "ErrorPrompt" then
+                FlushConfigIfPending()
+                task.wait(3)
+                if not scriptAlive then return end
+                if ConfigData.AutoExecute then pcall(AutoExec.Queue, true) end
+                pcall(function()
+                    game:GetService("TeleportService"):Teleport(game.PlaceId, LocalPlayer)
+                end)
+            end
+        end))
+    end
+end)
+
 -- ==================== Cleanup Handler ====================
 local function Cleanup()
+    pcall(SaveConfigNow)
     scriptAlive = false
     isRecording = false
     isPlaying = false
@@ -5214,7 +5656,7 @@ local function Cleanup()
 end
 
 getgenv().UTDMacroLoaded = Cleanup
-Notify("UTD Smart Hub [Fixed]", "All remotes, Dungeon, Cards & Paths ready!", 3.5)
+Notify("UTD Smart Hub [U59]", "All remotes, Dungeon, Cards & Paths ready!", 3.5)
 if ConfigData.AutoExecute and not getgenv().UTD_SMARTHUB_QUEUED then
     task.delay(4, function()
         if scriptAlive and ConfigData.AutoExecute and not getgenv().UTD_SMARTHUB_QUEUED then
