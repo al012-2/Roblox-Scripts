@@ -37,38 +37,115 @@ local OPACITY = { 0.15, 0.35, 0.55, 0.75 }
 
 local state = {
     selected = {}, muts = {}, minPrice = 0, maxPrice = 20, minGiant = 0, maxBuys = 1, maxSpend = 0, keep = 0, mode = 1,
-    sellFruits = {}, sellPrice = 50, sellMinPrice = 40, relistStep = 5, relistMin = 0, keepRare = true, selling = false, sellRun = 0,
+    sellFruits = {}, sellPrice = 50, sellMinPrice = 40, relistStep = 5, relistMin = 0, keepRare = true, undercut = false, autoSell = false,
+    pauseOnFull = false, maxBagStock = 0, activeProfile = 1,
+    selling = false, sellRun = 0,
     autoBuy = false, menuKey = "RightControl", harvestMuts = 2, harvestOn = false, harvestRun = 0, harvestSel = {}, harvestAll = false,
     opa = 2, waitingKey = false,
     running = false, bought = 0, spent = 0, pending = 0, reserved = 0,
 }
 
--- ========== حفظ الإعدادات ==========
+-- ========== حفظ الإعدادات والبروفايلات ==========
 local HttpService = game:GetService("HttpService")
 local SAVE_FILE = "FruitSniper.json"
+local PROFILE_KEYS = {
+    "selected", "muts", "minPrice", "maxPrice", "sellPrice", "sellMinPrice", "relistStep", "relistMin",
+    "minGiant", "maxBuys", "maxSpend", "mode", "keep", "sellFruits", "keepRare", "undercut", "autoSell",
+    "pauseOnFull", "maxBagStock", "autoBuy", "harvestMuts", "harvestOn", "harvestSel", "harvestAll"
+}
 local SAVE_KEYS = { "selected", "muts", "minPrice", "maxPrice", "sellPrice", "sellMinPrice", "relistStep", "relistMin", "minGiant", "maxBuys", "maxSpend", "mode", "keep",
-    "sellFruits", "keepRare", "autoBuy", "menuKey", "opa", "harvestMuts", "harvestOn", "harvestSel", "harvestAll" }
-local INT_KEYS = { "minPrice", "maxPrice", "sellPrice", "sellMinPrice", "relistStep", "relistMin", "minGiant", "maxBuys", "maxSpend", "keep", "mode", "opa", "harvestMuts" }
+    "sellFruits", "keepRare", "undercut", "autoSell", "pauseOnFull", "maxBagStock", "autoBuy", "menuKey", "opa", "harvestMuts", "harvestOn", "harvestSel", "harvestAll" }
+local INT_KEYS = { "minPrice", "maxPrice", "sellPrice", "sellMinPrice", "relistStep", "relistMin", "minGiant", "maxBuys", "maxSpend", "maxBagStock", "keep", "mode", "opa", "harvestMuts", "activeProfile" }
+
+local function copyVal(v)
+    if type(v) ~= "table" then return v end
+    local t = {}
+    for k, x in pairs(v) do t[k] = copyVal(x) end
+    return t
+end
+
+local defaultProfile = {}
+for _, k in ipairs(PROFILE_KEYS) do defaultProfile[k] = copyVal(state[k]) end
+local profiles = { [1] = copyVal(defaultProfile), [2] = copyVal(defaultProfile), [3] = copyVal(defaultProfile) }
+
+local function clampState()
+    for _, k in ipairs(INT_KEYS) do
+        state[k] = math.max(0, math.floor(tonumber(state[k]) or 0))
+    end
+    if state.maxPrice < 1 then state.maxPrice = 1 end
+    if state.sellPrice < 1 then state.sellPrice = 1 end
+    if state.sellMinPrice < 1 then state.sellMinPrice = 1 end
+    if state.relistStep < 1 then state.relistStep = 1 end
+    if not MODES[state.mode] then state.mode = 1 end
+    if not OPACITY[state.opa] then state.opa = 2 end
+    if state.harvestMuts < 1 then state.harvestMuts = 1 end
+    if state.activeProfile < 1 or state.activeProfile > 3 then state.activeProfile = 1 end
+end
+
+local function applyProfile(idx)
+    local p = profiles[idx] or defaultProfile
+    for _, k in ipairs(PROFILE_KEYS) do
+        local v = p[k]
+        if type(v) == type(defaultProfile[k]) then
+            state[k] = copyVal(v)
+        else
+            state[k] = copyVal(defaultProfile[k])
+        end
+    end
+    state.activeProfile = idx
+    clampState()
+end
 
 pcall(function()
     local data = HttpService:JSONDecode(readfile(SAVE_FILE))
-    for _, k in ipairs(SAVE_KEYS) do
-        if type(data[k]) == type(state[k]) then state[k] = data[k] end
+    if type(data) ~= "table" then return end
+    if type(data.opa) == "number" then state.opa = data.opa end
+    if type(data.menuKey) == "string" then state.menuKey = data.menuKey end
+    if type(data.activeProfile) == "number" then state.activeProfile = data.activeProfile end
+    clampState()
+
+    local pMap = data.profiles
+    local activeSaved = type(pMap) == "table" and (pMap[tostring(state.activeProfile)] or pMap[state.activeProfile])
+    if type(activeSaved) == "table" then
+        for i = 1, 3 do
+            local raw = pMap[tostring(i)] or pMap[i]
+            if type(raw) == "table" then
+                local prof = copyVal(defaultProfile)
+                for _, k in ipairs(PROFILE_KEYS) do
+                    if type(raw[k]) == type(defaultProfile[k]) then prof[k] = copyVal(raw[k]) end
+                end
+                profiles[i] = prof
+            end
+        end
+        applyProfile(state.activeProfile)
+    else
+        for _, k in ipairs(SAVE_KEYS) do
+            if type(data[k]) == type(state[k]) then state[k] = copyVal(data[k]) end
+        end
+        clampState()
+        local snap = {}
+        for _, k in ipairs(PROFILE_KEYS) do snap[k] = copyVal(state[k]) end
+        profiles[1] = snap
     end
 end)
--- تصحيح القيم القديمة (أعداد صحيحة وضمن المدى)
-for _, k in ipairs(INT_KEYS) do state[k] = math.max(0, math.floor(state[k])) end
-if state.maxPrice < 1 then state.maxPrice = 1 end
-if state.sellPrice < 1 then state.sellPrice = 1 end
-if state.sellMinPrice < 1 then state.sellMinPrice = 1 end
-if state.relistStep < 1 then state.relistStep = 1 end
-if not MODES[state.mode] then state.mode = 1 end
-if not OPACITY[state.opa] then state.opa = 2 end
-if state.harvestMuts < 1 then state.harvestMuts = 1 end
+clampState()
 
 local function saveSettings()
     pcall(function()
-        local data = {}
+        local snap = {}
+        for _, k in ipairs(PROFILE_KEYS) do snap[k] = copyVal(state[k]) end
+        profiles[state.activeProfile] = snap
+
+        local data = {
+            activeProfile = state.activeProfile,
+            opa = state.opa,
+            menuKey = state.menuKey,
+            profiles = {
+                ["1"] = profiles[1],
+                ["2"] = profiles[2],
+                ["3"] = profiles[3],
+            },
+        }
         for _, k in ipairs(SAVE_KEYS) do data[k] = state[k] end
         writefile(SAVE_FILE, HttpService:JSONEncode(data))
     end)
@@ -99,7 +176,7 @@ end
 local C = {
     bg = Color3.fromRGB(15, 17, 23), panel = Color3.fromRGB(23, 26, 35), card = Color3.fromRGB(35, 39, 52),
     accent = Color3.fromRGB(110, 170, 255), text = Color3.fromRGB(238, 241, 248), dim = Color3.fromRGB(140, 148, 168),
-    green = Color3.fromRGB(46, 180, 120), red = Color3.fromRGB(220, 75, 90),
+    green = Color3.fromRGB(46, 180, 120), red = Color3.fromRGB(220, 75, 90), yellow = Color3.fromRGB(245, 200, 85),
 }
 local BLACK = Color3.new(0, 0, 0)
 
@@ -220,6 +297,36 @@ local gardenTabBtn = button(side, "Garden", 6, 156, 92, 32)
 label(side, "Shortcuts", 10, 198, 90, 18, 10, C.dim)
 local openMarketBtn = button(side, "Open Market", 6, 220, 92, 32, C.card)
 openMarketBtn.TextColor3 = C.accent
+label(side, "Profiles", 10, 258, 90, 16, 10, C.dim)
+local profBtns = {}
+for i = 1, 3 do
+    local pb = button(side, "P" .. i, 6 + (i - 1) * 32, 276, 28, 24)
+    pb.TextSize = 11
+    profBtns[i] = pb
+end
+local function refreshProfBtns()
+    for i = 1, 3 do
+        local on = i == state.activeProfile
+        profBtns[i].BackgroundColor3 = on and C.accent or C.card
+        profBtns[i].TextColor3 = on and BLACK or C.text
+    end
+end
+refreshProfBtns()
+
+local profitBox = box(side, 6, 308, 92, 66, C.bg)
+label(profitBox, "Profit", 6, 3, 80, 12, 9, C.dim)
+local netLbl = label(profitBox, "+0", 6, 16, 80, 18, 13, C.green)
+local buySumLbl = label(profitBox, "B:0 (-0)", 6, 35, 82, 13, 9, C.dim)
+local sellSumLbl = label(profitBox, "S:0 (+0)", 6, 48, 82, 13, 9, C.dim)
+local sessionBought, sessionSpent, soldCount, soldEarned = 0, 0, 0, 0
+local function refreshProfit()
+    local net = soldEarned - sessionSpent
+    netLbl.Text = (net >= 0 and "+" or "") .. tostring(net)
+    netLbl.TextColor3 = net >= 0 and C.green or C.red
+    buySumLbl.Text = ("B:%d (-%s)"):format(sessionBought, tostring(sessionSpent))
+    sellSumLbl.Text = ("S:%d (+%s)"):format(soldCount, tostring(soldEarned))
+end
+refreshProfit()
 local pages = { buy = buyPage, sell = sellPage, garden = gardenPage }
 local tabs = { buy = buyTabBtn, sell = sellTabBtn, garden = gardenTabBtn }
 local function showPage(which)
@@ -241,7 +348,7 @@ local function textBox(parent, text, x, y, w)
     corner(tb, 6)
     return tb
 end
-local refreshInputs = {}
+local refreshInputs, refreshMuts, refreshGardenMuts, refreshGrids, refreshToggles = {}, {}, {}, {}, {}
 local function numBox(x, y, w, text, key, min, parent)
     parent = parent or right
     local l = label(parent, text, x, y, w, 14, 10, C.dim)
@@ -279,7 +386,6 @@ local function paint(b, on) b.BackgroundColor3 = on and C.accent or C.card end
 label(right, "Mutations (pick none = any mutation)", 8, 98, 330, 14, 10, C.dim)
 local chips = new("Frame", { Size = UDim2.fromOffset(336, 90), Position = UDim2.fromOffset(8, 114), BackgroundTransparency = 1 }, right)
 new("UIGridLayout", { CellSize = UDim2.fromOffset(80, 26), CellPadding = UDim2.fromOffset(4, 4) }, chips)
-local refreshMuts = {}
 for _, m in ipairs(MUTATIONS) do
     local b = button(chips, m, 0, 0, 80, 26)
     local function show() paint(b, state.muts[m]); b.TextColor3 = state.muts[m] and BLACK or C.text end
@@ -288,24 +394,87 @@ for _, m in ipairs(MUTATIONS) do
     b.MouseButton1Click:Connect(function() state.muts[m] = not state.muts[m] or nil; show(); saveSettings() end)
 end
 
-local startBtn = button(right, "START", 8, 214, 336, 36, C.green)
-local rareBtn = button(sright, "", 8, 102, 336, 26)
-local function showRare() rareBtn.Text = "Keep giant / mutated: " .. (state.keepRare and "ON" or "OFF") end
+local startBtn = button(right, "START", 8, 204, 336, 30, C.green)
+local pauseFullBtn = button(right, "", 8, 238, 136, 20)
+pauseFullBtn.TextSize = 10
+local function showPauseFull()
+    pauseFullBtn.Text = "Pause full: " .. (state.pauseOnFull and "ON" or "OFF")
+    pauseFullBtn.BackgroundColor3 = state.pauseOnFull and C.accent or C.card
+    pauseFullBtn.TextColor3 = state.pauseOnFull and BLACK or C.text
+end
+showPauseFull()
+table.insert(refreshToggles, showPauseFull)
+pauseFullBtn.MouseButton1Click:Connect(function() state.pauseOnFull = not state.pauseOnFull; showPauseFull(); saveSettings() end)
+
+label(right, "Max bag:", 150, 238, 52, 20, 10, C.dim)
+local maxBagBox = textBox(right, tostring(state.maxBagStock), 204, 238, 44)
+maxBagBox.Size = UDim2.fromOffset(44, 20)
+maxBagBox.TextSize = 11
+maxBagBox.FocusLost:Connect(function()
+    local n = tonumber(maxBagBox.Text)
+    if n then n = math.floor(n) end
+    if n and n >= 0 then state.maxBagStock = n; saveSettings() end
+    maxBagBox.Text = tostring(state.maxBagStock)
+end)
+table.insert(refreshInputs, function() maxBagBox.Text = tostring(state.maxBagStock) end)
+
+local resetBtn = button(right, "Reset", 254, 238, 42, 20)
+resetBtn.TextSize = 10
+local copyBtn = button(right, "Copy", 300, 238, 44, 20)
+copyBtn.TextSize = 10
+local stats = label(right, "Bought 0 | Spent 0", 8, 262, 336, 14, 11, C.accent)
+
+local rareBtn = button(sright, "", 8, 100, 164, 24)
+rareBtn.TextSize = 11
+local function showRare() rareBtn.Text = "Keep rare: " .. (state.keepRare and "ON" or "OFF") end
 showRare()
+table.insert(refreshToggles, showRare)
 rareBtn.MouseButton1Click:Connect(function() state.keepRare = not state.keepRare; showRare(); saveSettings() end)
-local sellBtn = button(sright, "SELL: OFF", 8, 134, 336, 34, C.red)
-local stats = label(right, "Bought 0 | Spent 0", 8, 256, 156, 16, 11, C.accent)
-local resetBtn = button(right, "Reset", 172, 254, 66, 20)
-local stallsBtn = button(sright, "My stalls", 8, 174, 164, 24)
-local copyBtn = button(right, "Copy log", 244, 254, 100, 20)
-local copySellBtn = button(sright, "Copy log", 180, 174, 164, 24)
-local sellStatus = label(sright, "Sell: Ready | Listed 0", 8, 204, 336, 16, 11, C.accent)
-local logLbl = new("TextLabel", { Size = UDim2.fromOffset(336, 96), Position = UDim2.fromOffset(8, 276), BackgroundColor3 = C.bg, BackgroundTransparency = 0.4,
-    Text = "Ready", TextColor3 = C.dim, Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
-    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, right)
-corner(logLbl, 6)
-local sellLog = logLbl:Clone()
-sellLog.Size, sellLog.Position, sellLog.Parent = UDim2.fromOffset(336, 148), UDim2.fromOffset(8, 224), sright
+
+local undercutBtn = button(sright, "", 180, 100, 164, 24)
+undercutBtn.TextSize = 11
+local function showUndercut()
+    undercutBtn.Text = "Undercut -1: " .. (state.undercut and "ON" or "OFF")
+    undercutBtn.BackgroundColor3 = state.undercut and C.accent or C.card
+    undercutBtn.TextColor3 = state.undercut and BLACK or C.text
+end
+showUndercut()
+table.insert(refreshToggles, showUndercut)
+undercutBtn.MouseButton1Click:Connect(function() state.undercut = not state.undercut; showUndercut(); saveSettings() end)
+
+local sellBtn = button(sright, "SELL: OFF", 8, 129, 236, 32, C.red)
+local autoSellBtn = button(sright, "", 250, 129, 94, 32)
+autoSellBtn.TextSize = 10
+autoSellBtn.TextWrapped = true
+local function showAutoSell()
+    autoSellBtn.Text = "Auto: " .. (state.autoSell and "ON" or "OFF")
+    autoSellBtn.BackgroundColor3 = state.autoSell and C.accent or C.card
+    autoSellBtn.TextColor3 = state.autoSell and BLACK or C.text
+end
+showAutoSell()
+table.insert(refreshToggles, showAutoSell)
+autoSellBtn.MouseButton1Click:Connect(function() state.autoSell = not state.autoSell; showAutoSell(); saveSettings() end)
+
+local stallsBtn = button(sright, "My stalls", 8, 166, 164, 22)
+local copySellBtn = button(sright, "Copy log", 180, 166, 164, 22)
+local sellStatus = label(sright, "Sell: Ready | Listed 0", 8, 192, 336, 16, 11, C.accent)
+
+local logBoxes = {}
+local function makeLogBox(parent, x, y, w, h)
+    local sf = new("ScrollingFrame", {
+        Size = UDim2.fromOffset(w, h), Position = UDim2.fromOffset(x, y),
+        BackgroundColor3 = C.bg, BackgroundTransparency = 0.4, BorderSizePixel = 0,
+        ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, parent)
+    corner(sf, 6)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4) }, sf)
+    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, sf)
+    local q = {}
+    table.insert(logBoxes, { sf = sf, items = q })
+    return sf
+end
+makeLogBox(right, 8, 280, 336, 92)
+makeLogBox(sright, 8, 212, 336, 160)
 
 -- صفحة الحديقة
 local gpanel = box(gardenPage, 8, 42, 644, 380, C.panel)
@@ -321,27 +490,50 @@ for _, m in ipairs(MUTATIONS) do
     local b = button(gchips, m, 0, 0, 80, 26)
     local function show() paint(b, state.harvestSel[m]); b.TextColor3 = state.harvestSel[m] and BLACK or C.text end
     show()
+    table.insert(refreshGardenMuts, show)
     b.MouseButton1Click:Connect(function() state.harvestSel[m] = not state.harvestSel[m] or nil; show(); saveSettings() end)
 end
 local matchBtn = button(gpanel, "", 516, 140, 120, 56)
 matchBtn.TextWrapped = true
 local function showMatch() matchBtn.Text = state.harvestAll and "Match: ALL picked" or "Match: ANY picked" end
 showMatch()
+table.insert(refreshToggles, showMatch)
 matchBtn.MouseButton1Click:Connect(function() state.harvestAll = not state.harvestAll; showMatch(); saveSettings() end)
 local gStatus = label(gpanel, "Garden: not checked yet", 8, 202, 628, 18, 11, C.accent)
-local gardenLog = logLbl:Clone()
-gardenLog.Size, gardenLog.Position, gardenLog.Parent = UDim2.fromOffset(628, 148), UDim2.fromOffset(8, 224), gpanel
+makeLogBox(gpanel, 8, 224, 628, 148)
 
-local logLines = {}
-local function say(s)
-    record("UI: " .. s)
-    table.insert(logLines, 1, s)
-    while #logLines > 6 do table.remove(logLines) end
-    logLbl.Text = table.concat(logLines, "\n")
-    sellLog.Text = logLbl.Text
-    gardenLog.Text = logLbl.Text
+local logSeq = 0
+local function logColorFor(s)
+    if s:find("^OK ") or s:find("^Listed ") or s:find("^Harvested") or s:find("^Market: Sold") then return C.green end
+    if s:find("^FAIL ") or s:find("^Warning:") or s:find("^Relist: cancel failed") or s:find("Invalid") then return C.red end
+    if s:find("^Relist:") or s:find("^Paused") or s:find("Refunded") or s:find("Returned") then return C.yellow end
+    if s:find("^Running") or s:find("^Auto ") or s:find("^Loaded Profile") or s:find("^Stalls") or s:find("^Resumed") then return C.accent end
+    return C.dim
 end
-local function refreshStats() stats.Text = ("Bought %s | Spent %s"):format(tostring(state.bought), tostring(state.spent)) end
+
+local function say(s, color)
+    record("UI: " .. s)
+    logSeq -= 1
+    local c = color or logColorFor(s)
+    for _, lb in ipairs(logBoxes) do
+        local lbl = new("TextLabel", {
+            Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1, Text = s, TextColor3 = c,
+            Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = logSeq,
+        }, lb.sf)
+        table.insert(lb.items, lbl)
+        while #lb.items > 50 do
+            local old = table.remove(lb.items, 1)
+            if old and old.Parent then old:Destroy() end
+        end
+    end
+end
+say("Ready", C.dim)
+local function refreshStats()
+    stats.Text = ("Bought %s | Spent %s"):format(tostring(state.bought), tostring(state.spent))
+    refreshProfit()
+end
 
 -- شبكة الفواكه (وحدة للشراء ووحدة للبيع)
 local function fruitGrid(parent, key)
@@ -352,9 +544,11 @@ local function fruitGrid(parent, key)
     local allBtn = button(parent, "All", 182, 8, 46, 26, C.accent)
     allBtn.TextColor3 = BLACK
     local noneBtn = button(parent, "None", 234, 8, 48, 26)
-    local grid = new("ScrollingFrame", { Size = UDim2.new(1, -16, 1, -48), Position = UDim2.fromOffset(8, 40), BackgroundTransparency = 1,
+    local grid = new("ScrollingFrame", { Size = UDim2.new(1, -16, 1, -64), Position = UDim2.fromOffset(8, 40), BackgroundTransparency = 1,
         BorderSizePixel = 0, ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, parent)
     new("UIGridLayout", { CellSize = UDim2.fromOffset(60, 60), CellPadding = UDim2.fromOffset(6, 6) }, grid)
+    local hoverLbl = label(parent, "Hover a fruit to see name", 8, 360, 274, 16, 10, C.dim)
+    hoverLbl.TextTruncate = Enum.TextTruncate.AtEnd
     local buttons = {}
     local function updateCount()
         local n = 0
@@ -368,8 +562,17 @@ local function fruitGrid(parent, key)
             local name = img.Name
             local b = S(new("ImageButton", { BackgroundColor3 = C.card, Image = img.Image, ScaleType = Enum.ScaleType.Fit, AutoButtonColor = false }, grid))
             corner(b)
+            local tag = new("TextLabel", {
+                Size = UDim2.new(1, -4, 0, 14), Position = UDim2.new(0, 2, 1, -15),
+                BackgroundColor3 = BLACK, BackgroundTransparency = 0.45, BorderSizePixel = 0,
+                Text = name, TextColor3 = C.text, Font = Enum.Font.GothamBold, TextSize = 8,
+                TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd,
+            }, b)
+            new("UICorner", { CornerRadius = UDim.new(0, 4) }, tag)
             paint(b, state[key][name])
             buttons[name] = b
+            b.MouseEnter:Connect(function() hoverLbl.Text = name; hoverLbl.TextColor3 = C.accent end)
+            b.MouseLeave:Connect(function() hoverLbl.Text = "Hover a fruit to see name"; hoverLbl.TextColor3 = C.dim end)
             b.MouseButton1Click:Connect(function()
                 state[key][name] = not state[key][name] or nil
                 paint(b, state[key][name])
@@ -379,6 +582,10 @@ local function fruitGrid(parent, key)
         end
     end
     updateCount()
+    table.insert(refreshGrids, function()
+        for name, b in pairs(buttons) do paint(b, state[key][name]) end
+        updateCount()
+    end)
     searchBox:GetPropertyChangedSignal("Text"):Connect(function()
         for name, b in pairs(buttons) do b.Visible = name:lower():find(searchBox.Text:lower(), 1, true) ~= nil end
     end)
@@ -394,9 +601,33 @@ fruitGrid(left, "selected")
 fruitGrid(sleft, "sellFruits")
 
 -- ========== البيع ==========
-local listedCount = 0
+local listedCount, stallsFull = 0, false
 local SELL_REASONS = { Full = "Listings full", Price = "Invalid sell price", Pending = "Action pending", Busy = "Server busy", Later = "Rate limited", Trading = "You are trading" }
 local relistQueue, seenListings, lastRelistCheck, relistDisabled = {}, {}, 0, false
+
+local function getCompetitorLowest(name, mut, giant)
+    local ok, res = pcall(function() return Market:InvokeServer("groups", "Fruit", CURRENCY, name, nil) end)
+    if not (ok and type(res) == "table" and type(res.groups) == "table") then return nil end
+    local targetMut = mut or "Normal"
+    local targetGiant = math.floor(tonumber(giant) or 0)
+    local bestGroup = nil
+    for _, g in ipairs(res.groups) do
+        if type(g) == "table" and (g.Mutation or "Normal") == targetMut and math.floor(tonumber(g.Giant) or 0) == targetGiant then
+            bestGroup = g
+            break
+        end
+    end
+    if not bestGroup then return nil end
+    local ok2, off = pcall(function() return Market:InvokeServer("offers", "Fruit", CURRENCY, name, bestGroup.Key, 1) end)
+    if not (ok2 and type(off) == "table" and type(off.entries) == "table") then return nil end
+    table.sort(off.entries, function(a, b) return (tonumber(a.Price) or math.huge) < (tonumber(b.Price) or math.huge) end)
+    for _, e in ipairs(off.entries) do
+        if type(e) == "table" and not e.Mine and tonumber(e.Price) then
+            return tonumber(e.Price)
+        end
+    end
+    return nil
+end
 
 local function fruitKey(name, mut, giant)
     return ("%s|%s|%d"):format(tostring(name), tostring(mut or "Normal"), math.floor(tonumber(giant) or 0))
@@ -453,7 +684,16 @@ local function sellOnce()
     local tool, name, mut, giant = findSellableFruit()
     if not tool then return "empty" end
     local key = fruitKey(name, mut, giant)
-    local price = peekRelistPrice(key) or state.sellPrice
+    local queuedPrice = peekRelistPrice(key)
+    local price = queuedPrice or state.sellPrice
+    if not queuedPrice and state.undercut then
+        local comp = getCompetitorLowest(name, mut, giant)
+        if comp then
+            local lo = state.sellMinPrice
+            local hi = math.max(lo, state.sellPrice)
+            price = math.clamp(math.floor(comp - 1), lo, hi)
+        end
+    end
     local ok, r = pcall(function()
         return Market:InvokeServer("sell", tool, "Fruit", CURRENCY, price)
     end)
@@ -461,6 +701,7 @@ local function sellOnce()
     if not ok then return "wait", "error: " .. tostring(r) end
     local code = type(r) == "table" and r.code or tostring(r)
     if code == "Listed" then
+        stallsFull = false
         popRelistPrice(key)
         if type(r) == "table" and (r.id or r.Id) then
             seenListings[r.id or r.Id] = os.clock()
@@ -471,6 +712,7 @@ local function sellOnce()
         sellStatus.Text = ("Sell: ON | Listed %d%s"):format(listedCount, nextDropText())
         return "ok"
     elseif code == "Full" then
+        stallsFull = true
         return "full"
     elseif code == "Pending" or code == "Busy" or code == "Later" or code == "Trading" then
         return "wait", SELL_REASONS[code] or code
@@ -508,6 +750,15 @@ local function checkRelist()
         if type(e) == "table" and e.Id ~= nil and active[e.Id] and (now - seenListings[e.Id]) >= waitSec then
             local price = tonumber(e.Price)
             local nextPrice = math.max(state.sellMinPrice, math.floor(price - state.relistStep))
+            local mut = e.Mutation or "Normal"
+            local giant = e.Giant
+            giant = (type(giant) == "number" and giant == giant) and giant or 0
+            if state.undercut then
+                local comp = getCompetitorLowest(e.Name, mut, giant)
+                if comp and comp <= price then
+                    nextPrice = math.min(nextPrice, math.max(state.sellMinPrice, math.floor(comp - 1)))
+                end
+            end
             if nextPrice < price then
                 local cok, cr = pcall(function() return Market:InvokeServer("cancel", e.Id) end)
                 local ccode = type(cr) == "table" and cr.code or tostring(cr)
@@ -515,9 +766,6 @@ local function checkRelist()
                 local canceled = cok and (cr == true or (type(cr) == "table" and (cr.ok == true or (cr.ok ~= false and (ccode == "Cancelled" or ccode == "Canceled" or ccode == "Returned" or ccode == "Removed" or ccode == "Unlisted")))))
                 if canceled then
                     seenListings[e.Id] = nil
-                    local mut = e.Mutation or "Normal"
-                    local giant = e.Giant
-                    giant = (type(giant) == "number" and giant == giant) and giant or 0
                     pushRelistPrice(fruitKey(e.Name, mut, giant), nextPrice)
                     say(("Relist: %s %s -> %s"):format(e.Name, tostring(price), tostring(nextPrice)))
                     return true
@@ -542,9 +790,11 @@ local function setSelling(v)
     sellBtn.Text = v and "SELL: ON" or "SELL: OFF"
     sellBtn.BackgroundColor3 = v and C.green or C.red
     if not v then
+        stallsFull = false
         sellStatus.Text = ("Sell: OFF | Listed %d"):format(listedCount)
         return
     end
+    stallsFull = false
     relistDisabled = false
     lastRelistCheck = 0
     table.clear(relistQueue)
@@ -781,6 +1031,8 @@ local function scanFruit(name)
                             if success then
                                 state.bought += 1
                                 state.spent += offer.Price
+                                sessionBought += 1
+                                sessionSpent += offer.Price
                                 local msg = ("%s | %s%s | %s"):format(name, tostring(g.Mutation), giantTxt, tostring(offer.Price))
                                 say("OK " .. msg)
                                 notify("Fruit Sniper - Bought", msg)
@@ -807,6 +1059,26 @@ local function setRunning(v)
     saveSettings()
 end
 
+local function countBagFruits()
+    local n = 0
+    for _, container in ipairs({ LP:FindFirstChildOfClass("Backpack"), LP.Character }) do
+        if container then
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA("Tool") and tool:GetAttribute("Secured") == true and tool:GetAttribute("GiantEggId") == nil and type(tool:GetAttribute("Fruit")) == "string" then
+                    n += 1
+                end
+            end
+        end
+    end
+    return n
+end
+
+local function pauseReason()
+    if state.pauseOnFull and stallsFull then return "stalls full" end
+    if state.maxBagStock > 0 and countBagFruits() >= state.maxBagStock then return "bag full" end
+    return nil
+end
+
 local function start()
     if not next(state.selected) then say("Pick at least one fruit"); setRunning(false); return end
     if state.minPrice > state.maxPrice then say("Min price cannot be higher than max price"); setRunning(false); return end
@@ -821,22 +1093,36 @@ local function start()
     say(("Running | price %s-%s | max buys %s | spend %s"):format(tostring(state.minPrice), tostring(state.maxPrice), tostring(state.maxBuys), spendTxt))
     local mine = startedAt
     task.spawn(function()
-        local busyFruit = {}
+        local busyFruit, pausedWhy = {}, nil
         while state.running and startedAt == mine and gui.Parent and not limitReached() do
-            local t = os.time() - mine
-            statusLbl.Text = ("Running %02d:%02d | OK %d FAIL %d"):format(t // 60, t % 60, state.bought, failed)
-            for name in pairs(state.selected) do
-                if not state.running or limitReached() then break end
-                if not busyFruit[name] and not slotsFull() then
-                    busyFruit[name] = true
-                    task.spawn(function()
-                        scanFruit(name)
-                        busyFruit[name] = nil
-                    end)
+            local whyPause = pauseReason()
+            if whyPause then
+                if pausedWhy ~= whyPause then
+                    pausedWhy = whyPause
+                    say("Paused buy (" .. whyPause .. ")")
                 end
-                task.wait(0.05)
+                statusLbl.Text = ("Paused (%s) | OK %d FAIL %d"):format(whyPause, state.bought, failed)
+                task.wait(1)
+            else
+                if pausedWhy then
+                    pausedWhy = nil
+                    say("Resumed buy")
+                end
+                local t = os.time() - mine
+                statusLbl.Text = ("Running %02d:%02d | OK %d FAIL %d"):format(t // 60, t % 60, state.bought, failed)
+                for name in pairs(state.selected) do
+                    if not state.running or limitReached() then break end
+                    if not busyFruit[name] and not slotsFull() then
+                        busyFruit[name] = true
+                        task.spawn(function()
+                            scanFruit(name)
+                            busyFruit[name] = nil
+                        end)
+                    end
+                    task.wait(0.05)
+                end
+                task.wait(0.1)
             end
-            task.wait(0.1)
         end
         if state.running and startedAt == mine and limitReached() then
             -- ننتظر أي شراء قيد التنفيذ يخلص قبل ما نوقف
@@ -857,10 +1143,12 @@ end)
 resetBtn.MouseButton1Click:Connect(function()
     if state.running then setRunning(false) end
     state.minPrice, state.maxPrice, state.minGiant, state.maxBuys, state.maxSpend, state.keep, state.mode = 0, 20, 0, 1, 0, 0, 1
+    state.pauseOnFull, state.maxBagStock = false, 0
     table.clear(state.muts)
     modeBtn.Text = "Mode: " .. MODES[state.mode]
     for _, fn in ipairs(refreshInputs) do fn() end
     for _, fn in ipairs(refreshMuts) do fn() end
+    for _, fn in ipairs(refreshToggles) do fn() end
     saveSettings()
     say("Settings reset to defaults")
 end)
@@ -1095,7 +1383,7 @@ if NotifyRemote and NotifyRemote:IsA("RemoteEvent") then
 end
 
 -- إشعارات الماركت (مثلًا: أحد اشترى فاكهتك المعروضة)
-local soldCount, soldEarned, lastNoticeSig, lastNoticeAt = 0, 0, "", 0
+local lastNoticeSig, lastNoticeAt = "", 0
 local MarketEventRemote = RS:WaitForChild("EggGame"):WaitForChild("Remotes"):FindFirstChild("MarketEvent")
 if MarketEventRemote and MarketEventRemote:IsA("RemoteEvent") then
     track(MarketEventRemote.OnClientEvent:Connect(function(kind, data)
@@ -1121,7 +1409,9 @@ if MarketEventRemote and MarketEventRemote:IsA("RemoteEvent") then
         if data.What == "Sold" and type(data.Amount) == "number" then
             soldCount += 1
             soldEarned += data.Amount
+            stallsFull = false
             lastRelistCheck = math.min(lastRelistCheck, os.clock() - 12)
+            refreshProfit()
             msg ..= (" (total sold %d = %s)"):format(soldCount, tostring(soldEarned))
         end
         say("Market: " .. msg)
@@ -1133,6 +1423,27 @@ end
 
 harvestBtn.MouseButton1Click:Connect(function() setHarvest(not state.harvestOn) end)
 scanBtn.MouseButton1Click:Connect(scanGarden)
+
+local function switchProfile(idx)
+    if idx == state.activeProfile then return end
+    if state.running then setRunning(false) end
+    if state.selling then setSelling(false) end
+    if state.harvestOn then setHarvest(false) end
+    saveSettings()
+    applyProfile(idx)
+    modeBtn.Text = "Mode: " .. MODES[state.mode]
+    for _, fn in ipairs(refreshInputs) do fn() end
+    for _, fn in ipairs(refreshMuts) do fn() end
+    for _, fn in ipairs(refreshGardenMuts) do fn() end
+    for _, fn in ipairs(refreshGrids) do fn() end
+    for _, fn in ipairs(refreshToggles) do fn() end
+    refreshProfBtns()
+    saveSettings()
+    say("Loaded Profile P" .. idx)
+end
+for i = 1, 3 do
+    profBtns[i].MouseButton1Click:Connect(function() switchProfile(i) end)
+end
 
 -- ========== فتح قائمة الماركت من بعيد ==========
 local marketMod, marketFnsLogged, openingMarket = nil, false, false
@@ -1242,5 +1553,7 @@ end)
 
 -- يكمل الشراء إذا كان شغال قبل
 if state.autoBuy then task.delay(3, function() if gui.Parent then start() end end) end
+-- يكمل البيع إذا كان مفعّل Auto
+if state.autoSell then task.delay(3, function() if gui.Parent then setSelling(true) end end) end
 -- يكمل الحصاد التلقائي إذا كان شغال قبل
 if state.harvestOn then task.delay(3, function() if gui.Parent then setHarvest(true) end end) end
