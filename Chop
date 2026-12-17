@@ -289,7 +289,7 @@ local resetBtn = button(right, "Reset", 172, 254, 66, 20)
 local recBtn = button(sright, "Record sell", 8, 154, 164, 28)
 local copyBtn = button(right, "Copy log", 244, 254, 100, 20)
 local copySellBtn = button(sright, "Copy log", 180, 154, 164, 28)
-label(sright, "Selling not ready: record one sale first", 8, 188, 336, 16, 11, C.accent)
+local sellStatus = label(sright, "Sell: Ready | Listed 0", 8, 188, 336, 16, 11, C.accent)
 local logLbl = new("TextLabel", { Size = UDim2.fromOffset(336, 96), Position = UDim2.fromOffset(8, 276), BackgroundColor3 = C.bg, BackgroundTransparency = 0.4,
     Text = "Ready", TextColor3 = C.dim, Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
     TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, right)
@@ -421,21 +421,89 @@ local function installHooks()
 end
 
 -- ========== البيع ==========
-local function sellOnce()
-    return false, "record a sell first" -- هنا نحط أمر البيع بعد ما نسجله
+local listedCount = 0
+local SELL_REASONS = { Full = "Listings full", Price = "Invalid sell price", Pending = "Action pending", Busy = "Server busy", Later = "Rate limited", Trading = "You are trading" }
+
+local function findSellableFruit()
+    for _, container in ipairs({ LP:FindFirstChildOfClass("Backpack"), LP.Character }) do
+        if container then
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA("Tool") and tool:GetAttribute("Secured") == true and tool:GetAttribute("Locked") ~= true and tool:GetAttribute("GiantEggId") == nil then
+                    local name = tool:GetAttribute("Fruit")
+                    if type(name) == "string" and state.sellFruits[name] then
+                        local mut = tool:GetAttribute("Mutation") or "Normal"
+                        local giant = tool:GetAttribute("Giant")
+                        giant = (type(giant) == "number" and giant == giant) and giant or 0
+                        if not (state.keepRare and (giant > 0 or mut ~= "Normal")) then
+                            return tool, name, mut, giant
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
 end
+
+local function sellOnce()
+    if not next(state.sellFruits) then return "stop", "Pick at least one fruit to sell" end
+    local tool, name, mut, giant = findSellableFruit()
+    if not tool then return "empty" end
+    local ok, r = pcall(function()
+        return Market:InvokeServer("sell", tool, "Fruit", CURRENCY, state.sellPrice)
+    end)
+    record(("SELL | fruit=%s | mut=%s | giant=%s | price=%s | ok=%s | %s"):format(name, tostring(mut), tostring(giant), tostring(state.sellPrice), tostring(ok), dump(r)))
+    if not ok then return "wait", "error: " .. tostring(r) end
+    local code = type(r) == "table" and r.code or tostring(r)
+    if code == "Listed" then
+        listedCount += 1
+        local giantTxt = giant > 0 and (" | Giant " .. tostring(giant)) or ""
+        say(("Listed %s | %s%s | %s"):format(name, tostring(mut), giantTxt, tostring(state.sellPrice)))
+        sellStatus.Text = ("Sell: ON | Listed %d"):format(listedCount)
+        return "ok"
+    elseif code == "Full" then
+        return "full"
+    elseif code == "Pending" or code == "Busy" or code == "Later" or code == "Trading" then
+        return "wait", SELL_REASONS[code] or code
+    elseif code == "Price" then
+        return "stop", "Invalid sell price (check min/max)"
+    else
+        return "stop", SELL_REASONS[code] or tostring(code)
+    end
+end
+
 local function setSelling(v)
     state.selling = v
     state.sellRun += 1
     sellBtn.Text = v and "SELL: ON" or "SELL: OFF"
     sellBtn.BackgroundColor3 = v and C.green or C.red
-    if not v then return end
+    if not v then
+        sellStatus.Text = ("Sell: OFF | Listed %d"):format(listedCount)
+        return
+    end
+    sellStatus.Text = ("Sell: ON | Listed %d"):format(listedCount)
+    say(("Auto sell ON | price %s"):format(tostring(state.sellPrice)))
     local run = state.sellRun
     task.spawn(function()
-        while state.selling and state.sellRun == run do
-            local ok, err = sellOnce()
-            if not ok and state.sellRun == run then say("Sell: " .. tostring(err)); setSelling(false) end
-            task.wait(1)
+        while state.selling and state.sellRun == run and gui.Parent do
+            local status, info = sellOnce()
+            if not state.selling or state.sellRun ~= run then break end
+            if status == "ok" then
+                task.wait(0.8)
+            elseif status == "empty" then
+                sellStatus.Text = ("Sell: waiting for fruits | Listed %d"):format(listedCount)
+                task.wait(2)
+            elseif status == "full" then
+                sellStatus.Text = ("Sell: stalls full, waiting | Listed %d"):format(listedCount)
+                task.wait(5)
+            elseif status == "wait" then
+                sellStatus.Text = ("Sell: %s | Listed %d"):format(tostring(info), listedCount)
+                task.wait(1.5)
+            else
+                say("Sell: " .. tostring(info))
+                setSelling(false)
+                break
+            end
         end
     end)
 end
@@ -465,6 +533,8 @@ copyGardenBtn.MouseButton1Click:Connect(copyLog)
 
 -- ========== المنطق ==========
 local function getPoints()
+    local attr = LP:GetAttribute("TimePoints")
+    if type(attr) == "number" and attr == attr then return attr end
     local ok, n = pcall(function()
         local t = LP.PlayerGui.TimePoints.Holder.Amount.Text:gsub(",", "")
         local num, suf = t:match("([%d%.]+)%s*(%a*)")
@@ -508,7 +578,7 @@ local function slotsFull()
 end
 
 local failed, startedAt, pointsWarned = 0, 0, false
-local REASONS = { Gone = "Already sold", Busy = "Server busy", Refunded = "Refunded", Trading = "You are trading" }
+local REASONS = { Gone = "Already sold", Busy = "Server busy", Refunded = "Refunded", Trading = "You are trading", PriceUp = "Price went up" }
 local deadOffers, deadCount = {}, 0 -- عروض راحت، ما نحاول فيها مرة ثانية
 local function markDead(id)
     if not deadOffers[id] then
@@ -538,7 +608,7 @@ local function tryBuy(offer, g, fruit)
         local code = type(r) == "table" and r.code or r
         if code == "Busy" then
             task.wait(0.1 * attempt)
-        elseif code == "Gone" then
+        elseif code == "Gone" or code == "PriceUp" or code == "Refunded" then
             return false, r
         elseif r == nil or r == false or (type(r) == "table" and r.ok == false) then
             return false, r
@@ -602,7 +672,7 @@ local function scanFruit(name)
                             local success, r = tryBuy(offer, g, name)
                             state.pending -= 1
                             state.reserved -= offer.Price
-                            if type(r) == "table" and (r.code == "Gone" or r.code == "Refunded") then markDead(offer.Id) end
+                            if type(r) == "table" and (r.code == "Gone" or r.code == "Refunded" or r.code == "PriceUp") then markDead(offer.Id) end
                             local giantTxt = (g.Giant or 0) > 0 and (" | Giant " .. tostring(g.Giant)) or ""
                             if success then
                                 state.bought += 1
@@ -879,6 +949,27 @@ if NotifyRemote and NotifyRemote:IsA("RemoteEvent") then
         elseif msg:lower():find("mutation", 1, true) then
             say("Garden: " .. msg)
         end
+    end))
+end
+
+-- إشعارات الماركت (مثلًا: أحد اشترى فاكهتك المعروضة)
+local soldCount, soldEarned = 0, 0
+local MarketEventRemote = RS:WaitForChild("EggGame"):WaitForChild("Remotes"):FindFirstChild("MarketEvent")
+if MarketEventRemote and MarketEventRemote:IsA("RemoteEvent") then
+    track(MarketEventRemote.OnClientEvent:Connect(function(kind, data)
+        if kind ~= "notice" or type(data) ~= "table" then return end
+        record("MARKET NOTICE: " .. dump(data))
+        local item = type(data.Item) == "table" and data.Item or {}
+        local giant = (tonumber(item.Giant) or 0) > 0 and (" | Giant " .. tostring(item.Giant)) or ""
+        local msg = ("%s %s | %s%s | %s %s"):format(tostring(data.What or "?"), tostring(item.Name or "?"),
+            tostring(item.Mutation or "?"), giant, tostring(data.Amount or "?"), tostring(data.Currency or ""))
+        if data.What == "Sold" and type(data.Amount) == "number" then
+            soldCount += 1
+            soldEarned += data.Amount
+            msg ..= (" (total sold %d = %s)"):format(soldCount, tostring(soldEarned))
+        end
+        say("Market: " .. msg)
+        notify("Fruit Sniper - Market", msg)
     end))
 end
 
