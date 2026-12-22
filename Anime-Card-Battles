@@ -1,0 +1,4288 @@
+-- SkyBlue MacLib Edition • Anime Card Battles: Rebirth
+-- Clean MacLib UI (English default + Arabic switcher) + Custom Theme Color & Transparency + All Organized Tabs
+
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local ContentProvider = game:GetService("ContentProvider")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local TeleportService = game:GetService("TeleportService")
+local GuiService = game:GetService("GuiService")
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+	task.wait(0.1)
+	LocalPlayer = Players.LocalPlayer
+end
+
+-- Clean up any previous UI instances
+do
+	local okCore, coreGui = pcall(function() return game:GetService("CoreGui") end)
+	local roots = { LocalPlayer:FindFirstChild("PlayerGui") }
+	if gethui then table.insert(roots, gethui()) end
+	if okCore and coreGui then table.insert(roots, coreGui) end
+	for _, r in ipairs(roots) do
+		if r then
+			local old1 = r:FindFirstChild("MacLib")
+			if old1 then old1:Destroy() end
+			local old2 = r:FindFirstChild("SkyBlueGlassUI")
+			if old2 then old2:Destroy() end
+		end
+	end
+end
+
+-- ==================== Embedded MacLib UI Library ====================
+local MacLib = {}
+do
+	local isStudio = RunService:IsStudio()
+	local windowState
+	local acrylicBlur
+	local hasGlobalSetting
+	local tabs = {}
+	local tabEntries = {}
+	local currentTabInstance = nil
+	local tabIndex = 0
+
+	local assets = {
+		interFont = "rbxassetid://12187365364",
+		userInfoBlurred = "rbxassetid://18824089198",
+		toggleBackground = "rbxassetid://18772190202",
+		togglerHead = "rbxassetid://18772309008",
+		buttonImage = "rbxassetid://10709791437",
+		searchIcon = "rbxassetid://86737463322606",
+	}
+
+	local function Tween(instance, tweeninfo, propertytable)
+		return TweenService:Create(instance, tweeninfo, propertytable)
+	end
+
+	function MacLib:Window(Settings)
+		local WindowFunctions = {}
+		acrylicBlur = (Settings.AcrylicBlur ~= nil) and Settings.AcrylicBlur or false
+
+		local macLib = Instance.new("ScreenGui")
+		macLib.Name = "MacLib"
+		macLib.ResetOnSpawn = false
+		macLib.DisplayOrder = 100
+		macLib.IgnoreGuiInset = true
+		macLib.ScreenInsets = Enum.ScreenInsets.None
+		macLib.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		macLib.Parent = (isStudio and LocalPlayer.PlayerGui) or (gethui and gethui()) or game:GetService("CoreGui")
+
+		local notifications = Instance.new("Frame")
+		notifications.Name = "Notifications"
+		notifications.BackgroundTransparency = 1
+		notifications.BorderSizePixel = 0
+		notifications.Size = UDim2.fromScale(1, 1)
+		notifications.ZIndex = 2
+		notifications.Parent = macLib
+
+		local notificationsUIListLayout = Instance.new("UIListLayout")
+		notificationsUIListLayout.Padding = UDim.new(0, 10)
+		notificationsUIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+		notificationsUIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		notificationsUIListLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+		notificationsUIListLayout.Parent = notifications
+
+		local notificationsUIPadding = Instance.new("UIPadding")
+		notificationsUIPadding.PaddingBottom = UDim.new(0, 10)
+		notificationsUIPadding.PaddingLeft = UDim.new(0, 10)
+		notificationsUIPadding.PaddingRight = UDim.new(0, 10)
+		notificationsUIPadding.PaddingTop = UDim.new(0, 10)
+		notificationsUIPadding.Parent = notifications
+
+		local base = Instance.new("Frame")
+		base.Name = "Base"
+		base.AnchorPoint = Vector2.new(0.5, 0.5)
+		base.BackgroundColor3 = Settings.BaseColor or Color3.fromRGB(18, 22, 30)
+		base.BackgroundTransparency = Settings.BaseTransparency or 0.12
+		base.BorderSizePixel = 0
+		base.Position = UDim2.fromScale(0.5, 0.5)
+		base.Size = Settings.Size or UDim2.fromOffset(780, 520)
+
+		local baseUIScale = Instance.new("UIScale")
+		baseUIScale.Name = "BaseUIScale"
+		baseUIScale.Parent = base
+
+		local baseUICorner = Instance.new("UICorner")
+		baseUICorner.CornerRadius = UDim.new(0, 10)
+		baseUICorner.Parent = base
+
+		local baseUIStroke = Instance.new("UIStroke")
+		baseUIStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		baseUIStroke.Color = Settings.StrokeColor or Color3.fromRGB(125, 211, 252)
+		baseUIStroke.Transparency = 0.65
+		baseUIStroke.Thickness = 1.2
+		baseUIStroke.Parent = base
+
+		local sidebar = Instance.new("Frame")
+		sidebar.Name = "Sidebar"
+		sidebar.BackgroundTransparency = 1
+		sidebar.BorderSizePixel = 0
+		sidebar.Size = UDim2.fromScale(0.28, 1)
+
+		local divider = Instance.new("Frame")
+		divider.Name = "Divider"
+		divider.AnchorPoint = Vector2.new(1, 0)
+		divider.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		divider.BackgroundTransparency = 0.9
+		divider.BorderSizePixel = 0
+		divider.Position = UDim2.fromScale(1, 0)
+		divider.Size = UDim2.new(0, 1, 1, 0)
+		divider.Parent = sidebar
+
+		local windowControls = Instance.new("Frame")
+		windowControls.Name = "WindowControls"
+		windowControls.BackgroundTransparency = 1
+		windowControls.BorderSizePixel = 0
+		windowControls.Size = UDim2.new(1, 0, 0, 31)
+
+		local controls = Instance.new("Frame")
+		controls.Name = "Controls"
+		controls.BackgroundTransparency = 1
+		controls.BorderSizePixel = 0
+		controls.Size = UDim2.fromScale(1, 1)
+
+		local uIListLayout = Instance.new("UIListLayout")
+		uIListLayout.Padding = UDim.new(0, 6)
+		uIListLayout.FillDirection = Enum.FillDirection.Horizontal
+		uIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		uIListLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		uIListLayout.Parent = controls
+
+		local uIPadding = Instance.new("UIPadding")
+		uIPadding.PaddingLeft = UDim.new(0, 12)
+		uIPadding.Parent = controls
+
+		local exit = Instance.new("TextButton")
+		exit.Name = "Exit"
+		exit.Text = ""
+		exit.AutoButtonColor = false
+		exit.BackgroundColor3 = Color3.fromRGB(250, 93, 86)
+		exit.BorderSizePixel = 0
+		exit.Size = UDim2.fromOffset(10, 10)
+		Instance.new("UICorner", exit).CornerRadius = UDim.new(1, 0)
+		exit.Parent = controls
+
+		local minimize = Instance.new("TextButton")
+		minimize.Name = "Minimize"
+		minimize.Text = ""
+		minimize.AutoButtonColor = false
+		minimize.BackgroundColor3 = Color3.fromRGB(252, 190, 57)
+		minimize.BorderSizePixel = 0
+		minimize.LayoutOrder = 1
+		minimize.Size = UDim2.fromOffset(10, 10)
+		Instance.new("UICorner", minimize).CornerRadius = UDim.new(1, 0)
+		minimize.Parent = controls
+
+		controls.Parent = windowControls
+
+		local divider1 = Instance.new("Frame")
+		divider1.AnchorPoint = Vector2.new(0, 1)
+		divider1.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		divider1.BackgroundTransparency = 0.9
+		divider1.BorderSizePixel = 0
+		divider1.Position = UDim2.fromScale(0, 1)
+		divider1.Size = UDim2.new(1, 0, 0, 1)
+		divider1.Parent = windowControls
+
+		windowControls.Parent = sidebar
+
+		local information = Instance.new("Frame")
+		information.Name = "Information"
+		information.BackgroundTransparency = 1
+		information.BorderSizePixel = 0
+		information.Position = UDim2.fromOffset(0, 31)
+		information.Size = UDim2.new(1, 0, 0, 60)
+
+		local divider2 = Instance.new("Frame")
+		divider2.AnchorPoint = Vector2.new(0, 1)
+		divider2.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		divider2.BackgroundTransparency = 0.9
+		divider2.BorderSizePixel = 0
+		divider2.Position = UDim2.fromScale(0, 1)
+		divider2.Size = UDim2.new(1, 0, 0, 1)
+		divider2.Parent = information
+
+		local informationHolder = Instance.new("Frame")
+		informationHolder.BackgroundTransparency = 1
+		informationHolder.BorderSizePixel = 0
+		informationHolder.Size = UDim2.fromScale(1, 1)
+
+		local informationHolderUIPadding = Instance.new("UIPadding")
+		informationHolderUIPadding.PaddingBottom = UDim.new(0, 10)
+		informationHolderUIPadding.PaddingLeft = UDim.new(0, 18)
+		informationHolderUIPadding.PaddingRight = UDim.new(0, 16)
+		informationHolderUIPadding.PaddingTop = UDim.new(0, 10)
+		informationHolderUIPadding.Parent = informationHolder
+
+		local titleFrame = Instance.new("Frame")
+		titleFrame.BackgroundTransparency = 1
+		titleFrame.BorderSizePixel = 0
+		titleFrame.Size = UDim2.fromScale(1, 1)
+
+		local title = Instance.new("TextLabel")
+		title.Name = "Title"
+		title.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		title.Text = Settings.Title
+		title.TextColor3 = Color3.fromRGB(235, 245, 255)
+		title.RichText = true
+		title.TextSize = 18
+		title.TextTransparency = 0.08
+		title.TextTruncate = Enum.TextTruncate.SplitWord
+		title.TextXAlignment = Enum.TextXAlignment.Left
+		title.AutomaticSize = Enum.AutomaticSize.Y
+		title.BackgroundTransparency = 1
+		title.Size = UDim2.new(1, -10, 0, 0)
+		title.Parent = titleFrame
+
+		local subtitle = Instance.new("TextLabel")
+		subtitle.Name = "Subtitle"
+		subtitle.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+		subtitle.RichText = true
+		subtitle.Text = Settings.Subtitle
+		subtitle.TextColor3 = Color3.fromRGB(186, 230, 253)
+		subtitle.TextSize = 12
+		subtitle.TextTransparency = 0.35
+		subtitle.TextTruncate = Enum.TextTruncate.SplitWord
+		subtitle.TextXAlignment = Enum.TextXAlignment.Left
+		subtitle.AutomaticSize = Enum.AutomaticSize.Y
+		subtitle.BackgroundTransparency = 1
+		subtitle.LayoutOrder = 1
+		subtitle.Size = UDim2.new(1, -10, 0, 0)
+		subtitle.Parent = titleFrame
+
+		local titleFrameUIListLayout = Instance.new("UIListLayout")
+		titleFrameUIListLayout.Padding = UDim.new(0, 3)
+		titleFrameUIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		titleFrameUIListLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		titleFrameUIListLayout.Parent = titleFrame
+
+		titleFrame.Parent = informationHolder
+		informationHolder.Parent = information
+		information.Parent = sidebar
+
+		local sidebarGroup = Instance.new("Frame")
+		sidebarGroup.Name = "SidebarGroup"
+		sidebarGroup.BackgroundTransparency = 1
+		sidebarGroup.Position = UDim2.fromOffset(0, 91)
+		sidebarGroup.Size = UDim2.new(1, 0, 1, -91)
+
+		local userInfo = Instance.new("Frame")
+		userInfo.Name = "UserInfo"
+		userInfo.AnchorPoint = Vector2.new(0, 1)
+		userInfo.BackgroundTransparency = 1
+		userInfo.Position = UDim2.fromScale(0, 1)
+		userInfo.Size = UDim2.new(1, 0, 0, 74)
+
+		local informationGroup = Instance.new("Frame")
+		informationGroup.BackgroundTransparency = 1
+		informationGroup.Size = UDim2.fromScale(1, 1)
+
+		local informationGroupUIPadding = Instance.new("UIPadding")
+		informationGroupUIPadding.PaddingBottom = UDim.new(0, 12)
+		informationGroupUIPadding.PaddingLeft = UDim.new(0, 16)
+		informationGroupUIPadding.Parent = informationGroup
+
+		local informationGroupUIListLayout = Instance.new("UIListLayout")
+		informationGroupUIListLayout.FillDirection = Enum.FillDirection.Horizontal
+		informationGroupUIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		informationGroupUIListLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		informationGroupUIListLayout.Parent = informationGroup
+
+		local okThumb, headshotImage, isReady = pcall(function()
+			return Players:GetUserThumbnailAsync(LocalPlayer.UserId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size48x48)
+		end)
+
+		local headshot = Instance.new("ImageLabel")
+		headshot.BackgroundTransparency = 1
+		headshot.Size = UDim2.fromOffset(32, 32)
+		headshot.Image = (okThumb and isReady and headshotImage) or "rbxassetid://0"
+		Instance.new("UICorner", headshot).CornerRadius = UDim.new(1, 0)
+		local hsStroke = Instance.new("UIStroke", headshot)
+		hsStroke.Color = Color3.fromRGB(255, 255, 255)
+		hsStroke.Transparency = 0.85
+		headshot.Parent = informationGroup
+
+		local userAndDisplayFrame = Instance.new("Frame")
+		userAndDisplayFrame.BackgroundTransparency = 1
+		userAndDisplayFrame.LayoutOrder = 1
+		userAndDisplayFrame.AutomaticSize = Enum.AutomaticSize.Y
+		userAndDisplayFrame.Size = UDim2.new(1, -42, 0, 0)
+
+		local displayName = Instance.new("TextLabel")
+		displayName.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		displayName.Text = LocalPlayer.DisplayName
+		displayName.TextColor3 = Color3.fromRGB(255, 255, 255)
+		displayName.TextSize = 13
+		displayName.TextTransparency = 0.15
+		displayName.TextTruncate = Enum.TextTruncate.SplitWord
+		displayName.TextXAlignment = Enum.TextXAlignment.Left
+		displayName.AutomaticSize = Enum.AutomaticSize.XY
+		displayName.BackgroundTransparency = 1
+		displayName.Size = UDim2.fromScale(1, 0)
+		displayName.Parent = userAndDisplayFrame
+
+		local userPad = Instance.new("UIPadding")
+		userPad.PaddingLeft = UDim.new(0, 8)
+		userPad.PaddingTop = UDim.new(0, 2)
+		userPad.Parent = userAndDisplayFrame
+
+		local userList = Instance.new("UIListLayout")
+		userList.Padding = UDim.new(0, 1)
+		userList.SortOrder = Enum.SortOrder.LayoutOrder
+		userList.Parent = userAndDisplayFrame
+
+		local username = Instance.new("TextLabel")
+		username.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+		username.Text = "@" .. LocalPlayer.Name
+		username.TextColor3 = Color3.fromRGB(255, 255, 255)
+		username.TextSize = 11
+		username.TextTransparency = 0.55
+		username.TextTruncate = Enum.TextTruncate.SplitWord
+		username.TextXAlignment = Enum.TextXAlignment.Left
+		username.AutomaticSize = Enum.AutomaticSize.XY
+		username.BackgroundTransparency = 1
+		username.LayoutOrder = 1
+		username.Size = UDim2.fromScale(1, 0)
+		username.Parent = userAndDisplayFrame
+
+		local sidebarStatus = Instance.new("TextLabel")
+		sidebarStatus.Name = "SidebarStatus"
+		sidebarStatus.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		sidebarStatus.Text = "● Idle"
+		sidebarStatus.TextColor3 = Color3.fromRGB(165, 195, 225)
+		sidebarStatus.TextSize = 10
+		sidebarStatus.TextTransparency = 0.3
+		sidebarStatus.TextWrapped = true
+		sidebarStatus.TextXAlignment = Enum.TextXAlignment.Left
+		sidebarStatus.AutomaticSize = Enum.AutomaticSize.Y
+		sidebarStatus.BackgroundTransparency = 1
+		sidebarStatus.LayoutOrder = 2
+		sidebarStatus.Size = UDim2.fromScale(1, 0)
+		sidebarStatus.Parent = userAndDisplayFrame
+
+		function WindowFunctions:SetStatus(text, isActive)
+			sidebarStatus.Text = text or "● Idle"
+			if isActive then
+				sidebarStatus.TextColor3 = Color3.fromRGB(125, 211, 252)
+				sidebarStatus.TextTransparency = 0.05
+			else
+				sidebarStatus.TextColor3 = Color3.fromRGB(165, 195, 225)
+				sidebarStatus.TextTransparency = 0.35
+			end
+		end
+
+		userAndDisplayFrame.Parent = informationGroup
+		informationGroup.Parent = userInfo
+		userInfo.Parent = sidebarGroup
+
+		local sidebarGroupUIPadding = Instance.new("UIPadding")
+		sidebarGroupUIPadding.PaddingLeft = UDim.new(0, 8)
+		sidebarGroupUIPadding.PaddingRight = UDim.new(0, 8)
+		sidebarGroupUIPadding.PaddingTop = UDim.new(0, 14)
+		sidebarGroupUIPadding.Parent = sidebarGroup
+
+		local tabSwitchers = Instance.new("Frame")
+		tabSwitchers.BackgroundTransparency = 1
+		tabSwitchers.Size = UDim2.new(1, 0, 1, -74)
+
+		local tabSwitchersScrollingFrame = Instance.new("ScrollingFrame")
+		tabSwitchersScrollingFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		tabSwitchersScrollingFrame.BottomImage = ""
+		tabSwitchersScrollingFrame.CanvasSize = UDim2.new()
+		tabSwitchersScrollingFrame.ScrollBarImageTransparency = 0.8
+		tabSwitchersScrollingFrame.ScrollBarThickness = 2
+		tabSwitchersScrollingFrame.TopImage = ""
+		tabSwitchersScrollingFrame.BackgroundTransparency = 1
+		tabSwitchersScrollingFrame.BorderSizePixel = 0
+		tabSwitchersScrollingFrame.Size = UDim2.fromScale(1, 1)
+
+		local tabSwitchersScrollingFrameUIListLayout = Instance.new("UIListLayout")
+		tabSwitchersScrollingFrameUIListLayout.Padding = UDim.new(0, 6)
+		tabSwitchersScrollingFrameUIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		tabSwitchersScrollingFrameUIListLayout.Parent = tabSwitchersScrollingFrame
+
+		tabSwitchersScrollingFrame.Parent = tabSwitchers
+		tabSwitchers.Parent = sidebarGroup
+		sidebarGroup.Parent = sidebar
+		sidebar.Parent = base
+
+		local content = Instance.new("Frame")
+		content.Name = "Content"
+		content.AnchorPoint = Vector2.new(1, 0)
+		content.BackgroundTransparency = 1
+		content.BorderSizePixel = 0
+		content.Position = UDim2.fromScale(1, 0)
+		content.Size = UDim2.fromScale(0.72, 1)
+
+		local topbar = Instance.new("Frame")
+		topbar.Name = "Topbar"
+		topbar.BackgroundTransparency = 1
+		topbar.BorderSizePixel = 0
+		topbar.Size = UDim2.new(1, 0, 0, 52)
+
+		local divider4 = Instance.new("Frame")
+		divider4.AnchorPoint = Vector2.new(0, 1)
+		divider4.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		divider4.BackgroundTransparency = 0.9
+		divider4.BorderSizePixel = 0
+		divider4.Position = UDim2.fromScale(0, 1)
+		divider4.Size = UDim2.new(1, 0, 0, 1)
+		divider4.Parent = topbar
+
+		local elements = Instance.new("Frame")
+		elements.BackgroundTransparency = 1
+		elements.Size = UDim2.fromScale(1, 1)
+		local uIPadding2 = Instance.new("UIPadding")
+		uIPadding2.PaddingLeft = UDim.new(0, 20)
+		uIPadding2.PaddingRight = UDim.new(0, 20)
+		uIPadding2.Parent = elements
+
+		local moveIcon = Instance.new("ImageButton")
+		moveIcon.Image = "rbxassetid://10734900011"
+		moveIcon.ImageTransparency = 0.45
+		moveIcon.AnchorPoint = Vector2.new(1, 0.5)
+		moveIcon.BackgroundTransparency = 1
+		moveIcon.Position = UDim2.fromScale(1, 0.5)
+		moveIcon.Size = UDim2.fromOffset(16, 16)
+		moveIcon.Parent = elements
+
+		local currentTab = Instance.new("TextLabel")
+		currentTab.Name = "CurrentTab"
+		currentTab.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		currentTab.RichText = true
+		currentTab.Text = "Tab"
+		currentTab.TextColor3 = Color3.fromRGB(235, 245, 255)
+		currentTab.TextSize = 15
+		currentTab.TextTransparency = 0.25
+		currentTab.TextTruncate = Enum.TextTruncate.AtEnd
+		currentTab.TextXAlignment = Enum.TextXAlignment.Left
+		currentTab.AnchorPoint = Vector2.new(0, 0.5)
+		currentTab.AutomaticSize = Enum.AutomaticSize.Y
+		currentTab.BackgroundTransparency = 1
+		currentTab.Position = UDim2.fromScale(0, 0.5)
+		currentTab.Size = UDim2.new(1, -245, 0, 0)
+		currentTab.Parent = elements
+
+		local searchContainer = Instance.new("Frame")
+		searchContainer.Name = "SearchContainer"
+		searchContainer.AnchorPoint = Vector2.new(1, 0.5)
+		searchContainer.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		searchContainer.BackgroundTransparency = 0.94
+		searchContainer.BorderSizePixel = 0
+		searchContainer.Position = UDim2.new(1, -28, 0.5, 0)
+		searchContainer.Size = UDim2.fromOffset(200, 28)
+		searchContainer.Parent = elements
+		Instance.new("UICorner", searchContainer).CornerRadius = UDim.new(0, 6)
+		local searchStroke = Instance.new("UIStroke", searchContainer)
+		searchStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		searchStroke.Color = Color3.fromRGB(125, 211, 252)
+		searchStroke.Transparency = 0.78
+
+		local searchIconImg = Instance.new("ImageLabel", searchContainer)
+		searchIconImg.Image = assets.searchIcon
+		searchIconImg.ImageColor3 = Color3.fromRGB(190, 225, 255)
+		searchIconImg.ImageTransparency = 0.3
+		searchIconImg.AnchorPoint = Vector2.new(0, 0.5)
+		searchIconImg.BackgroundTransparency = 1
+		searchIconImg.Position = UDim2.fromOffset(8, 14)
+		searchIconImg.Size = UDim2.fromOffset(13, 13)
+
+		local searchBox = Instance.new("TextBox", searchContainer)
+		searchBox.Name = "SearchBox"
+		searchBox.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+		searchBox.PlaceholderText = "Search..."
+		searchBox.PlaceholderColor3 = Color3.fromRGB(165, 195, 225)
+		searchBox.Text = ""
+		searchBox.TextColor3 = Color3.fromRGB(235, 245, 255)
+		searchBox.TextSize = 12
+		searchBox.TextXAlignment = Enum.TextXAlignment.Left
+		searchBox.ClearTextOnFocus = false
+		searchBox.BackgroundTransparency = 1
+		searchBox.Position = UDim2.fromOffset(26, 0)
+		searchBox.Size = UDim2.new(1, -48, 1, 0)
+
+		local searchClear = Instance.new("TextButton", searchContainer)
+		searchClear.Name = "SearchClear"
+		searchClear.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		searchClear.Text = "×"
+		searchClear.TextColor3 = Color3.fromRGB(190, 225, 255)
+		searchClear.TextSize = 15
+		searchClear.BackgroundTransparency = 1
+		searchClear.AnchorPoint = Vector2.new(1, 0.5)
+		searchClear.Position = UDim2.new(1, -4, 0.5, 0)
+		searchClear.Size = UDim2.fromOffset(20, 20)
+		searchClear.Visible = false
+
+		local searchResultsFrame = Instance.new("Frame")
+		searchResultsFrame.Name = "SearchResults"
+		searchResultsFrame.BackgroundTransparency = 1
+		searchResultsFrame.Position = UDim2.fromOffset(0, 52)
+		searchResultsFrame.Size = UDim2.new(1, 0, 1, -52)
+		searchResultsFrame.Visible = false
+		searchResultsFrame.Parent = content
+
+		local searchResultsScroll = Instance.new("ScrollingFrame", searchResultsFrame)
+		searchResultsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		searchResultsScroll.BottomImage = ""
+		searchResultsScroll.TopImage = ""
+		searchResultsScroll.CanvasSize = UDim2.new()
+		searchResultsScroll.ScrollBarImageTransparency = 0.45
+		searchResultsScroll.ScrollBarThickness = 2
+		searchResultsScroll.BackgroundTransparency = 1
+		searchResultsScroll.BorderSizePixel = 0
+		searchResultsScroll.Size = UDim2.fromScale(1, 1)
+
+		local srPad = Instance.new("UIPadding", searchResultsScroll)
+		srPad.PaddingTop = UDim.new(0, 10)
+		srPad.PaddingBottom = UDim.new(0, 14)
+		srPad.PaddingLeft = UDim.new(0, 14)
+		srPad.PaddingRight = UDim.new(0, 14)
+
+		local srLay = Instance.new("UIListLayout", searchResultsScroll)
+		srLay.Padding = UDim.new(0, 6)
+		srLay.SortOrder = Enum.SortOrder.LayoutOrder
+
+		searchBox.Focused:Connect(function()
+			Tween(searchStroke, TweenInfo.new(0.15), { Transparency = 0.3 }):Play()
+			Tween(searchContainer, TweenInfo.new(0.15), { BackgroundTransparency = 0.9 }):Play()
+		end)
+		searchBox.FocusLost:Connect(function()
+			Tween(searchStroke, TweenInfo.new(0.15), { Transparency = 0.78 }):Play()
+			Tween(searchContainer, TweenInfo.new(0.15), { BackgroundTransparency = 0.94 }):Play()
+		end)
+
+		local function getElementTitle(inst)
+			if inst:IsA("TextButton") then
+				return inst.Text
+			elseif inst:IsA("TextLabel") then
+				return inst.Text
+			elseif inst:IsA("Frame") then
+				for _, d in ipairs(inst:GetDescendants()) do
+					if d:IsA("TextLabel") and d.Text ~= "" and d.Text ~= "▼" and d.Text ~= "▲" and d.Text ~= "×" then
+						return d.Text
+					end
+				end
+			end
+			return nil
+		end
+
+		local function updateSearchResults()
+			local q = (searchBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+			searchClear.Visible = q ~= ""
+			for _, c in ipairs(searchResultsScroll:GetChildren()) do
+				if not c:IsA("UILayout") and not c:IsA("UIPadding") then
+					c:Destroy()
+				end
+			end
+			if q == "" then
+				searchResultsFrame.Visible = false
+				if currentTabInstance then
+					currentTabInstance.Parent = content
+				end
+				return
+			end
+			if currentTabInstance then
+				currentTabInstance.Parent = nil
+			end
+			searchResultsFrame.Visible = true
+
+			local count = 0
+			for _, entry in ipairs(tabEntries) do
+				local tabTitle = entry.tabNameLabel.Text
+				local scrollFrame = entry.scrolling
+				for _, colName in ipairs({"Left", "Right"}) do
+					local col = scrollFrame:FindFirstChild(colName)
+					if col then
+						for _, sec in ipairs(col:GetChildren()) do
+							if sec:IsA("Frame") and sec.Name == "Section" then
+								local curHeader = ""
+								for _, item in ipairs(sec:GetChildren()) do
+									if not item:IsA("UILayout") and not item:IsA("UIPadding") and not item:IsA("UICorner") and not item:IsA("UIStroke") then
+										local isHeader = item:IsA("TextLabel") and item.TextColor3 == Color3.fromRGB(125, 211, 252)
+										local title = getElementTitle(item)
+										if isHeader then
+											curHeader = title or ""
+										elseif title and title ~= "" then
+											local hay = (title .. " " .. curHeader .. " " .. tabTitle):lower()
+											if hay:find(q, 1, true) then
+												count += 1
+												local rowBtn = Instance.new("TextButton", searchResultsScroll)
+												rowBtn.Name = "SearchResultRow"
+												rowBtn.AutoButtonColor = false
+												rowBtn.Text = ""
+												rowBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+												rowBtn.BackgroundTransparency = 0.94
+												rowBtn.Size = UDim2.new(1, 0, 0, 42)
+												rowBtn.LayoutOrder = count
+												Instance.new("UICorner", rowBtn).CornerRadius = UDim.new(0, 7)
+												local rStroke = Instance.new("UIStroke", rowBtn)
+												rStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+												rStroke.Color = Color3.fromRGB(125, 211, 252)
+												rStroke.Transparency = 0.85
+
+												local rPad = Instance.new("UIPadding", rowBtn)
+												rPad.PaddingLeft = UDim.new(0, 12)
+												rPad.PaddingRight = UDim.new(0, 12)
+
+												local rTitle = Instance.new("TextLabel", rowBtn)
+												rTitle.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+												rTitle.Text = title
+												rTitle.TextColor3 = Color3.fromRGB(235, 245, 255)
+												rTitle.TextSize = 13
+												rTitle.TextTruncate = Enum.TextTruncate.AtEnd
+												rTitle.TextXAlignment = Enum.TextXAlignment.Left
+												rTitle.BackgroundTransparency = 1
+												rTitle.Position = UDim2.fromOffset(0, 4)
+												rTitle.Size = UDim2.new(1, -24, 0, 18)
+
+												local rLoc = Instance.new("TextLabel", rowBtn)
+												rLoc.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+												rLoc.Text = curHeader ~= "" and (tabTitle .. "  •  " .. curHeader) or tabTitle
+												rLoc.TextColor3 = Color3.fromRGB(125, 211, 252)
+												rLoc.TextSize = 11
+												rLoc.TextTransparency = 0.2
+												rLoc.TextXAlignment = Enum.TextXAlignment.Left
+												rLoc.BackgroundTransparency = 1
+												rLoc.Position = UDim2.fromOffset(0, 22)
+												rLoc.Size = UDim2.new(1, -24, 0, 16)
+
+												rowBtn.MouseEnter:Connect(function()
+													Tween(rowBtn, TweenInfo.new(0.12), { BackgroundTransparency = 0.88 }):Play()
+													Tween(rStroke, TweenInfo.new(0.12), { Transparency = 0.45 }):Play()
+												end)
+												rowBtn.MouseLeave:Connect(function()
+													Tween(rowBtn, TweenInfo.new(0.12), { BackgroundTransparency = 0.94 }):Play()
+													Tween(rStroke, TweenInfo.new(0.12), { Transparency = 0.85 }):Play()
+												end)
+												rowBtn.MouseButton1Click:Connect(function()
+													searchBox.Text = ""
+													entry.selectFn()
+													task.defer(function()
+														task.wait()
+														local targetY = math.max(0, item.AbsolutePosition.Y - scrollFrame.AbsolutePosition.Y + scrollFrame.CanvasPosition.Y - 14)
+														Tween(scrollFrame, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+															CanvasPosition = Vector2.new(0, targetY)
+														}):Play()
+														local hl = Instance.new("UIStroke", item)
+														hl.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+														hl.Color = Color3.fromRGB(125, 211, 252)
+														hl.Thickness = 1.6
+														hl.Transparency = 0.1
+														task.delay(1.1, function()
+															if hl and hl.Parent then
+																local tw = Tween(hl, TweenInfo.new(0.3), { Transparency = 1 })
+																tw:Play()
+																tw.Completed:Connect(function()
+																	if hl then hl:Destroy() end
+																end)
+															end
+														end)
+													end)
+												end)
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+
+			if count == 0 then
+				local empty = Instance.new("TextLabel", searchResultsScroll)
+				empty.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+				empty.Text = "No matching options found."
+				empty.TextColor3 = Color3.fromRGB(185, 210, 235)
+				empty.TextSize = 13
+				empty.TextTransparency = 0.35
+				empty.BackgroundTransparency = 1
+				empty.Size = UDim2.new(1, 0, 0, 36)
+			end
+		end
+
+		searchBox:GetPropertyChangedSignal("Text"):Connect(updateSearchResults)
+		searchClear.MouseButton1Click:Connect(function()
+			searchBox.Text = ""
+		end)
+
+		elements.Parent = topbar
+		topbar.Parent = content
+		content.Parent = base
+		base.Parent = macLib
+
+		-- Smooth dragging on whole base/topbar
+		do
+			local dragging, dragInput, dragStart, startPos
+			local function onStart(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					dragging = true
+					dragStart = input.Position
+					startPos = base.Position
+					input.Changed:Connect(function()
+						if input.UserInputState == Enum.UserInputState.End then
+							dragging = false
+						end
+					end)
+				end
+			end
+			topbar.InputBegan:Connect(onStart)
+			moveIcon.InputBegan:Connect(onStart)
+			UserInputService.InputChanged:Connect(function(input)
+				if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+					local delta = input.Position - dragStart
+					base.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+				end
+			end)
+		end
+
+		function WindowFunctions:SetThemeColor(color3)
+			base.BackgroundColor3 = color3
+		end
+
+		function WindowFunctions:SetAccentColor(color3)
+			baseUIStroke.Color = color3
+			subtitle.TextColor3 = color3
+		end
+
+		function WindowFunctions:SetTransparency(alpha)
+			base.BackgroundTransparency = math.clamp(alpha, 0, 0.85)
+		end
+
+		function WindowFunctions:SetScale(scale)
+			baseUIScale.Scale = math.clamp(scale, 0.65, 1.5)
+		end
+
+		function WindowFunctions:SetState(State)
+			windowState = State
+			base.Visible = State
+		end
+
+		function WindowFunctions:GetState()
+			return windowState
+		end
+
+		local onUnloadCallback
+		function WindowFunctions:Unload()
+			if onUnloadCallback then onUnloadCallback() end
+			macLib:Destroy()
+		end
+		function WindowFunctions.onUnloaded(cb)
+			onUnloadCallback = cb
+		end
+
+		local MenuKeybind = Settings.Keybind or Enum.KeyCode.RightControl
+		local function ToggleMenu()
+			local state = not WindowFunctions:GetState()
+			WindowFunctions:SetState(state)
+			WindowFunctions:Notify({
+				Title = Settings.Title,
+				Description = (state and "Shown " or "Hidden ") .. "(" .. tostring(MenuKeybind.Name) .. ")",
+				Lifetime = 2.5,
+			})
+		end
+		UserInputService.InputEnded:Connect(function(inp, gpe)
+			if not gpe and inp.KeyCode == MenuKeybind then
+				ToggleMenu()
+			end
+		end)
+		minimize.MouseButton1Click:Connect(ToggleMenu)
+		exit.MouseButton1Click:Connect(function() WindowFunctions:Unload() end)
+
+		function WindowFunctions:Notify(NSettings)
+			local notification = Instance.new("Frame")
+			notification.AutomaticSize = Enum.AutomaticSize.Y
+			notification.BackgroundColor3 = base.BackgroundColor3
+			notification.BackgroundTransparency = 0.08
+			notification.BorderSizePixel = 0
+			notification.Size = UDim2.fromOffset(NSettings.SizeX or 250, 0)
+			notification.Parent = notifications
+
+			local ns = Instance.new("UIStroke", notification)
+			ns.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			ns.Color = baseUIStroke.Color
+			ns.Transparency = 0.5
+			Instance.new("UICorner", notification).CornerRadius = UDim.new(0, 10)
+
+			local nScale = Instance.new("UIScale", notification)
+			nScale.Scale = 0
+
+			local info = Instance.new("Frame", notification)
+			info.AutomaticSize = Enum.AutomaticSize.Y
+			info.BackgroundTransparency = 1
+			info.Size = UDim2.fromScale(1, 1)
+			local pad = Instance.new("UIPadding", info)
+			pad.PaddingBottom = UDim.new(0, 10)
+			pad.PaddingLeft = UDim.new(0, 12)
+			pad.PaddingRight = UDim.new(0, 12)
+			pad.PaddingTop = UDim.new(0, 10)
+			local lay = Instance.new("UIListLayout", info)
+			lay.Padding = UDim.new(0, 4)
+
+			local nt = Instance.new("TextLabel", info)
+			nt.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+			nt.Text = NSettings.Title or "SkyBlue"
+			nt.TextColor3 = Color3.fromRGB(255, 255, 255)
+			nt.TextSize = 13
+			nt.TextXAlignment = Enum.TextXAlignment.Left
+			nt.AutomaticSize = Enum.AutomaticSize.Y
+			nt.BackgroundTransparency = 1
+			nt.Size = UDim2.fromScale(1, 0)
+
+			local nd = Instance.new("TextLabel", info)
+			nd.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+			nd.Text = NSettings.Description or ""
+			nd.TextColor3 = Color3.fromRGB(210, 230, 250)
+			nd.TextSize = 11
+			nd.TextWrapped = true
+			nd.TextXAlignment = Enum.TextXAlignment.Left
+			nd.AutomaticSize = Enum.AutomaticSize.Y
+			nd.BackgroundTransparency = 1
+			nd.Size = UDim2.fromScale(1, 0)
+
+			task.spawn(function()
+				Tween(nScale, TweenInfo.new(0.2, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+				task.wait(NSettings.Lifetime or 3)
+				local out = Tween(nScale, TweenInfo.new(0.2, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out), { Scale = 0 })
+				out:Play()
+				out.Completed:Wait()
+				notification:Destroy()
+			end)
+		end
+
+		function WindowFunctions:TabGroup()
+			local GroupFunctions = {}
+			local tabGroup = Instance.new("Frame")
+			tabGroup.AutomaticSize = Enum.AutomaticSize.Y
+			tabGroup.BackgroundTransparency = 1
+			tabGroup.Size = UDim2.fromScale(1, 0)
+			tabGroup.Parent = tabSwitchersScrollingFrame
+
+			local sectionTabSwitchers = Instance.new("Frame")
+			sectionTabSwitchers.BackgroundTransparency = 1
+			sectionTabSwitchers.Size = UDim2.fromScale(1, 1)
+			sectionTabSwitchers.Parent = tabGroup
+
+			local uIListLayout1 = Instance.new("UIListLayout", sectionTabSwitchers)
+			uIListLayout1.Padding = UDim.new(0, 5)
+			uIListLayout1.HorizontalAlignment = Enum.HorizontalAlignment.Center
+			uIListLayout1.SortOrder = Enum.SortOrder.LayoutOrder
+
+			local uIPadding1 = Instance.new("UIPadding", sectionTabSwitchers)
+			uIPadding1.PaddingBottom = UDim.new(0, 8)
+
+			function GroupFunctions:Tab(TSettings)
+				local TabFunctions = {}
+				local tabSwitcher = Instance.new("TextButton")
+				tabSwitcher.Name = "TabSwitcher"
+				tabSwitcher.Text = ""
+				tabSwitcher.AutoButtonColor = false
+				tabSwitcher.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+				tabSwitcher.BackgroundTransparency = 1
+				tabSwitcher.Size = UDim2.new(1, -8, 0, 36)
+				tabIndex += 1
+				tabSwitcher.LayoutOrder = tabIndex
+
+				Instance.new("UICorner", tabSwitcher).CornerRadius = UDim.new(0, 8)
+				local tabSwitcherUIStroke = Instance.new("UIStroke", tabSwitcher)
+				tabSwitcherUIStroke.Name = "TabSwitcherUIStroke"
+				tabSwitcherUIStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				tabSwitcherUIStroke.Color = Color3.fromRGB(125, 211, 252)
+				tabSwitcherUIStroke.Transparency = 1
+
+				local tabSwitcherName = Instance.new("TextLabel", tabSwitcher)
+				tabSwitcherName.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+				tabSwitcherName.Text = TSettings.Name
+				tabSwitcherName.TextColor3 = Color3.fromRGB(230, 244, 255)
+				tabSwitcherName.TextSize = 14
+				tabSwitcherName.TextTransparency = 0.35
+				tabSwitcherName.TextXAlignment = Enum.TextXAlignment.Left
+				tabSwitcherName.BackgroundTransparency = 1
+				tabSwitcherName.Position = UDim2.fromOffset(14, 0)
+				tabSwitcherName.Size = UDim2.new(1, -20, 1, 0)
+
+				tabSwitcher.Parent = sectionTabSwitchers
+
+				local elements1 = Instance.new("Frame")
+				elements1.Name = "Elements"
+				elements1.BackgroundTransparency = 1
+				elements1.Position = UDim2.fromOffset(0, 52)
+				elements1.Size = UDim2.new(1, 0, 1, -52)
+
+				local elementsScrolling = Instance.new("ScrollingFrame")
+				elementsScrolling.AutomaticCanvasSize = Enum.AutomaticSize.Y
+				elementsScrolling.BottomImage = ""
+				elementsScrolling.CanvasSize = UDim2.new()
+				elementsScrolling.ScrollBarImageTransparency = 0.45
+				elementsScrolling.ScrollBarThickness = 2
+				elementsScrolling.TopImage = ""
+				elementsScrolling.BackgroundTransparency = 1
+				elementsScrolling.BorderSizePixel = 0
+				elementsScrolling.Size = UDim2.fromScale(1, 1)
+				elementsScrolling.Parent = elements1
+
+				local elementsScrollingUIPadding = Instance.new("UIPadding", elementsScrolling)
+				elementsScrollingUIPadding.PaddingBottom = UDim.new(0, 14)
+				elementsScrollingUIPadding.PaddingLeft = UDim.new(0, 12)
+				elementsScrollingUIPadding.PaddingRight = UDim.new(0, 12)
+				elementsScrollingUIPadding.PaddingTop = UDim.new(0, 10)
+
+				local elementsScrollingUIListLayout = Instance.new("UIListLayout", elementsScrolling)
+				elementsScrollingUIListLayout.Padding = UDim.new(0, 12)
+				elementsScrollingUIListLayout.FillDirection = Enum.FillDirection.Horizontal
+				elementsScrollingUIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+				local left = Instance.new("Frame", elementsScrolling)
+				left.Name = "Left"
+				left.AutomaticSize = Enum.AutomaticSize.Y
+				left.BackgroundTransparency = 1
+				left.Size = UDim2.new(0.5, -6, 0, 0)
+				local leftLayout = Instance.new("UIListLayout", left)
+				leftLayout.Padding = UDim.new(0, 12)
+				leftLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+				local right = Instance.new("Frame", elementsScrolling)
+				right.Name = "Right"
+				right.AutomaticSize = Enum.AutomaticSize.Y
+				right.BackgroundTransparency = 1
+				right.LayoutOrder = 1
+				right.Size = UDim2.new(0.5, -6, 0, 0)
+				local rightLayout = Instance.new("UIListLayout", right)
+				rightLayout.Padding = UDim.new(0, 12)
+				rightLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+				function TabFunctions:Section(SSettings)
+					local SectionFunctions = {}
+					local section = Instance.new("Frame")
+					section.Name = "Section"
+					section.AutomaticSize = Enum.AutomaticSize.Y
+					section.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+					section.BackgroundTransparency = 0.96
+					section.Size = UDim2.fromScale(1, 0)
+					section.Parent = (SSettings.Side == "Right") and right or left
+
+					Instance.new("UICorner", section).CornerRadius = UDim.new(0, 8)
+					local sStroke = Instance.new("UIStroke", section)
+					sStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+					sStroke.Color = Color3.fromRGB(255, 255, 255)
+					sStroke.Transparency = 0.91
+
+					local sLay = Instance.new("UIListLayout", section)
+					sLay.Padding = UDim.new(0, 8)
+					sLay.SortOrder = Enum.SortOrder.LayoutOrder
+
+					local sPad = Instance.new("UIPadding", section)
+					sPad.PaddingBottom = UDim.new(0, 12)
+					sPad.PaddingLeft = UDim.new(0, 12)
+					sPad.PaddingRight = UDim.new(0, 12)
+					sPad.PaddingTop = UDim.new(0, 12)
+
+					function SectionFunctions:Header(HSettings)
+						local hf = {}
+						local headerText = Instance.new("TextLabel", section)
+						headerText.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+						headerText.Text = HSettings.Text or HSettings.Name
+						headerText.TextColor3 = Color3.fromRGB(125, 211, 252)
+						headerText.TextSize = 14
+						headerText.TextTransparency = 0.1
+						headerText.TextXAlignment = Enum.TextXAlignment.Left
+						headerText.AutomaticSize = Enum.AutomaticSize.Y
+						headerText.BackgroundTransparency = 1
+						headerText.Size = UDim2.fromScale(1, 0)
+						function hf:UpdateName(New) headerText.Text = New end
+						return hf
+					end
+
+					function SectionFunctions:Label(LSettings)
+						local lf = {}
+						local lbl = Instance.new("TextLabel", section)
+						lbl.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+						lbl.Text = LSettings.Text or LSettings.Name
+						lbl.TextColor3 = Color3.fromRGB(220, 238, 255)
+						lbl.TextSize = 12
+						lbl.TextTransparency = 0.25
+						lbl.TextWrapped = true
+						lbl.TextXAlignment = Enum.TextXAlignment.Left
+						lbl.AutomaticSize = Enum.AutomaticSize.Y
+						lbl.BackgroundTransparency = 1
+						lbl.Size = UDim2.fromScale(1, 0)
+						function lf:UpdateName(New) lbl.Text = New end
+						return lf
+					end
+
+					function SectionFunctions:Image(ISettings)
+						local imf = {}
+						local wrap = Instance.new("Frame", section)
+						wrap.BackgroundTransparency = 1
+						wrap.Size = UDim2.new(1, 0, 0, (ISettings.Size or 60) + 6)
+						local img = Instance.new("ImageLabel", wrap)
+						img.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+						img.BackgroundTransparency = 0.94
+						img.Size = UDim2.fromOffset(ISettings.Size or 60, ISettings.Size or 60)
+						img.ScaleType = Enum.ScaleType.Fit
+						img.Image = ISettings.Image or ""
+						Instance.new("UICorner", img).CornerRadius = UDim.new(0, 8)
+						local st = Instance.new("UIStroke", img)
+						st.Color = Color3.fromRGB(125, 211, 252)
+						st.Transparency = 0.65
+						function imf:SetImage(id) img.Image = id or "" end
+						return imf
+					end
+
+					function SectionFunctions:Button(BSettings)
+						local bf = {}
+						local btn = Instance.new("TextButton", section)
+						btn.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+						btn.Text = BSettings.Name
+						btn.TextColor3 = Color3.fromRGB(235, 245, 255)
+						btn.TextSize = 13
+						btn.TextTransparency = 0.2
+						btn.TextTruncate = Enum.TextTruncate.AtEnd
+						btn.TextXAlignment = Enum.TextXAlignment.Left
+						btn.AutoButtonColor = false
+						btn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+						btn.BackgroundTransparency = 0.94
+						btn.Size = UDim2.new(1, 0, 0, 32)
+						Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+						local pad = Instance.new("UIPadding", btn)
+						pad.PaddingLeft = UDim.new(0, 10)
+						pad.PaddingRight = UDim.new(0, 26)
+
+						local img = Instance.new("ImageLabel", btn)
+						img.Image = assets.buttonImage
+						img.ImageTransparency = 0.4
+						img.AnchorPoint = Vector2.new(1, 0.5)
+						img.BackgroundTransparency = 1
+						img.Position = UDim2.new(1, 18, 0.5, 0)
+						img.Size = UDim2.fromOffset(13, 13)
+
+						btn.MouseEnter:Connect(function()
+							Tween(btn, TweenInfo.new(0.15), { BackgroundTransparency = 0.88, TextTransparency = 0 }):Play()
+						end)
+						btn.MouseLeave:Connect(function()
+							Tween(btn, TweenInfo.new(0.15), { BackgroundTransparency = 0.94, TextTransparency = 0.2 }):Play()
+						end)
+						btn.MouseButton1Click:Connect(function()
+							if BSettings.Callback then task.spawn(BSettings.Callback) end
+						end)
+						function bf:UpdateName(New) btn.Text = New end
+						return bf
+					end
+
+					function SectionFunctions:Toggle(TgSettings)
+						local tf = {}
+						local row = Instance.new("Frame", section)
+						row.BackgroundTransparency = 1
+						row.Size = UDim2.new(1, 0, 0, 30)
+
+						local tName = Instance.new("TextLabel", row)
+						tName.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+						tName.Text = TgSettings.Name
+						tName.TextColor3 = Color3.fromRGB(230, 244, 255)
+						tName.TextSize = 13
+						tName.TextTransparency = 0.25
+						tName.TextTruncate = Enum.TextTruncate.AtEnd
+						tName.TextXAlignment = Enum.TextXAlignment.Left
+						tName.AnchorPoint = Vector2.new(0, 0.5)
+						tName.Position = UDim2.fromScale(0, 0.5)
+						tName.Size = UDim2.new(1, -48, 1, 0)
+						tName.BackgroundTransparency = 1
+
+						local tBtn = Instance.new("ImageButton", row)
+						tBtn.Image = assets.toggleBackground
+						tBtn.ImageColor3 = Color3.fromRGB(61, 68, 82)
+						tBtn.AutoButtonColor = false
+						tBtn.AnchorPoint = Vector2.new(1, 0.5)
+						tBtn.BackgroundTransparency = 1
+						tBtn.Position = UDim2.fromScale(1, 0.5)
+						tBtn.Size = UDim2.fromOffset(40, 20)
+
+						local head = Instance.new("ImageLabel", tBtn)
+						head.Image = assets.togglerHead
+						head.ImageColor3 = Color3.fromRGB(160, 175, 195)
+						head.AnchorPoint = Vector2.new(0.5, 0.5)
+						head.BackgroundTransparency = 1
+						head.Position = UDim2.fromScale(0.28, 0.5)
+						head.Size = UDim2.fromOffset(14, 14)
+
+						local state = TgSettings.Default == true
+						local function apply(s)
+							state = s
+							Tween(tBtn, TweenInfo.new(0.16), {
+								ImageColor3 = s and Color3.fromRGB(56, 189, 248) or Color3.fromRGB(61, 68, 82),
+							}):Play()
+							Tween(head, TweenInfo.new(0.16), {
+								ImageColor3 = s and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(160, 175, 195),
+								Position = s and UDim2.fromScale(0.72, 0.5) or UDim2.fromScale(0.28, 0.5),
+							}):Play()
+							tf.State = s
+						end
+						apply(state)
+
+						tBtn.MouseButton1Click:Connect(function()
+							apply(not state)
+							if TgSettings.Callback then task.spawn(TgSettings.Callback, state) end
+						end)
+
+						function tf:UpdateState(s)
+							apply(s)
+							if TgSettings.Callback then task.spawn(TgSettings.Callback, state) end
+						end
+						function tf:GetState() return state end
+						function tf:UpdateName(New) tName.Text = New end
+						return tf
+					end
+
+					function SectionFunctions:Slider(SlSettings)
+						local sf = {}
+						local holder = Instance.new("Frame", section)
+						holder.BackgroundTransparency = 1
+						holder.Size = UDim2.new(1, 0, 0, 42)
+
+						local sName = Instance.new("TextLabel", holder)
+						sName.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+						sName.Text = SlSettings.Name
+						sName.TextColor3 = Color3.fromRGB(230, 244, 255)
+						sName.TextSize = 12
+						sName.TextTransparency = 0.25
+						sName.TextXAlignment = Enum.TextXAlignment.Left
+						sName.BackgroundTransparency = 1
+						sName.Size = UDim2.new(1, -55, 0, 18)
+
+						local sVal = Instance.new("TextLabel", holder)
+						sVal.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+						sVal.TextColor3 = Color3.fromRGB(125, 211, 252)
+						sVal.TextSize = 12
+						sVal.TextXAlignment = Enum.TextXAlignment.Right
+						sVal.BackgroundTransparency = 1
+						sVal.Position = UDim2.new(1, -52, 0, 0)
+						sVal.Size = UDim2.fromOffset(52, 18)
+
+						local bar = Instance.new("Frame", holder)
+						bar.BackgroundColor3 = Color3.fromRGB(50, 58, 72)
+						bar.BorderSizePixel = 0
+						bar.Position = UDim2.fromOffset(0, 24)
+						bar.Size = UDim2.new(1, 0, 0, 6)
+						Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+						local fill = Instance.new("Frame", bar)
+						fill.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
+						fill.BorderSizePixel = 0
+						fill.Size = UDim2.fromScale(0, 1)
+						Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+						local minV = SlSettings.Minimum or 0
+						local maxV = SlSettings.Maximum or 100
+						local curV = math.clamp(SlSettings.Default or minV, minV, maxV)
+
+						local function formatVal(v)
+							if SlSettings.DisplayMethod == "Round" then
+								return tostring(math.round(v))
+							elseif SlSettings.DisplayMethod == "Percent" then
+								return tostring(math.round(((v - minV) / (maxV - minV)) * 100)) .. "%"
+							else
+								return string.format("%.2f", v)
+							end
+						end
+
+						local function setVal(v, silent)
+							curV = math.clamp(v, minV, maxV)
+							local rel = (curV - minV) / math.max(maxV - minV, 0.0001)
+							fill.Size = UDim2.fromScale(rel, 1)
+							sVal.Text = formatVal(curV)
+							sf.Value = curV
+							if not silent and SlSettings.Callback then
+								task.spawn(SlSettings.Callback, curV)
+							end
+						end
+						setVal(curV, true)
+
+						local dragging = false
+						local function fromX(x)
+							local rel = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+							setVal(minV + (maxV - minV) * rel, false)
+						end
+						bar.InputBegan:Connect(function(inp)
+							if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+								dragging = true
+								fromX(inp.Position.X)
+							end
+						end)
+						UserInputService.InputEnded:Connect(function(inp)
+							if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+								dragging = false
+							end
+						end)
+						UserInputService.InputChanged:Connect(function(inp)
+							if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+								fromX(inp.Position.X)
+							end
+						end)
+
+						function sf:UpdateValue(v) setVal(v, false) end
+						function sf:UpdateName(New) sName.Text = New end
+						return sf
+					end
+
+					function SectionFunctions:Input(ISettings)
+						local inf = {}
+						local row = Instance.new("Frame", section)
+						row.BackgroundTransparency = 1
+						row.Size = UDim2.new(1, 0, 0, 32)
+
+						local iName = Instance.new("TextLabel", row)
+						iName.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+						iName.Text = ISettings.Name
+						iName.TextColor3 = Color3.fromRGB(230, 244, 255)
+						iName.TextSize = 12
+						iName.TextTransparency = 0.25
+						iName.TextXAlignment = Enum.TextXAlignment.Left
+						iName.BackgroundTransparency = 1
+						iName.Size = UDim2.new(0.45, 0, 1, 0)
+
+						local box = Instance.new("TextBox", row)
+						box.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+						box.PlaceholderText = ISettings.Placeholder or "..."
+						box.Text = ISettings.Default or ""
+						box.TextColor3 = Color3.fromRGB(255, 255, 255)
+						box.TextSize = 12
+						box.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+						box.BackgroundTransparency = 0.93
+						box.Position = UDim2.new(0.46, 0, 0.5, -12)
+						box.Size = UDim2.new(0.54, 0, 0, 24)
+						Instance.new("UICorner", box).CornerRadius = UDim.new(0, 5)
+						local st = Instance.new("UIStroke", box)
+						st.Color = Color3.fromRGB(255, 255, 255)
+						st.Transparency = 0.88
+
+						box.FocusLost:Connect(function(enter)
+							if enter and ISettings.Callback then
+								task.spawn(ISettings.Callback, box.Text)
+							end
+						end)
+						function inf:UpdateName(New) iName.Text = New end
+						return inf
+					end
+
+					function SectionFunctions:Dropdown(DSettings)
+						local df = {}
+						local Selected = {}
+						local OptionObjs = {}
+
+						local dropdown = Instance.new("Frame", section)
+						dropdown.Name = "Dropdown"
+						dropdown.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+						dropdown.BackgroundTransparency = 0.95
+						dropdown.Size = UDim2.new(1, 0, 0, 34)
+						dropdown.ClipsDescendants = true
+						Instance.new("UICorner", dropdown).CornerRadius = UDim.new(0, 6)
+						local ds = Instance.new("UIStroke", dropdown)
+						ds.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+						ds.Color = Color3.fromRGB(255, 255, 255)
+						ds.Transparency = 0.9
+
+						local interact = Instance.new("TextButton", dropdown)
+						interact.Text = ""
+						interact.BackgroundTransparency = 1
+						interact.Size = UDim2.new(1, 0, 0, 34)
+
+						local dName = Instance.new("TextLabel", dropdown)
+						dName.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+						dName.Text = DSettings.Name
+						dName.TextColor3 = Color3.fromRGB(230, 244, 255)
+						dName.TextSize = 12
+						dName.TextTransparency = 0.2
+						dName.TextTruncate = Enum.TextTruncate.AtEnd
+						dName.TextXAlignment = Enum.TextXAlignment.Left
+						dName.BackgroundTransparency = 1
+						dName.Position = UDim2.fromOffset(10, 0)
+						dName.Size = UDim2.new(1, -30, 0, 34)
+
+						local arrow = Instance.new("TextLabel", dropdown)
+						arrow.Text = "▼"
+						arrow.TextColor3 = Color3.fromRGB(125, 211, 252)
+						arrow.TextSize = 10
+						arrow.BackgroundTransparency = 1
+						arrow.Position = UDim2.new(1, -24, 0, 0)
+						arrow.Size = UDim2.fromOffset(20, 34)
+
+						local listScroll = Instance.new("ScrollingFrame", dropdown)
+						listScroll.BackgroundTransparency = 1
+						listScroll.BorderSizePixel = 0
+						listScroll.Position = UDim2.fromOffset(6, 36)
+						listScroll.Size = UDim2.new(1, -12, 0, math.min(#DSettings.Options * 26 + 4, 140))
+						listScroll.ScrollBarThickness = 2
+						listScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+						listScroll.CanvasSize = UDim2.new()
+						listScroll.Visible = false
+						local lLay = Instance.new("UIListLayout", listScroll)
+						lLay.Padding = UDim.new(0, 3)
+
+						local function refreshTitle()
+							if #Selected > 0 then
+								dName.Text = DSettings.Name .. " • " .. table.concat(Selected, ", ")
+							else
+								dName.Text = DSettings.Name
+							end
+						end
+
+						local function setOpt(optName, state)
+							local ob = OptionObjs[optName]
+							if not ob then return end
+							if state then
+								if DSettings.Multi then
+									if not table.find(Selected, optName) then
+										table.insert(Selected, optName)
+									end
+								else
+									for n, o in pairs(OptionObjs) do
+										if n ~= optName then
+											o.Btn.BackgroundTransparency = 0.96
+											o.Lbl.TextTransparency = 0.35
+										end
+									end
+									Selected = { optName }
+								end
+								ob.Btn.BackgroundTransparency = 0.82
+								ob.Lbl.TextTransparency = 0
+							else
+								if DSettings.Multi then
+									local idx = table.find(Selected, optName)
+									if idx then table.remove(Selected, idx) end
+								else
+									Selected = {}
+								end
+								ob.Btn.BackgroundTransparency = 0.96
+								ob.Lbl.TextTransparency = 0.35
+							end
+							refreshTitle()
+						end
+
+						for i, opt in ipairs(DSettings.Options) do
+							local b = Instance.new("TextButton", listScroll)
+							b.Text = ""
+							b.AutoButtonColor = false
+							b.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
+							b.BackgroundTransparency = 0.96
+							b.Size = UDim2.new(1, 0, 0, 24)
+							Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+
+							local l = Instance.new("TextLabel", b)
+							l.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+							l.Text = opt
+							l.TextColor3 = Color3.fromRGB(240, 249, 255)
+							l.TextSize = 12
+							l.TextTransparency = 0.35
+							l.TextXAlignment = Enum.TextXAlignment.Left
+							l.BackgroundTransparency = 1
+							l.Position = UDim2.fromOffset(8, 0)
+							l.Size = UDim2.new(1, -12, 1, 0)
+
+							OptionObjs[opt] = { Index = i, Btn = b, Lbl = l }
+
+							if DSettings.Default then
+								if DSettings.Multi and table.find(DSettings.Default, opt) then
+									setOpt(opt, true)
+								elseif not DSettings.Multi and DSettings.Default == i then
+									setOpt(opt, true)
+								end
+							end
+
+							b.MouseButton1Click:Connect(function()
+								local isSel = table.find(Selected, opt) ~= nil
+								local nextSel = not isSel
+								if DSettings.Required and not nextSel and #Selected <= 1 then return end
+								setOpt(opt, nextSel)
+								if DSettings.Callback then
+									if DSettings.Multi then
+										local ret = {}
+										for _, s in ipairs(Selected) do ret[s] = true end
+										task.spawn(DSettings.Callback, ret)
+									elseif nextSel then
+										task.spawn(DSettings.Callback, opt)
+									end
+								end
+							end)
+						end
+
+						local open = false
+						interact.MouseButton1Click:Connect(function()
+							open = not open
+							arrow.Text = open and "▲" or "▼"
+							listScroll.Visible = open
+							local targetH = open and (40 + math.min(#DSettings.Options * 26 + 4, 140)) or 34
+							Tween(dropdown, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+								Size = UDim2.new(1, 0, 0, targetH),
+							}):Play()
+						end)
+
+						function df:UpdateName(New)
+							DSettings.Name = New
+							refreshTitle()
+						end
+						return df
+					end
+
+					function SectionFunctions:Colorpicker(CSettings)
+						local cf = {}
+						cf.Color = CSettings.Default or Color3.fromRGB(18, 22, 30)
+						local row = Instance.new("Frame", section)
+						row.BackgroundTransparency = 1
+						row.Size = UDim2.new(1, 0, 0, 32)
+
+						local cName = Instance.new("TextLabel", row)
+						cName.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+						cName.Text = CSettings.Name
+						cName.TextColor3 = Color3.fromRGB(230, 244, 255)
+						cName.TextSize = 12
+						cName.TextTransparency = 0.25
+						cName.TextXAlignment = Enum.TextXAlignment.Left
+						cName.BackgroundTransparency = 1
+						cName.Size = UDim2.new(1, -130, 1, 0)
+
+						-- Quick preset swatches for comfortable eye-friendly themes
+						local presets = {
+							Color3.fromRGB(18, 22, 30),   -- Midnight Slate
+							Color3.fromRGB(14, 38, 62),   -- Deep Sky
+							Color3.fromRGB(22, 27, 34),   -- GitHub Dark
+							Color3.fromRGB(24, 20, 36),   -- Soft Plum
+							Color3.fromRGB(16, 32, 32),   -- Ocean Teal
+						}
+						local swatchHolder = Instance.new("Frame", row)
+						swatchHolder.BackgroundTransparency = 1
+						swatchHolder.AnchorPoint = Vector2.new(1, 0.5)
+						swatchHolder.Position = UDim2.fromScale(1, 0.5)
+						swatchHolder.Size = UDim2.fromOffset(122, 22)
+						local sl = Instance.new("UIListLayout", swatchHolder)
+						sl.FillDirection = Enum.FillDirection.Horizontal
+						sl.HorizontalAlignment = Enum.HorizontalAlignment.Right
+						sl.Padding = UDim.new(0, 5)
+						sl.VerticalAlignment = Enum.VerticalAlignment.Center
+
+						for _, col in ipairs(presets) do
+							local sw = Instance.new("TextButton", swatchHolder)
+							sw.Text = ""
+							sw.BackgroundColor3 = col
+							sw.Size = UDim2.fromOffset(20, 20)
+							Instance.new("UICorner", sw).CornerRadius = UDim.new(1, 0)
+							local st = Instance.new("UIStroke", sw)
+							st.Color = Color3.fromRGB(255, 255, 255)
+							st.Transparency = 0.55
+							sw.MouseButton1Click:Connect(function()
+								cf.Color = col
+								if CSettings.Callback then task.spawn(CSettings.Callback, col) end
+							end)
+						end
+						function cf:UpdateName(New) cName.Text = New end
+						return cf
+					end
+
+					return SectionFunctions
+				end
+
+				local function SelectCurrentTab()
+					if searchBox.Text ~= "" then
+						searchBox.Text = ""
+					end
+					if currentTabInstance then
+						currentTabInstance.Parent = nil
+					end
+					for _, v in pairs(tabSwitchersScrollingFrame:GetDescendants()) do
+						if v.Name == "TabSwitcher" then
+							Tween(v, TweenInfo.new(0.15), { BackgroundTransparency = 1 }):Play()
+							Tween(v:FindFirstChild("TabSwitcherUIStroke"), TweenInfo.new(0.15), { Transparency = 1 }):Play()
+						end
+					end
+					tabs[tabSwitcher].Parent = content
+					currentTabInstance = tabs[tabSwitcher]
+					currentTab.Text = tabSwitcherName.Text
+					Tween(tabSwitcher, TweenInfo.new(0.15), { BackgroundTransparency = 0.93 }):Play()
+					Tween(tabSwitcherUIStroke, TweenInfo.new(0.15), { Transparency = 0.6 }):Play()
+				end
+
+				tabSwitcher.MouseButton1Click:Connect(SelectCurrentTab)
+				function TabFunctions:Select() SelectCurrentTab() end
+				function TabFunctions:UpdateName(New)
+					tabSwitcherName.Text = New
+					if currentTabInstance == tabs[tabSwitcher] then
+						currentTab.Text = New
+					end
+				end
+
+				tabs[tabSwitcher] = elements1
+				table.insert(tabEntries, {
+					tabNameLabel = tabSwitcherName,
+					elementsFrame = elements1,
+					scrolling = elementsScrolling,
+					selectFn = SelectCurrentTab,
+				})
+				return TabFunctions
+			end
+
+			return GroupFunctions
+		end
+
+		ContentProvider:PreloadAsync({ assets.interFont, assets.toggleBackground, assets.togglerHead, assets.buttonImage })
+		windowState = true
+		return WindowFunctions
+	end
+end
+
+-- ==================== Game Logic & Helpers ====================
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 15)
+
+local function getRemote(name)
+	return Remotes and Remotes:FindFirstChild(name)
+end
+
+local function fireRemote(name, ...)
+	local r = getRemote(name)
+	if r and r:IsA("RemoteEvent") then
+		return pcall(function(...) r:FireServer(...) end, ...)
+	end
+	return false
+end
+
+local function invokeRemote(name, ...)
+	local r = getRemote(name)
+	if r and r:IsA("RemoteFunction") then
+		return pcall(function(...) return r:InvokeServer(...) end, ...)
+	end
+	return false
+end
+
+local Connections = {}
+local Flags = {
+	AutoFarmOrder = false,
+	BossOnly = false,
+	SkipCooldown = true,
+	LoopFarm = true,
+	AutoTower = false,
+	AutoTicketMacro = false,
+	AutoMutationMacro = false,
+	AutoHardcoreTower = false,
+	AutoHeavensTower = false,
+	TowerHard = false,
+	AutoRaid = false,
+	AutoPauseCastleForRaid = true,
+	AutoWorldBoss = false,
+	AutoSeaBoss = false,
+	AutoDungeon = false,
+	AutoClaimLoop = false,
+	AutoClaimAch = false,
+	AutoSkillTree = false,
+	AutoBakery = false,
+	AutoPickupCandy = false,
+	TurboPull = false,
+	AutoPopPotions = false,
+	AutoOpenGifts = false,
+	AutoFuseAll = false,
+	AutoFish = false,
+	AutoDig = false,
+	AutoMine = false,
+	AntiAFK = false,
+	AutoSaveConfig = true,
+	MultiAccountConfig = true,
+	AutoReconnect = false,
+}
+
+-- Gamepass & Battle Slot Detection
+local MarketplaceService = game:GetService("MarketplaceService")
+local GAMEPASS_IDS = {
+	vip = 1814812256,
+	better_borders = 1815776382,
+	battle_speed = 1814686252,
+	dual_battle_slot = 1867646021,
+	extra_pack_slot = 1898953944,
+	instant_floor = 1898359909,
+	x2_weather = 1875988858,
+	x2_drops = 1880158658,
+	plus5_luck = 1906489507,
+}
+local OwnedPasses = {}
+local BattleSlotMode = "auto" -- "auto", "1", "2", "3"
+local TowerPaused = false
+local TowerPausedByRaid = false
+
+task.spawn(function()
+	for key, passId in pairs(GAMEPASS_IDS) do
+		local ok, owns = pcall(function()
+			return MarketplaceService:UserOwnsGamePassAsync(LocalPlayer.UserId, passId)
+		end)
+		if ok then OwnedPasses[key] = (owns == true) end
+	end
+end)
+
+local function getMaxBattleSlots()
+	if BattleSlotMode == "1" then return 1
+	elseif BattleSlotMode == "2" then return 2
+	elseif BattleSlotMode == "3" then return 3 end
+	local slots = 1
+	if OwnedPasses.dual_battle_slot then slots += 1 end
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local bg2 = pg and pg:FindFirstChild("BattleGui2")
+	if bg2 and bg2.Enabled then
+		slots = math.max(slots, 2)
+		if OwnedPasses.dual_battle_slot then slots = 3 end
+	end
+	return math.clamp(slots, 1, 3)
+end
+
+local function pauseInfinityCastle()
+	TowerPaused = true
+	fireRemote("SaveTowerFloor")
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local bg = pg and pg:FindFirstChild("BattleGui")
+	if bg then
+		for _, btnName in ipairs({ "QuickBreakButton", "TakeBreakButton" }) do
+			local btn = bg:FindFirstChild(btnName, true)
+			if btn and btn:IsA("TextButton") and btn.Visible and firesignal then
+				pcall(firesignal, btn.MouseButton1Click)
+			end
+		end
+	end
+end
+
+local BATTLE_MODE_KEYS = {
+	"AutoFarmOrder", "AutoTower", "AutoHardcoreTower",
+	"AutoHeavensTower", "AutoRaid", "AutoWorldBoss",
+	"AutoSeaBoss", "AutoDungeon",
+}
+local ToggleRefs = {}
+
+local function yieldSlotFor(newKey)
+	local maxSlots = getMaxBattleSlots()
+	local active = {}
+	for _, k in ipairs(BATTLE_MODE_KEYS) do
+		if k ~= newKey and Flags[k] then
+			table.insert(active, k)
+		end
+	end
+	if #active >= maxSlots then
+		-- Prefer pausing Infinity Castle cleanly instead of killing other modes
+		if Flags.AutoTower and newKey ~= "AutoTower" and not TowerPaused then
+			pauseInfinityCastle()
+			return
+		end
+		if maxSlots == 1 then
+			for _, oldKey in ipairs(active) do
+				Flags[oldKey] = false
+				if ToggleRefs[oldKey] and ToggleRefs[oldKey].UpdateState then
+					pcall(function() ToggleRefs[oldKey]:UpdateState(false) end)
+				end
+			end
+		end
+	end
+end
+
+local CurrentLang = "en"
+local LangEntries = {}
+local function L(en, ar)
+	return (CurrentLang == "ar") and ar or en
+end
+local function regLang(ctrl, en, ar)
+	if ctrl and ctrl.UpdateName then
+		table.insert(LangEntries, { ctrl = ctrl, en = en, ar = ar })
+		ctrl:UpdateName(L(en, ar))
+	end
+end
+local function applyLanguage()
+	for _, entry in ipairs(LangEntries) do
+		entry.ctrl:UpdateName(L(entry.en, entry.ar))
+	end
+end
+
+local SavedState = {
+	lang = "en",
+	transparency = 0.12,
+	uiScale = 1.0,
+	baseColor = { 18, 22, 30 },
+}
+
+local function getConfigPath()
+	if Flags.MultiAccountConfig then
+		return "SkyBlueMacLib_" .. tostring(LocalPlayer.UserId) .. ".json"
+	end
+	return "SkyBlueMacLib_Shared.json"
+end
+
+local function saveConfig()
+	if not (writefile and Flags.AutoSaveConfig) then return end
+	local flagsCopy = {}
+	for k, v in pairs(Flags) do
+		if type(v) == "boolean" or type(v) == "number" or type(v) == "string" then
+			flagsCopy[k] = v
+		end
+	end
+	local payload = {
+		lang = CurrentLang,
+		transparency = SavedState.transparency,
+		uiScale = SavedState.uiScale,
+		baseColor = SavedState.baseColor,
+		autoReconnect = Flags.AutoReconnect,
+		multiAccount = Flags.MultiAccountConfig,
+		autoSave = Flags.AutoSaveConfig,
+		flags = flagsCopy,
+	}
+	pcall(function()
+		writefile(getConfigPath(), HttpService:JSONEncode(payload))
+	end)
+end
+
+local function loadConfig()
+	if not (isfile and readfile) then return end
+	local path = getConfigPath()
+	if not isfile(path) then return end
+	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
+	if not ok or type(data) ~= "table" then return end
+	if data.lang == "en" or data.lang == "ar" then
+		CurrentLang = data.lang
+		SavedState.lang = data.lang
+	end
+	if type(data.transparency) == "number" then
+		SavedState.transparency = math.clamp(data.transparency, 0, 0.85)
+	end
+	if type(data.uiScale) == "number" then
+		SavedState.uiScale = math.clamp(data.uiScale, 0.65, 1.50)
+	end
+	if type(data.baseColor) == "table" and #data.baseColor == 3 then
+		SavedState.baseColor = data.baseColor
+	end
+	if type(data.autoReconnect) == "boolean" then
+		Flags.AutoReconnect = data.autoReconnect
+	end
+	if type(data.multiAccount) == "boolean" then
+		Flags.MultiAccountConfig = data.multiAccount
+	end
+	if type(data.autoSave) == "boolean" then
+		Flags.AutoSaveConfig = data.autoSave
+	end
+	if type(data.flags) == "table" then
+		for k, v in pairs(data.flags) do
+			if Flags[k] ~= nil and type(v) == type(Flags[k]) then
+				Flags[k] = v
+			end
+		end
+	end
+end
+pcall(loadConfig)
+
+-- Battle & Cooldown Tracking
+local InBattle = false
+local LastBattleResult = nil
+local BattleSeq = 0
+local NpcCooldownEnd = {}
+
+local function isNpcOnCooldown(npcId)
+	local t = NpcCooldownEnd[npcId]
+	return t ~= nil and t > os.time()
+end
+
+local function npcAliases(target)
+	local t = string.lower(target)
+	local list = { t }
+	local stripped = t:gsub("^boss_", ""):gsub("^ise_", ""):gsub("^bc_", ""):gsub("_npc$", "")
+	if stripped ~= t and stripped ~= "" then table.insert(list, stripped) end
+	if stripped == "doflamingo" then table.insert(list, "doffy") end
+	return list
+end
+
+local function nameMatches(name, aliases)
+	local n = string.lower(name)
+	for _, a in ipairs(aliases) do
+		if string.find(n, a, 1, true) then return true end
+	end
+	return false
+end
+
+local function findNpcModel(target)
+	local tLower = string.lower(target)
+	local aliases = npcAliases(target)
+	local npcFolder = workspace:FindFirstChild("NPCs") or workspace:FindFirstChild("npcs")
+	if npcFolder then
+		for _, child in ipairs(npcFolder:GetChildren()) do
+			local idAttr = child:GetAttribute("NPCId")
+			if type(idAttr) == "string" and (idAttr == target or string.find(string.lower(idAttr), tLower, 1, true)) then
+				return child
+			end
+		end
+		for _, child in ipairs(npcFolder:GetChildren()) do
+			if nameMatches(child.Name, aliases) then return child end
+		end
+	end
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") then
+			local idAttr = obj:GetAttribute("NPCId")
+			if (type(idAttr) == "string" and (idAttr == target or string.find(string.lower(idAttr), tLower, 1, true)))
+				or nameMatches(obj.Name, aliases) then
+				if obj:FindFirstChild("HumanoidRootPart") or obj.PrimaryPart or obj:FindFirstChildWhichIsA("ProximityPrompt", true) then
+					return obj
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function teleportNearNpc(target, maxWaitSec)
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+	local deadline = os.clock() + (maxWaitSec or 3.0)
+	local foundModel = findNpcModel(target)
+	while not foundModel and os.clock() < deadline do
+		task.wait(0.2)
+		foundModel = findNpcModel(target)
+	end
+	if foundModel then
+		local root = foundModel:FindFirstChild("HumanoidRootPart") or foundModel.PrimaryPart or foundModel:FindFirstChildWhichIsA("BasePart", true)
+		if root then
+			local frontPos = (root.CFrame * CFrame.new(0, 0, -4)).Position
+			hrp.CFrame = CFrame.lookAt(frontPos, root.Position)
+			return true
+		end
+	end
+	return false
+end
+
+local function waitBattleFinish(flagKey, seqBefore, timeoutSec)
+	local startT = os.clock()
+	while Flags[flagKey] and BattleSeq == seqBefore and not InBattle and (os.clock() - startT) < 2.8 do
+		task.wait(0.1)
+	end
+	if not InBattle and BattleSeq == seqBefore then return false end
+	while Flags[flagKey] and (InBattle or BattleSeq == seqBefore) and (os.clock() - startT) < (timeoutSec or 50) do
+		if not InBattle and LastBattleResult ~= nil then break end
+		task.wait(0.25)
+	end
+end
+
+do
+	local rSync = getRemote("SyncInBattle")
+	if rSync and rSync:IsA("RemoteEvent") then
+		table.insert(Connections, rSync.OnClientEvent:Connect(function(state) InBattle = (state == true) end))
+	end
+	local rEnd = getRemote("BattleEnd")
+	if rEnd and rEnd:IsA("RemoteEvent") then
+		table.insert(Connections, rEnd.OnClientEvent:Connect(function() InBattle = false; BattleSeq += 1 end))
+	end
+	local rUpd = getRemote("BattleUpdate")
+	if rUpd and rUpd:IsA("RemoteEvent") then
+		table.insert(Connections, rUpd.OnClientEvent:Connect(function() InBattle = true end))
+	end
+	local rNpcRes = getRemote("NPCBattleResult")
+	if rNpcRes and rNpcRes:IsA("RemoteEvent") then
+		table.insert(Connections, rNpcRes.OnClientEvent:Connect(function(data)
+			if type(data) == "table" then LastBattleResult = data.result end
+			InBattle = false
+			BattleSeq += 1
+		end))
+	end
+	local rCd = getRemote("SyncNPCCooldowns")
+	if rCd and rCd:IsA("RemoteEvent") then
+		table.insert(Connections, rCd.OnClientEvent:Connect(function(tbl)
+			if type(tbl) == "table" then
+				for id, ts in pairs(tbl) do
+					if type(id) == "string" and type(ts) == "number" then NpcCooldownEnd[id] = ts end
+				end
+			end
+		end))
+	end
+	local rBoss = getRemote("SyncBossProgress")
+	if rBoss and rBoss:IsA("RemoteEvent") then
+		table.insert(Connections, rBoss.OnClientEvent:Connect(function(_, cds)
+			if type(cds) == "table" then
+				local now = os.time()
+				for id, rem in pairs(cds) do
+					if type(id) == "string" and type(rem) == "number" and rem > 0 then NpcCooldownEnd[id] = now + rem end
+				end
+			end
+		end))
+	end
+end
+
+-- ==================== Build Organized MacLib Window ====================
+local Window = MacLib:Window({
+	Title = "SkyBlue Hub",
+	Subtitle = "Anime Card Battles: Rebirth",
+	Size = UDim2.fromOffset(780, 520),
+	ShowUserInfo = true,
+	Keybind = Enum.KeyCode.RightControl,
+	AcrylicBlur = false,
+	BaseColor = Color3.fromRGB(SavedState.baseColor[1], SavedState.baseColor[2], SavedState.baseColor[3]),
+	BaseTransparency = SavedState.transparency,
+})
+Window:SetScale(SavedState.uiScale)
+
+Window.onUnloaded(function()
+	for k in pairs(Flags) do Flags[k] = false end
+	for _, c in ipairs(Connections) do
+		if c and c.Connected then c:Disconnect() end
+	end
+end)
+
+local CombatGroup = Window:TabGroup()
+local StoryTab    = CombatGroup:Tab({ Name = "Story Farm" })
+local TowerTab    = CombatGroup:Tab({ Name = "Infinity Castle" })
+local RaidsTab    = CombatGroup:Tab({ Name = "Raids & Boss" })
+
+local ProgGroup   = Window:TabGroup()
+local QuestsTab   = ProgGroup:Tab({ Name = "Quests & Events" })
+local RelicsTab   = ProgGroup:Tab({ Name = "Relics & Skills" })
+local PotionsTab  = ProgGroup:Tab({ Name = "Potions & Rolls" })
+
+local SysGroup    = Window:TabGroup()
+local ActTab      = SysGroup:Tab({ Name = "Activities" })
+local TpTab       = SysGroup:Tab({ Name = "Teleports" })
+local SettingsTab = SysGroup:Tab({ Name = "Settings" })
+local MicTab      = SysGroup:Tab({ Name = "MIC" })
+
+regLang(StoryTab,    "Story Farm",      "فارم القصة")
+regLang(TowerTab,    "Infinity Castle", "Infinity Castle")
+regLang(RaidsTab,    "Raids & Boss",    "الريدات والبوسات")
+regLang(QuestsTab,   "Quests & Events", "المهام والفعاليات")
+regLang(RelicsTab,   "Relics & Skills", "الآثار والمهارات")
+regLang(PotionsTab,  "Potions & Rolls", "البوشنات والسحب")
+regLang(ActTab,      "Activities",      "الأنشطة")
+regLang(TpTab,       "Teleports",       "التيلبورتات")
+regLang(SettingsTab, "Settings",        "الإعدادات")
+
+-- ==================== 1. STORY FARM TAB ====================
+local StoryAutoSec = StoryTab:Section({ Side = "Left" })
+local StoryCtrlSec = StoryTab:Section({ Side = "Right" })
+
+local StoryHdr = StoryAutoSec:Header({ Name = "Story Farm" })
+regLang(StoryHdr, "Story Farm", "فارم القصة")
+local StoryStatus = StoryAutoSec:Label({ Text = "Status: Idle" })
+
+local WORLDS_ORDER = {
+	{ worldId = "FriezaWorld",      name = "1. Namek",          npcs = { "goku", "vegeta", "boss_frieza" } },
+	{ worldId = "PainWorld",        name = "2. Leaf Village",   npcs = { "naruto", "kakashi", "boss_pain" } },
+	{ worldId = "DoffyWorld",       name = "3. Dressrosa",      npcs = { "usopp", "sanji", "boss_doflamingo" } },
+	{ worldId = "SukunaWorld",      name = "4. Shibuya",        npcs = { "itadori", "toji", "boss_sukuna" } },
+	{ worldId = "AizenWorld",       name = "5. Soul Society",   npcs = { "rukia", "ichigo", "boss_aizen" } },
+	{ worldId = "MakimaWorld",      name = "6. Train to Kyoto", npcs = { "power", "denji", "boss_makima" } },
+	{ worldId = "NewWorld",         name = "7. Isekai",         npcs = { "ise_tanya_npc", "ise_smith_npc", "boss_rimuru" } },
+	{ worldId = "BlackCloverWorld", name = "8. Clover Kingdom", npcs = { "bc_magna_npc", "bc_nacht_npc", "boss_yami" } },
+}
+local MODES = { "normal", "medium", "hard", "extreme", "impossible" }
+local SelectedMode = "normal"
+local StartWorldIndex = 1
+
+local worldNames = {}
+for _, w in ipairs(WORLDS_ORDER) do table.insert(worldNames, w.name) end
+
+local tgAutoStory = StoryAutoSec:Toggle({
+	Name = "Start Auto Story Farm",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoFarmOrder = on
+		if not on then StoryStatus:UpdateName("Status: Stopped") return end
+		yieldSlotFor("AutoFarmOrder")
+		task.spawn(function()
+			while Flags.AutoFarmOrder do
+				for wIdx = StartWorldIndex, #WORLDS_ORDER do
+					if not Flags.AutoFarmOrder then break end
+					local world = WORLDS_ORDER[wIdx]
+					local targetList = {}
+					for _, npcId in ipairs(world.npcs) do
+						local isBoss = string.sub(npcId, 1, 5) == "boss_"
+						if (not Flags.BossOnly or isBoss) and not (Flags.SkipCooldown and isNpcOnCooldown(npcId)) then
+							table.insert(targetList, npcId)
+						end
+					end
+					if #targetList > 0 then
+						StoryStatus:UpdateName("World: " .. world.name)
+						fireRemote("TeleportToWorld", world.worldId)
+						task.wait(1.5)
+						for _, npcId in ipairs(targetList) do
+							if not Flags.AutoFarmOrder then break end
+							StoryStatus:UpdateName("Fighting: " .. npcId .. " (" .. SelectedMode .. ")")
+							LastBattleResult = nil
+							local seqBefore = BattleSeq
+							teleportNearNpc(npcId)
+							task.wait(0.25)
+							fireRemote("SetNPCDifficulty", npcId, SelectedMode)
+							task.wait(0.12)
+							fireRemote("StartNPCBattle", npcId)
+							waitBattleFinish("AutoFarmOrder", seqBefore, 45)
+							task.wait(0.4)
+						end
+					end
+				end
+				if not Flags.LoopFarm then
+					Flags.AutoFarmOrder = false
+					StoryStatus:UpdateName("Status: Completed!")
+					break
+				end
+				StartWorldIndex = 1
+				task.wait(1)
+			end
+		end)
+	end,
+})
+regLang(tgAutoStory, "Start Auto Story Farm", "تشغيل فارم القصة")
+ToggleRefs.AutoFarmOrder = tgAutoStory
+
+StoryAutoSec:Dropdown({
+	Name = "Difficulty",
+	Options = { "Normal", "Medium", "Hard", "Extreme", "Impossible" },
+	Default = 1,
+	Required = true,
+	Callback = function(val) SelectedMode = string.lower(val) end,
+})
+
+StoryAutoSec:Dropdown({
+	Name = "Start World",
+	Options = worldNames,
+	Default = 1,
+	Required = true,
+	Callback = function(val)
+		for i, w in ipairs(WORLDS_ORDER) do
+			if w.name == val then StartWorldIndex = i break end
+		end
+	end,
+})
+
+local StoryOptHdr = StoryCtrlSec:Header({ Name = "Farm Controls" })
+regLang(StoryOptHdr, "Farm Controls", "تحكم الفارم")
+
+local tgBossOnly = StoryCtrlSec:Toggle({ Name = "Boss Only Rush", Default = false, Callback = function(on) Flags.BossOnly = on end })
+local tgSkipCd   = StoryCtrlSec:Toggle({ Name = "Smart Cooldown Skip", Default = true, Callback = function(on) Flags.SkipCooldown = on end })
+local tgLoopFarm = StoryCtrlSec:Toggle({ Name = "Loop Worlds", Default = true, Callback = function(on) Flags.LoopFarm = on end })
+regLang(tgBossOnly, "Boss Only Rush", "البوسات فقط")
+regLang(tgSkipCd, "Smart Cooldown Skip", "تخطي الكولداون")
+regLang(tgLoopFarm, "Loop Worlds", "تكرار العوالم")
+
+-- ==================== 2. INFINITY CASTLE TAB ====================
+local SelectedPotions = { star_potion = true, luck_potion_3 = true, roll_speed_3 = true }
+
+local TowerStatusSec    = TowerTab:Section({ Side = "Left" })
+local TowerTicketsSec   = TowerTab:Section({ Side = "Left" })
+local TowerCastleSec    = TowerTab:Section({ Side = "Right" })
+local TowerMutationSec  = TowerTab:Section({ Side = "Right" })
+local TowerOtherSec     = TowerTab:Section({ Side = "Right" })
+
+TowerStatusSec:Header({ Name = "Status" })
+local TowerStatus     = TowerStatusSec:Label({ Text = "Status: Idle" })
+local SavedFloorLabel = TowerStatusSec:Label({ Text = "Saved Floor: ..." })
+local TowerQuestLabel = TowerStatusSec:Label({ Text = "Quest: Checking..." })
+local WeatherLabel    = TowerStatusSec:Label({ Text = "Weather: Checking..." })
+
+local OwnedItemsCache = {}
+do
+	local rSyncItems = getRemote("SyncItems")
+	if rSyncItems and rSyncItems:IsA("RemoteEvent") then
+		table.insert(Connections, rSyncItems.OnClientEvent:Connect(function(tbl)
+			if type(tbl) == "table" then OwnedItemsCache = tbl end
+		end))
+	end
+end
+
+local function getOwnedItemIds()
+	local owned = {}
+	for k, v in pairs(OwnedItemsCache) do
+		if (tonumber(v) or 0) > 0 then owned[k] = true end
+	end
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local ig = pg and pg:FindFirstChild("ItemGui")
+	local grid = ig and ig:FindFirstChild("ItemFrame") and ig.ItemFrame:FindFirstChild("ItemGrid")
+	if grid then
+		for _, child in ipairs(grid:GetChildren()) do
+			if string.sub(child.Name, 1, 5) == "Item_" then owned[string.sub(child.Name, 6)] = true end
+		end
+	end
+	return owned
+end
+
+local function readActiveTowerQuest()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local qf = pg and pg:FindFirstChild("QuestGui") and pg.QuestGui:FindFirstChild("QuestFrame")
+	if not qf then return nil end
+	for i = 1, 4 do
+		local row = qf:FindFirstChild("QuestRow" .. i)
+		if row then
+			local qn = row:FindFirstChild("QuestName")
+			local st = row:FindFirstChild("StatusLabel")
+			if qn and st and (string.find(string.lower(qn.Text), "castle", 1, true) or string.find(string.lower(qn.Text), "floor", 1, true)) then
+				return qn.Text .. " (" .. st.Text .. ")"
+			end
+		end
+	end
+	return nil
+end
+
+task.spawn(function()
+	fireRemote("RequestQuests")
+	while true do
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		local bg = pg and pg:FindFirstChild("BattleGui")
+		local fl = bg and bg:GetAttribute("TowerSavedFloor")
+		if fl then
+			SavedFloorLabel:UpdateName("Saved Floor: " .. tostring(fl))
+		end
+		local qt = readActiveTowerQuest()
+		TowerQuestLabel:UpdateName(qt and ("Quest: " .. qt) or "Quest: None / Completed")
+		task.wait(2.5)
+	end
+end)
+
+local TICKET_MAP = {
+	["Smart (Best Owned)"]    = "smart",
+	["Floor Ticket (10000)"]  = "floor_key_10000",
+	["Floor Ticket (5000)"]   = "floor_key_5000",
+	["Floor Ticket (1000)"]   = "floor_key_1000",
+	["Floor Ticket (500)"]    = "floor_key_500",
+	["Floor Ticket (250)"]    = "floor_key_250",
+	["Instant Ticket"]        = "instant_ticket",
+}
+local SelectedTicket = "smart"
+
+local function pickSmartTicket()
+	if SelectedTicket ~= "smart" then return SelectedTicket end
+	fireRemote("RequestItemSync")
+	task.wait(0.2)
+	local owned = getOwnedItemIds()
+	local bg = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
+	local bestFloor = tonumber(bg and bg:GetAttribute("TowerSavedFloor")) or 250
+	for _, e in ipairs({
+		{ id = "floor_key_10000", minF = 10000 },
+		{ id = "floor_key_5000",  minF = 5000 },
+		{ id = "floor_key_1000",  minF = 1000 },
+		{ id = "floor_key_500",   minF = 500 },
+		{ id = "floor_key_250",   minF = 0 },
+	}) do
+		if owned[e.id] and bestFloor >= e.minF then return e.id end
+	end
+	return "floor_key_250"
+end
+
+local function enterInfinityCastle(hardMode, restorePos)
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local savedCF = (restorePos and hrp) and hrp.CFrame or nil
+	local et = workspace:FindFirstChild("NPCs") and workspace.NPCs:FindFirstChild("EasyTouches")
+	if not et then
+		fireRemote("TeleportToWorld", "InfinityWorld")
+		task.wait(1.4)
+		et = workspace:FindFirstChild("NPCs") and workspace.NPCs:FindFirstChild("EasyTouches")
+		savedCF = nil
+	end
+	if et then
+		hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		local root = et:FindFirstChild("HumanoidRootPart") or et.PrimaryPart
+		if hrp and root and (hrp.Position - root.Position).Magnitude > 12 then
+			local frontPos = (root.CFrame * CFrame.new(0, 0, -5)).Position
+			hrp.CFrame = CFrame.lookAt(frontPos, root.Position)
+			task.wait(0.2)
+		end
+	end
+	fireRemote("StartBattle", "tower", { hard = (hardMode == true) })
+	if savedCF then
+		task.wait(0.25)
+		hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if hrp then hrp.CFrame = savedCF end
+	end
+end
+
+local function runTicketMacroOnce()
+	local tk = pickSmartTicket()
+	TowerStatus:UpdateName("1/4 Using Ticket: " .. tk)
+	fireRemote("UseItem", tk, 1, true)
+	task.wait(0.4)
+	TowerStatus:UpdateName("2/4 Entering Castle...")
+	local seqBefore = BattleSeq
+	enterInfinityCastle(Flags.TowerHard)
+	local t0 = os.clock()
+	while not InBattle and BattleSeq == seqBefore and (os.clock() - t0) < 2.2 do task.wait(0.1) end
+	task.wait(0.3)
+	TowerStatus:UpdateName("3/4 Give Up...")
+	fireRemote("GiveUpTower")
+	task.wait(0.45)
+	TowerStatus:UpdateName("4/4 Claiming Quests...")
+	fireRemote("ClaimQuest")
+	TowerStatus:UpdateName("Done Macro (" .. tk .. ")")
+end
+
+TowerTicketsSec:Header({ Name = "Tickets" })
+TowerTicketsSec:Dropdown({
+	Name = "Floor Ticket",
+	Options = { "Smart (Best Owned)", "Floor Ticket (10000)", "Floor Ticket (5000)", "Floor Ticket (1000)", "Floor Ticket (500)", "Floor Ticket (250)", "Instant Ticket" },
+	Default = 1,
+	Required = true,
+	Callback = function(val) SelectedTicket = TICKET_MAP[val] or "smart" end,
+})
+
+TowerTicketsSec:Button({
+	Name = "Use Ticket",
+	Callback = function()
+		local tk = pickSmartTicket()
+		fireRemote("UseItem", tk, 1, true)
+		TowerStatus:UpdateName("Used: " .. tk)
+	end,
+})
+
+TowerTicketsSec:Button({ Name = "Run Macro Once", Callback = runTicketMacroOnce })
+
+TowerTicketsSec:Toggle({
+	Name = "Auto Macro Loop",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoTicketMacro = on
+		if not on then TowerStatus:UpdateName("Macro: Stopped") return end
+		task.spawn(function()
+			while Flags.AutoTicketMacro do
+				runTicketMacroOnce()
+				task.wait(0.5)
+			end
+		end)
+	end,
+})
+
+local MUTATION_OPTS = {
+	"Galactic (+10 Luck)", "Abyss (+6.5 Luck)", "Manga (+4.5 Luck)",
+	"Made in Heaven (+4 Luck)", "Void (+3 Luck)", "Monarch Domain (+2 Luck)",
+	"Lightning (+1.75 Luck)", "Singularity (+1.5 Luck)", "Sharingan (+1.2 Luck)",
+	"Typhoon (+1 Luck)", "Blizzard (+1 Luck)", "Windstorm (+1 Luck)",
+}
+local MUTATION_ID_MAP = {
+	["Galactic (+10 Luck)"] = "galactic", ["Abyss (+6.5 Luck)"] = "abyss",
+	["Manga (+4.5 Luck)"] = "manga", ["Made in Heaven (+4 Luck)"] = "made_in_heaven",
+	["Void (+3 Luck)"] = "void", ["Monarch Domain (+2 Luck)"] = "monarch_domain",
+	["Lightning (+1.75 Luck)"] = "lightning", ["Singularity (+1.5 Luck)"] = "singularity",
+	["Sharingan (+1.2 Luck)"] = "sharingan", ["Typhoon (+1 Luck)"] = "typhoon",
+	["Blizzard (+1 Luck)"] = "blizzard", ["Windstorm (+1 Luck)"] = "windstorm",
+}
+local SelectedMutations = {
+	galactic = true, abyss = true, manga = true,
+	made_in_heaven = true, void = true, monarch_domain = true,
+}
+local CurrentWeatherId = "unknown"
+
+do
+	local okW, w = invokeRemote("RequestWeatherState")
+	if okW and type(w) == "string" then
+		CurrentWeatherId = string.lower(w)
+		WeatherLabel:UpdateName("Weather: " .. CurrentWeatherId)
+	end
+	local rWc = getRemote("WeatherChanged")
+	if rWc and rWc:IsA("RemoteEvent") then
+		table.insert(Connections, rWc.OnClientEvent:Connect(function(wNew)
+			if type(wNew) == "string" then
+				CurrentWeatherId = string.lower(wNew)
+				WeatherLabel:UpdateName("Weather: " .. CurrentWeatherId)
+			end
+		end))
+	end
+end
+
+TowerCastleSec:Header({ Name = "Castle" })
+local TowerRunActive = false
+local LastTowerActivity = 0
+
+do
+	local rEnd = getRemote("BattleEnd")
+	if rEnd and rEnd:IsA("RemoteEvent") then
+		table.insert(Connections, rEnd.OnClientEvent:Connect(function(data)
+			if type(data) == "table" and data.mode == "tower" then
+				LastTowerActivity = os.clock()
+				if data.result ~= "win" then
+					TowerRunActive = false
+				end
+			end
+		end))
+	end
+	local rUpd = getRemote("BattleUpdate")
+	if rUpd and rUpd:IsA("RemoteEvent") then
+		table.insert(Connections, rUpd.OnClientEvent:Connect(function()
+			LastTowerActivity = os.clock()
+		end))
+	end
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local bg1 = pg and pg:FindFirstChild("BattleGui")
+	if bg1 then
+		table.insert(Connections, bg1:GetAttributeChangedSignal("TowerSavedFloor"):Connect(function()
+			LastTowerActivity = os.clock()
+		end))
+		for _, gName in ipairs({ "BattleGui", "BattleGui2" }) do
+			local g = pg and pg:FindFirstChild(gName)
+			if g then
+				for _, fName in ipairs({ "BattleScreen", "FloorScreen" }) do
+					local f = g:FindFirstChild(fName)
+					if f then
+						table.insert(Connections, f:GetPropertyChangedSignal("Visible"):Connect(function()
+							if (Flags.HideTowerScreen or Flags.GameAutoHideFight) and f.Visible then
+								f.Visible = false
+							end
+						end))
+					end
+				end
+			end
+		end
+	end
+end
+
+ToggleRefs.AutoTower = TowerCastleSec:Toggle({
+	Name = "Auto Infinity Castle",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoTower = on
+		TowerPaused = false
+		if not on then
+			TowerRunActive = false
+			TowerStatus:UpdateName("Castle: Stopped")
+			return
+		end
+		yieldSlotFor("AutoTower")
+		task.spawn(function()
+			while Flags.AutoTower do
+				if TowerPaused or TowerPausedByRaid then
+					TowerStatus:UpdateName("Castle: Paused (Waiting for Raid/Other)")
+					task.wait(1)
+				else
+					TowerStatus:UpdateName("Running Infinity Castle...")
+					TowerRunActive = true
+					LastTowerActivity = os.clock()
+					enterInfinityCastle(Flags.TowerHard, true)
+					while Flags.AutoTower and TowerRunActive and not TowerPaused and not TowerPausedByRaid do
+						if (os.clock() - LastTowerActivity) > 120 then
+							TowerRunActive = false
+							break
+						end
+						task.wait(0.5)
+					end
+					if TowerPaused or TowerPausedByRaid then
+						TowerRunActive = false
+					end
+					task.wait(0.8)
+				end
+			end
+		end)
+	end,
+})
+TowerCastleSec:Toggle({
+	Name = "Hide Fight Screen",
+	Default = false,
+	Callback = function(on)
+		Flags.HideTowerScreen = on
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		for _, gName in ipairs({ "BattleGui", "BattleGui2" }) do
+			local g = pg and pg:FindFirstChild(gName)
+			local bs = g and g:FindFirstChild("BattleScreen")
+			if bs then bs.Visible = not on end
+		end
+	end,
+})
+TowerCastleSec:Toggle({ Name = "Hard Mode", Default = false, Callback = function(on) Flags.TowerHard = on end })
+TowerCastleSec:Button({
+	Name = "Pause After Floor",
+	Callback = function()
+		pauseInfinityCastle()
+		TowerStatus:UpdateName("Castle: Paused on wave")
+	end,
+})
+TowerCastleSec:Button({ Name = "Give Up Run", Callback = function() fireRemote("GiveUpTower") end })
+
+TowerMutationSec:Header({ Name = "Mutation Macro" })
+TowerMutationSec:Dropdown({
+	Name = "Weather Filter",
+	Options = MUTATION_OPTS,
+	Multi = true,
+	Default = { "Galactic (+10 Luck)", "Abyss (+6.5 Luck)", "Manga (+4.5 Luck)", "Made in Heaven (+4 Luck)", "Void (+3 Luck)", "Monarch Domain (+2 Luck)" },
+	Callback = function(selMap)
+		SelectedMutations = {}
+		for lbl, on in pairs(selMap) do
+			if on and MUTATION_ID_MAP[lbl] then
+				SelectedMutations[MUTATION_ID_MAP[lbl]] = true
+			end
+		end
+	end,
+})
+
+TowerMutationSec:Toggle({
+	Name = "Auto on Mutation",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoMutationMacro = on
+		if not on then TowerStatus:UpdateName("Mutation Macro: Stopped") return end
+		task.spawn(function()
+			local okI, ItemData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ItemData")) end)
+			local byId = (okI and type(ItemData) == "table" and ItemData.ById) or {}
+			while Flags.AutoMutationMacro do
+				local okW, w = invokeRemote("RequestWeatherState")
+				if okW and type(w) == "string" then
+					CurrentWeatherId = string.lower(w)
+					WeatherLabel:UpdateName("Weather: " .. CurrentWeatherId)
+				end
+				if SelectedMutations[CurrentWeatherId] then
+					-- Pop 1 of each selected potion if not active
+					local pg = LocalPlayer:FindFirstChild("PlayerGui")
+					local grid = pg and pg:FindFirstChild("WeatherGui") and pg.WeatherGui:FindFirstChild("PotionIndicator") and pg.WeatherGui.PotionIndicator:FindFirstChild("PotionGrid")
+					local activeImgs = {}
+					if grid then
+						for _, child in ipairs(grid:GetChildren()) do
+							if child:IsA("Frame") and string.sub(child.Name, 1, 10) == "PotionSlot" and child.Visible then
+								local img = child:FindFirstChildOfClass("ImageLabel")
+								if img and img.Image ~= "" then activeImgs[img.Image] = true end
+							end
+						end
+					end
+					for id, isSel in pairs(SelectedPotions or {}) do
+						if isSel and byId[id] and not activeImgs[byId[id].image] then
+							fireRemote("UseItem", id, 1)
+							task.wait(0.25)
+						end
+					end
+					TowerStatus:UpdateName("Mutation Match (" .. CurrentWeatherId .. ") -> Macro!")
+					runTicketMacroOnce()
+					task.wait(0.4)
+				else
+					TowerStatus:UpdateName("Waiting Mutation (" .. CurrentWeatherId .. ")")
+					task.wait(2.5)
+				end
+			end
+		end)
+	end,
+})
+
+TowerOtherSec:Header({ Name = "Other Towers" })
+TowerOtherSec:Toggle({
+	Name = "Hardcore Tower",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoHardcoreTower = on
+		if not on then return end
+		task.spawn(function()
+			while Flags.AutoHardcoreTower do
+				local seqBefore = BattleSeq
+				fireRemote("StartBattle", "infinite_room", { continue = true, tower = "hardcore", slot = 1 })
+				waitBattleFinish("AutoHardcoreTower", seqBefore, 60)
+				task.wait(0.6)
+			end
+		end)
+	end,
+})
+TowerOtherSec:Toggle({
+	Name = "Heavens Tower",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoHeavensTower = on
+		if not on then return end
+		task.spawn(function()
+			while Flags.AutoHeavensTower do
+				local seqBefore = BattleSeq
+				fireRemote("StartBattle", "infinite_room", { continue = true, tower = "heavens", slot = 1 })
+				waitBattleFinish("AutoHeavensTower", seqBefore, 60)
+				task.wait(0.6)
+			end
+		end)
+	end,
+})
+
+-- ==================== 2.5 RELICS / ARTIFACTS TAB ====================
+local RelLeft  = RelicsTab:Section({ Side = "Left" })
+local RelRight = RelicsTab:Section({ Side = "Right" })
+
+RelLeft:Header({ Name = "Relics & Artifacts" })
+local RelicStatsLbl   = RelLeft:Label({ Text = "Stats: Select a relic" })
+RelRight:Header({ Name = "Requirements & Crafting" })
+local RelicNameLbl    = RelRight:Label({ Text = "Relic: ..." })
+local RelicIcon       = RelRight:Image({ Image = "", Size = 62 })
+local RelicMissingLbl = RelRight:Label({ Text = "Missing: ..." })
+
+local ALL_RELICS = {}
+local RELIC_NAMES = { "★ Smart: Best Craftable" }
+local RELIC_BY_NAME = {}
+do
+	local ok1, ad1 = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("AccessoryData")) end)
+	local ok2, ad2 = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("AccessoryData2")) end)
+	if ok1 and ad1 and ad1.Accessories then
+		for _, r in ipairs(ad1.Accessories) do
+			table.insert(ALL_RELICS, { data = r, tier = 1 })
+		end
+	end
+	if ok2 and ad2 and ad2.Accessories then
+		for _, r in ipairs(ad2.Accessories) do
+			table.insert(ALL_RELICS, { data = r, tier = 2 })
+		end
+	end
+	for _, entry in ipairs(ALL_RELICS) do
+		local lbl = string.format("[T%d] %s", entry.tier, tostring(entry.data.name or entry.data.id))
+		table.insert(RELIC_NAMES, lbl)
+		RELIC_BY_NAME[lbl] = entry
+	end
+end
+
+local SmartRelicMode = true
+local SelectedRelicEntry = ALL_RELICS[1]
+
+local function scoreRelic(entry)
+	local eff = entry and entry.data and entry.data.effects or {}
+	return (tonumber(eff.luckBonus) or 0)
+		+ ((tonumber(eff.borderLuckMult) or 1) - 1) * 50
+		+ (1 - (tonumber(eff.rollCdMult) or 1)) * 40
+		+ ((entry.tier or 1) * 5)
+end
+
+local function checkRelicReqs(entry)
+	local r = entry.data
+	local reqs = r.requirements or {}
+	if #reqs == 0 then return false, 999999, {} end
+	local okC, CardData = pcall(function() return require(ReplicatedStorage.ModuleScripts.CardData) end)
+	local lines = {}
+	local totalMissing = 0
+	for _, req in ipairs(reqs) do
+		local need = tonumber(req.amount) or 1
+		local have = 0
+		local itemLabel = tostring(req.cardId or req.itemId or "?")
+		if req.cardId then
+			local cInfo = okC and CardData and CardData.ById and CardData.ById[req.cardId]
+			itemLabel = cInfo and cInfo.name or req.cardId
+			local okCnt, cnt = invokeRemote("RequestCardCount", req.cardId, req.borderLevel or 1)
+			if okCnt and type(cnt) == "number" then have = cnt end
+		elseif req.itemId then
+			have = tonumber(OwnedItemsCache[req.itemId]) or 0
+		end
+		local miss = math.max(0, need - have)
+		totalMissing += miss
+		if miss > 0 then
+			table.insert(lines, string.format("• %s: %d/%d (Need %d)", itemLabel, have, need, miss))
+		else
+			table.insert(lines, string.format("• %s: %d/%d ✓", itemLabel, have, need))
+		end
+	end
+	return (totalMissing == 0), totalMissing, lines
+end
+
+local function pickBestCraftableRelic()
+	fireRemote("RequestItemSync")
+	task.wait(0.2)
+	local bestReady, bestReadyScore = nil, -1
+	local bestAny, bestAnyScore = ALL_RELICS[1], -1
+	for _, entry in ipairs(ALL_RELICS) do
+		local reqs = entry.data.requirements or {}
+		if #reqs > 0 then
+			local sc = scoreRelic(entry)
+			local ready = checkRelicReqs(entry)
+			if ready and sc > bestReadyScore then
+				bestReady = entry
+				bestReadyScore = sc
+			end
+			if sc > bestAnyScore then
+				bestAny = entry
+				bestAnyScore = sc
+			end
+		end
+	end
+	return bestReady or bestAny, (bestReady ~= nil)
+end
+
+local function inspectRelic(entry)
+	local isReadyPick = false
+	if SmartRelicMode then
+		entry, isReadyPick = pickBestCraftableRelic()
+		SelectedRelicEntry = entry
+	end
+	if not entry then return end
+	local r = entry.data
+	local displayTitle = string.format("[T%d] %s", entry.tier, tostring(r.name or r.id))
+	if RelicNameLbl and RelicNameLbl.UpdateName then
+		if SmartRelicMode then
+			RelicNameLbl:UpdateName((isReadyPick and "★ Best Ready: " or "★ Best Target: ") .. displayTitle)
+		else
+			RelicNameLbl:UpdateName("Relic: " .. displayTitle)
+		end
+	end
+	if RelicIcon and RelicIcon.SetImage then
+		RelicIcon:SetImage(r.image or "")
+	end
+	local eff = r.effects or {}
+	local statsStr = string.format("Luck: +%s | Border: %sx | Roll CD: %sx",
+		tostring(eff.luckBonus or 0), tostring(eff.borderLuckMult or 1), tostring(eff.rollCdMult or 1))
+	RelicStatsLbl:UpdateName(statsStr)
+
+	local reqs = r.requirements or {}
+	if #reqs == 0 then
+		RelicMissingLbl:UpdateName(r.raidShopOnly and "Source: Raid Shop Only" or "No crafting requirements")
+		return
+	end
+
+	local _, _, lines = checkRelicReqs(entry)
+	RelicMissingLbl:UpdateName(table.concat(lines, "\n"))
+end
+
+if #RELIC_NAMES > 0 then
+	RelLeft:Dropdown({
+		Name = "Select Relic",
+		Options = RELIC_NAMES,
+		Default = 1,
+		Required = true,
+		Callback = function(v)
+			if v == "★ Smart: Best Craftable" then
+				SmartRelicMode = true
+			else
+				SmartRelicMode = false
+				SelectedRelicEntry = RELIC_BY_NAME[v]
+			end
+			task.spawn(inspectRelic, SelectedRelicEntry)
+		end,
+	})
+end
+
+RelLeft:Button({
+	Name = "Refresh Requirements",
+	Callback = function()
+		fireRemote("RequestItemSync")
+		task.wait(0.25)
+		inspectRelic(SelectedRelicEntry)
+	end,
+})
+
+RelLeft:Button({
+	Name = "Craft & Equip Relic",
+	Callback = function()
+		task.spawn(function()
+			if SmartRelicMode then
+				SelectedRelicEntry = pickBestCraftableRelic()
+			end
+			if not SelectedRelicEntry then return end
+			local rem = (SelectedRelicEntry.tier == 2) and "BuyAccessory2" or "BuyAccessory"
+			fireRemote(rem, SelectedRelicEntry.data.id)
+			task.wait(0.35)
+			fireRemote("EquipAccessory", SelectedRelicEntry.data.id)
+			task.wait(0.2)
+			inspectRelic(SelectedRelicEntry)
+		end)
+	end,
+})
+
+RelLeft:Button({
+	Name = "Equip Selected Relic",
+	Callback = function()
+		if SelectedRelicEntry then
+			fireRemote("EquipAccessory", SelectedRelicEntry.data.id)
+		end
+	end,
+})
+
+RelRight:Button({
+	Name = "Auto Craft All Ready Relics",
+	Callback = function()
+		for _, entry in ipairs(ALL_RELICS) do
+			if entry.data.requirements and #entry.data.requirements > 0 then
+				local rem = (entry.tier == 2) and "BuyAccessory2" or "BuyAccessory"
+				fireRemote(rem, entry.data.id)
+				task.wait(0.15)
+			end
+		end
+		inspectRelic(SelectedRelicEntry)
+	end,
+})
+
+task.delay(1.5, function() inspectRelic(SelectedRelicEntry) end)
+
+-- ==================== 3. RAIDS, BOSSES & DUNGEONS TAB ====================
+local RaidAutoSec  = RaidsTab:Section({ Side = "Left" })
+local RaidSetupSec = RaidsTab:Section({ Side = "Left" })
+local WorldBossSec = RaidsTab:Section({ Side = "Right" })
+local DungeonSec   = RaidsTab:Section({ Side = "Right" })
+
+RaidAutoSec:Header({ Name = "Auto Raid" })
+local RaidStatusLabel = RaidAutoSec:Label({ Text = "Status: Ready" })
+
+local RAIDS_LIST = {
+	{ id = "soul_king", worldId = "RaidWorld",          label = "Soul King Raid" },
+	{ id = "beerus",    worldId = "RaidWorld_Beerus",   label = "Destroyer Cat (Beerus)" },
+	{ id = "reid",      worldId = "RaidWorld_Reid",     label = "Chopstick Saint (Reid)" },
+	{ id = "meliodas",  worldId = "RaidWorld_Meliodas", label = "Wrath Sin (Meliodas)" },
+	{ id = "guts",      worldId = "RaidWorld_Guts",     label = "Hundred Man Army (Guts)" },
+}
+local SelectedRaids = { soul_king = true, beerus = true, reid = true, meliodas = true, guts = true }
+local SelectedRaidDiff = "nightmare"
+
+local raidLabels = {}
+for _, r in ipairs(RAIDS_LIST) do table.insert(raidLabels, r.label) end
+
+ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
+	Name = "Auto Raid",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoRaid = on
+		if not on then
+			if TowerPausedByRaid then
+				TowerPausedByRaid = false
+				TowerPaused = false
+			end
+			RaidStatusLabel:UpdateName("Auto Raid: Stopped")
+			return
+		end
+		yieldSlotFor("AutoRaid")
+		task.spawn(function()
+			local raidProgCache = {}
+			local rRaidProg = getRemote("RaidProgress")
+			local progConn = rRaidProg and rRaidProg:IsA("RemoteEvent") and rRaidProg.OnClientEvent:Connect(function(data)
+				if type(data) == "table" and data.raid == true and data.raidId then
+					raidProgCache[data.raidId] = data
+				end
+			end)
+			local function getRaidInfo(raidId)
+				raidProgCache[raidId] = nil
+				fireRemote("RequestRaidProgress", raidId)
+				local t0 = os.clock()
+				while Flags.AutoRaid and not raidProgCache[raidId] and (os.clock() - t0) < 0.8 do task.wait(0.05) end
+				return raidProgCache[raidId]
+			end
+			local function isRaidDone(info, raidId)
+				return info and info.completed == true and (info.completedRaidId == nil or info.completedRaidId == raidId)
+			end
+			local function pickBestUnlockedDiff(info, pref)
+				if not info or type(info.unlocked) ~= "table" or info.unlocked[pref] == true then return pref end
+				for _, d in ipairs({ "nightmare", "hard", "normal" }) do
+					if info.unlocked[d] == true then return d end
+				end
+				return "normal"
+			end
+
+			while Flags.AutoRaid do
+				local rs = ReplicatedStorage:FindFirstChild("RaidStatus")
+				local isOpen = rs and rs:GetAttribute("IsOpen") == true
+				if rs and not isOpen then
+					if TowerPausedByRaid then
+						TowerPausedByRaid = false
+						TowerPaused = false
+					end
+					local changesAt = tonumber(rs:GetAttribute("ChangesAt"))
+					local rem = changesAt and math.max(0, math.floor(changesAt - os.time())) or 5
+					RaidStatusLabel:UpdateName("Raid Closed • Opens in " .. rem .. "s")
+					task.wait(1)
+				else
+					local didAny = false
+					for _, raid in ipairs(RAIDS_LIST) do
+						if not Flags.AutoRaid then break end
+						if SelectedRaids[raid.id] and ((not rs) or rs:GetAttribute("Ready_" .. raid.id) ~= false) then
+							local info = getRaidInfo(raid.id)
+							if not isRaidDone(info, raid.id) then
+								didAny = true
+								if Flags.AutoPauseCastleForRaid and Flags.AutoTower and not TowerPausedByRaid then
+									TowerPausedByRaid = true
+									pauseInfinityCastle()
+									task.wait(1.0)
+								end
+								RaidStatusLabel:UpdateName("Entering: " .. raid.label)
+								fireRemote("TeleportToWorld", raid.worldId)
+								task.wait(1.6)
+								if not teleportNearNpc("raid_" .. raid.id, 3.5) then teleportNearNpc(raid.id, 2.0) end
+								task.wait(0.2)
+
+								info = getRaidInfo(raid.id)
+								local diff = pickBestUnlockedDiff(info, SelectedRaidDiff)
+								if not (info and info.locked) then
+									if not info or info.difficulty ~= diff then
+										fireRemote("SetRaidDifficulty", diff, raid.id)
+									end
+									if info and info.canScale == true and info.scaled ~= (Flags.RaidScaled == true) then
+										fireRemote("SetRaidScaled", Flags.RaidScaled == true, raid.id)
+									end
+									task.wait(0.15)
+								else
+									diff = (info and info.difficulty) or diff
+								end
+
+								local attempts = 0
+								while Flags.AutoRaid and attempts < 12 do
+									attempts += 1
+									info = getRaidInfo(raid.id)
+									if isRaidDone(info, raid.id) then break end
+									local curPhase = tonumber(info and (info.phase or info.phaseIndex)) or 1
+									local isScaled = info and info.scaled == true
+									RaidStatusLabel:UpdateName(string.format("%s • Phase %d/4 (%s%s)", raid.label, curPhase, tostring((info and info.difficulty) or diff), isScaled and " • 2x" or ""))
+									local seqBefore = BattleSeq
+									fireRemote("StartRaidBattle", raid.id)
+									waitBattleFinish("AutoRaid", seqBefore, 60)
+									task.wait(0.6)
+								end
+							end
+						end
+					end
+					if not didAny then
+						if TowerPausedByRaid then
+							TowerPausedByRaid = false
+							TowerPaused = false
+						end
+						RaidStatusLabel:UpdateName("All selected raids cleared!")
+						task.wait(3)
+					end
+				end
+			end
+			if TowerPausedByRaid then
+				TowerPausedByRaid = false
+				TowerPaused = false
+			end
+			if progConn and progConn.Connected then progConn:Disconnect() end
+		end)
+	end,
+})
+
+RaidAutoSec:Toggle({
+	Name = "Pause Castle",
+	Default = true,
+	Callback = function(on) Flags.AutoPauseCastleForRaid = on end,
+})
+
+RaidSetupSec:Header({ Name = "Raid Setup" })
+RaidSetupSec:Dropdown({
+	Name = "Select Raids",
+	Options = raidLabels,
+	Multi = true,
+	Default = raidLabels,
+	Callback = function(selMap)
+		for _, r in ipairs(RAIDS_LIST) do
+			SelectedRaids[r.id] = (selMap[r.label] == true)
+		end
+	end,
+})
+RaidSetupSec:Dropdown({
+	Name = "Difficulty",
+	Options = { "Normal", "Hard", "Nightmare" },
+	Default = 3,
+	Required = true,
+	Callback = function(v) SelectedRaidDiff = string.lower(v) end,
+})
+RaidSetupSec:Toggle({
+	Name = "Scaled Mode (2x Rewards)",
+	Default = false,
+	Callback = function(on) Flags.RaidScaled = on end,
+})
+
+WorldBossSec:Header({ Name = "World Boss" })
+local function claimWorldBossQuests()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local wbg = pg and pg:FindFirstChild("WorldBossGui")
+	if not wbg then return end
+	for _, d in ipairs(wbg:GetDescendants()) do
+		if d:IsA("TextLabel") and d.Text == "Claim" then
+			local card = d:FindFirstAncestorWhichIsA("Frame")
+			while card and card.Parent and not card.Parent:IsA("ScrollingFrame") do
+				card = card.Parent
+			end
+			if card and card.Name and card.Name ~= "" then
+				fireRemote("WorldBossAction", "claim", card.Name)
+			end
+		end
+	end
+end
+do
+	local rWbSync = getRemote("WorldBossSync")
+	if rWbSync and rWbSync:IsA("RemoteEvent") then
+		table.insert(Connections, rWbSync.OnClientEvent:Connect(function(data)
+			if not Flags.AutoClaimWBQuests or type(data) ~= "table" then return end
+			local function scanTbl(t)
+				for _, v in pairs(t) do
+					if type(v) == "table" then
+						if v.id and v.complete == true and not v.claimed then
+							fireRemote("WorldBossAction", "claim", v.id)
+						else
+							scanTbl(v)
+						end
+					end
+				end
+			end
+			scanTbl(data)
+		end))
+	end
+end
+WorldBossSec:Toggle({
+	Name = "Auto Fight World Boss",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoWorldBoss = on
+		if not on then return end
+		task.spawn(function()
+			while Flags.AutoWorldBoss do
+				local seqBefore = BattleSeq
+				fireRemote("WorldBossAction", "fight")
+				waitBattleFinish("AutoWorldBoss", seqBefore, 60)
+				if Flags.AutoClaimWBQuests then
+					claimWorldBossQuests()
+				end
+				task.wait(1)
+			end
+		end)
+	end,
+})
+WorldBossSec:Toggle({
+	Name = "Auto Claim WB Quests",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoClaimWBQuests = on
+		if not on then return end
+		task.spawn(function()
+			while Flags.AutoClaimWBQuests do
+				claimWorldBossQuests()
+				task.wait(3)
+			end
+		end)
+	end,
+})
+WorldBossSec:Toggle({
+	Name = "Auto Fight Sea Boss",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoSeaBoss = on
+		if not on then return end
+		task.spawn(function()
+			while Flags.AutoSeaBoss do
+				local seqBefore = BattleSeq
+				fireRemote("SeaBossAction", "fight")
+				waitBattleFinish("AutoSeaBoss", seqBefore, 60)
+				task.wait(1)
+			end
+		end)
+	end,
+})
+
+DungeonSec:Header({ Name = "Dungeon" })
+local SelectedDungeon = "marine"
+DungeonSec:Dropdown({
+	Name = "Dungeon",
+	Options = { "Marine Dungeon", "Humans & Gods Dungeon" },
+	Default = 1,
+	Required = true,
+	Callback = function(val) SelectedDungeon = (val == "Marine Dungeon") and "marine" or "ragnarok" end,
+})
+DungeonSec:Toggle({
+	Name = "Auto Dungeon",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoDungeon = on
+		if not on then
+			fireRemote("DungeonAction", "ToggleAFK", { enabled = false })
+			return
+		end
+		task.spawn(function()
+			fireRemote("DungeonAction", "SelectDungeon", { id = SelectedDungeon })
+			task.wait(0.35)
+			fireRemote("DungeonAction", "Teleport", {})
+			task.wait(1.5)
+			fireRemote("DungeonAction", "ToggleAFK", { enabled = true })
+			while Flags.AutoDungeon do
+				if not InBattle then
+					local seqBefore = BattleSeq
+					fireRemote("DungeonAction", "Fight", {})
+					waitBattleFinish("AutoDungeon", seqBefore, 35)
+				end
+				task.wait(0.6)
+			end
+		end)
+	end,
+})
+
+local QLeft  = QuestsTab:Section({ Side = "Left" })
+local QRight = QuestsTab:Section({ Side = "Right" })
+local PLeft  = PotionsTab:Section({ Side = "Left" })
+local PRight = PotionsTab:Section({ Side = "Right" })
+
+QLeft:Header({ Name = "Quests & Rewards" })
+local OpStatus = QLeft:Label({ Text = "Ready" })
+
+QLeft:Toggle({
+	Name = "Auto Claim Quests (Smart No-Spam)",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoClaimLoop = on
+		if not on then return end
+		task.spawn(function()
+			local claimedDailySession = false
+			local claimedGroupSession = false
+			while Flags.AutoClaimLoop do
+				-- 1. Claim Daily & Group only once per session (no chat spam!)
+				if not claimedDailySession then
+					fireRemote("ClaimDailyReward")
+					claimedDailySession = true
+				end
+				if not claimedGroupSession then
+					invokeRemote("ClaimLikeGroupReward")
+					claimedGroupSession = true
+				end
+
+				-- 2. Only fire ClaimQuest if QuestGui shows a ready unclaimed quest
+				local pg = LocalPlayer:FindFirstChild("PlayerGui")
+				local qf = pg and pg:FindFirstChild("QuestGui") and pg.QuestGui:FindFirstChild("QuestFrame")
+				if qf then
+					for i = 1, 4 do
+						local row = qf:FindFirstChild("QuestRow" .. i)
+						if row then
+							local st = row:FindFirstChild("StatusLabel", true)
+							local btn = row:FindFirstChild("ClaimButton", true)
+							local stTxt = st and string.lower(st.Text or "") or ""
+							if btn and btn.Visible and not string.find(stTxt, "claimed", 1, true) then
+								fireRemote("ClaimQuest")
+								break
+							end
+						end
+					end
+				end
+
+				-- 3. Check ClaimBadge / notification dots before firing Periodic / Achievements / Index
+				local sb = pg and pg:FindFirstChild("SidebarGui")
+				local achBtn = sb and sb:FindFirstChild("AchievementsBtn", true)
+				local hasAchDot = achBtn and (achBtn:FindFirstChild("NewBadge", true) or achBtn:FindFirstChild("Badge", true))
+				if hasAchDot and hasAchDot.Visible then
+					fireRemote("ClaimAchievement", "*all")
+				end
+				fireRemote("ClaimPeriodicQuest")
+				fireRemote("ClaimIndexReward")
+				fireRemote("ClaimObbyBoost")
+				task.wait(25)
+			end
+		end)
+	end,
+})
+
+QLeft:Toggle({
+	Name = "Auto Claim Achievements (On Finish)",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoClaimAch = on
+		if not on then return end
+		task.spawn(function()
+			local rSyncAch = getRemote("SyncAchievements")
+			local achConn
+			if rSyncAch and rSyncAch:IsA("RemoteEvent") then
+				achConn = rSyncAch.OnClientEvent:Connect(function(data)
+					if not Flags.AutoClaimAch or type(data) ~= "table" then return end
+					local pg = LocalPlayer:FindFirstChild("PlayerGui")
+					local sb = pg and pg:FindFirstChild("SidebarGui")
+					local btn = sb and sb:FindFirstChild("AchievementsBtn", true)
+					local dot = btn and (btn:FindFirstChild("NewBadge", true) or btn:FindFirstChild("Badge", true))
+					if dot and dot.Visible then
+						fireRemote("ClaimAchievement", "*all")
+					end
+				end)
+			end
+			while Flags.AutoClaimAch do
+				local pg = LocalPlayer:FindFirstChild("PlayerGui")
+				local sb = pg and pg:FindFirstChild("SidebarGui")
+				local btn = sb and sb:FindFirstChild("AchievementsBtn", true)
+				local dot = btn and (btn:FindFirstChild("NewBadge", true) or btn:FindFirstChild("Badge", true))
+				if dot and dot.Visible then
+					fireRemote("ClaimAchievement", "*all")
+					OpStatus:UpdateName("Claimed completed achievements!")
+				end
+				fireRemote("RequestAchievements")
+				task.wait(15)
+			end
+			if achConn and achConn.Connected then achConn:Disconnect() end
+		end)
+	end,
+})
+
+QRight:Header({ Name = "Christmas Bakery & Events" })
+local SelectedBakeryRecipe = "auto"
+local BAKERY_MAP = {
+	["Auto Best"] = "auto", ["Sugar Cookies"] = "sugar", ["Candy Cane"] = "cane",
+	["Chocolate Chip"] = "choc", ["Gingerbread"] = "ginger", ["Snowflake"] = "snowflake",
+}
+QRight:Dropdown({
+	Name = "Bakery Recipe",
+	Options = { "Auto Best", "Sugar Cookies", "Candy Cane", "Chocolate Chip", "Gingerbread", "Snowflake" },
+	Default = 1,
+	Required = true,
+	Callback = function(v) SelectedBakeryRecipe = BAKERY_MAP[v] or "auto" end,
+})
+
+QRight:Toggle({
+	Name = "Auto Christmas Bakery (Full)",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoBakery = on
+		if not on then OpStatus:UpdateName("Auto Bakery: Stopped") return end
+		task.spawn(function()
+			local okCB, ChristmasBakeryData = pcall(function()
+				return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ChristmasBakeryData"))
+			end)
+			if not (okCB and type(ChristmasBakeryData) == "table") then return end
+			local function getBakeryState()
+				local r = getRemote("ChristmasBakeryAction")
+				if not (r and r:IsA("RemoteFunction")) then return nil end
+				local ok, a, b, c, d = pcall(function() return r:InvokeServer("state") end)
+				if not ok then return nil end
+				for _, v in ipairs({ a, b, c, d }) do
+					if type(v) == "table" and v.loaded then return v end
+				end
+				return nil
+			end
+			while Flags.AutoBakery do
+				local st = getBakeryState()
+				if st then
+					if type(st.ready) == "table" and next(st.ready) ~= nil then
+						invokeRemote("ChristmasBakeryAction", "collect")
+						task.wait(0.25)
+					end
+					if type(st.upgrade) == "table" and st.upgrade.ready == true then
+						invokeRemote("ChristmasBakeryAction", "upgrade")
+						task.wait(0.25)
+					end
+					for _, q in ipairs(st.quests or {}) do
+						if q and q.slot and (tonumber(q.progress) or 0) >= (tonumber(q.goal) or 1) then
+							invokeRemote("ChristmasBakeryAction", "quest", q.slot)
+							task.wait(0.2)
+						end
+					end
+					local ovenLv = math.max(1, tonumber(st.ovenLevel) or 1)
+					local ovenInfo = ChristmasBakeryData.ovenLevel(ovenLv)
+					local freeSlots = (ovenInfo and ovenInfo.queue or 0) - (tonumber(st.queued) or 0)
+					if freeSlots > 0 then
+						local costMult = ovenInfo and ovenInfo.costMult or 1
+						for i = #ChristmasBakeryData.Recipes, 1, -1 do
+							local rec = ChristmasBakeryData.Recipes[i]
+							if rec and (SelectedBakeryRecipe == "auto" or rec.id == SelectedBakeryRecipe)
+								and ChristmasBakeryData.recipeUsable(rec, st.ovenLevel, st.recipes) then
+								local maxAfford = math.huge
+								for itemId, req in pairs(rec.cost or {}) do
+									local have = (type(st.items) == "table" and tonumber(st.items[itemId])) or 0
+									maxAfford = math.min(maxAfford, math.floor((have + 1e-9) / (req * costMult)))
+								end
+								local batches = math.min(freeSlots, maxAfford)
+								if batches >= 1 and batches < math.huge then
+									invokeRemote("ChristmasBakeryAction", "bake", rec.id, batches)
+									OpStatus:UpdateName("Baked " .. batches .. "x " .. rec.id)
+									task.wait(0.25)
+									break
+								end
+							end
+						end
+					end
+					for _, rec in ipairs(ChristmasBakeryData.Recipes or {}) do
+						local cnt = (type(st.items) == "table" and tonumber(st.items[rec.cookie])) or 0
+						if cnt >= (ChristmasBakeryData.CookiesPerBatch or 1) then
+							invokeRemote("ChristmasBakeryAction", "give", rec.id, "all")
+							task.wait(0.2)
+						end
+					end
+					OpStatus:UpdateName(string.format("Bakery Lv%d | Q: %d/%d", ovenLv, tonumber(st.queued) or 0, ovenInfo and ovenInfo.queue or 0))
+				end
+				task.wait(3)
+			end
+		end)
+	end,
+})
+
+QLeft:Button({
+	Name = "Expeditions: Claim & Redeploy All",
+	Callback = function()
+		fireRemote("ExpeditionAction", "claimAll")
+		task.wait(0.2)
+		fireRemote("ExpeditionAction", "redeployAll")
+		OpStatus:UpdateName("Expeditions redeployed!")
+	end,
+})
+
+QLeft:Button({
+	Name = "Claim Christmas Calendar (1-25)",
+	Callback = function()
+		for day = 1, 25 do invokeRemote("ClaimChristmasDay", day); task.wait(0.08) end
+		OpStatus:UpdateName("Calendar checked!")
+	end,
+})
+
+QLeft:Button({
+	Name = "Redeem ALL Game Codes",
+	Callback = function()
+		local ok, CodeData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("CodeData")) end)
+		if ok and type(CodeData) == "table" and type(CodeData.Codes) == "table" then
+			for codeName in pairs(CodeData.Codes) do invokeRemote("RedeemCode", codeName); task.wait(0.12) end
+			OpStatus:UpdateName("All codes redeemed!")
+		end
+	end,
+})
+
+PLeft:Header({ Name = "Smart Potions (1 Each)" })
+
+local POTION_IDS = {
+	"star_potion", "luck_potion_3", "luck_potion_2", "luck_potion_1",
+	"roll_speed_3", "roll_speed_2", "roll_speed_1",
+	"boss_potion", "climber_potion", "corrupted_potion", "neptune_potion",
+	"xmas_luck_potion", "xmas_fortune_potion", "xmas_snowfall_potion", "xmas_gingerbread_potion",
+	"evolution_potion", "event_potion", "hw_luck_potion", "hw_roll_speed_potion",
+}
+
+PLeft:Dropdown({
+	Name = "Select Potions (1 Each)",
+	Options = POTION_IDS,
+	Multi = true,
+	Default = { "star_potion", "luck_potion_3", "roll_speed_3" },
+	Callback = function(selMap) SelectedPotions = selMap end,
+})
+
+local function getActivePotionImages()
+	local activeImgs = {}
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local grid = pg and pg:FindFirstChild("WeatherGui") and pg.WeatherGui:FindFirstChild("PotionIndicator") and pg.WeatherGui.PotionIndicator:FindFirstChild("PotionGrid")
+	if not grid then return activeImgs end
+	for _, child in ipairs(grid:GetChildren()) do
+		if child:IsA("Frame") and string.sub(child.Name, 1, 10) == "PotionSlot" and child.Visible then
+			local img = child:FindFirstChildOfClass("ImageLabel")
+			if img and img.Image ~= "" then
+				activeImgs[img.Image] = true
+			end
+		end
+	end
+	return activeImgs
+end
+
+PLeft:Toggle({
+	Name = "Auto Potions (1 Each, Auto Re-Pop)",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoPopPotions = on
+		if not on then return end
+		task.spawn(function()
+			local okI, ItemData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ItemData")) end)
+			local byId = (okI and type(ItemData) == "table" and ItemData.ById) or {}
+			while Flags.AutoPopPotions do
+				local activeImgs = getActivePotionImages()
+				local usedAny = false
+				for _, id in ipairs(POTION_IDS) do
+					if not Flags.AutoPopPotions then break end
+					if SelectedPotions[id] then
+						local info = byId[id]
+						local img = info and info.image
+						if not (img and activeImgs[img]) then
+							fireRemote("UseItem", id, 1)
+							OpStatus:UpdateName("Popped 1x: " .. id)
+							usedAny = true
+							task.wait(0.35)
+						end
+					end
+				end
+				task.wait(usedAny and 2.5 or 1.5)
+			end
+		end)
+	end,
+})
+
+RelRight:Header({ Name = "Skill Tree & Sacrifice" })
+local SkillAvailLbl = RelRight:Label({ Text = "Available Skills: Checking..." })
+local SKILL_EFFECTS = {
+	"Luck", "RollSpeed", "BorderChance", "BattleSpeed",
+	"CastleBattleSpeed", "CastleFloorLuck", "RaidDropChance",
+	"RaidStock", "PotionDuration", "KingFragments", "SoulFragments",
+}
+local SelectedSkillEffects = {
+	Luck = true, RollSpeed = true, BorderChance = true,
+	BattleSpeed = true, CastleBattleSpeed = true, RaidDropChance = true,
+}
+RelRight:Dropdown({
+	Name = "Skill Priorities",
+	Options = SKILL_EFFECTS,
+	Multi = true,
+	Default = { "Luck", "RollSpeed", "BorderChance", "BattleSpeed", "CastleBattleSpeed", "RaidDropChance" },
+	Callback = function(selMap) SelectedSkillEffects = selMap end,
+})
+
+local function refreshAvailableSkills(stState)
+	local okS, SkillTreeData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("SkillTreeData")) end)
+	if not (okS and type(SkillTreeData) == "table" and stState and type(stState.owned) == "table") then return end
+	local ptsMain = tonumber(stState.skillPoints) or 0
+	local ptsRaid = tonumber(stState.raidSkillPoints) or 0
+	local names = {}
+	for _, tree in ipairs(SkillTreeData.Trees or {}) do
+		for _, node in ipairs(SkillTreeData.getNodes(tree.id) or {}) do
+			if not node.isCenter and not SkillTreeData.isOwned(stState.owned, tree.id, node.id)
+				and SkillTreeData.isAvailable(stState.owned, tree.id, node.id) then
+				table.insert(names, string.format("%s (%s, %dpt)", tostring(node.effect or node.name), tree.id, tonumber(node.cost) or 1))
+				if #names >= 6 then break end
+			end
+		end
+	end
+	local listTxt = (#names > 0) and table.concat(names, ", ") or "None"
+	SkillAvailLbl:UpdateName(string.format("Pts: %d | RaidPts: %d\nNext: %s", ptsMain, ptsRaid, listTxt))
+end
+
+do
+	local rSyncSt = getRemote("SyncSkillTree")
+	if rSyncSt and rSyncSt:IsA("RemoteEvent") then
+		table.insert(Connections, rSyncSt.OnClientEvent:Connect(function(d)
+			if type(d) == "table" then refreshAvailableSkills(d) end
+		end))
+	end
+	task.delay(2, function() fireRemote("RequestSkillTree") end)
+end
+
+RelRight:Toggle({
+	Name = "Auto Skill Tree (Selected Only)",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoSkillTree = on
+		if not on then return end
+		task.spawn(function()
+			local okS, SkillTreeData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("SkillTreeData")) end)
+			if not (okS and type(SkillTreeData) == "table") then return end
+			local stState = nil
+			local rSyncSt = getRemote("SyncSkillTree")
+			local stConn = rSyncSt and rSyncSt:IsA("RemoteEvent") and rSyncSt.OnClientEvent:Connect(function(d)
+				if type(d) == "table" then stState = d end
+			end)
+			local PRIO = { Luck = 1, BattleSpeed = 2, CastleBattleSpeed = 3, RollSpeed = 4, BorderChance = 5, RaidDropChance = 6 }
+			while Flags.AutoSkillTree do
+				stState = nil
+				fireRemote("RequestSkillTree")
+				local t0 = os.clock()
+				while Flags.AutoSkillTree and not stState and (os.clock() - t0) < 1.2 do task.wait(0.05) end
+				if stState and type(stState.owned) == "table" then
+					refreshAvailableSkills(stState)
+					local bought = false
+					for _, tree in ipairs(SkillTreeData.Trees or {}) do
+						local pts = tonumber(stState[SkillTreeData.pointsFieldFor(tree.id)]) or 0
+						if pts > 0 then
+							local avail = {}
+							for _, node in ipairs(SkillTreeData.getNodes(tree.id) or {}) do
+								if not node.isCenter and not SkillTreeData.isOwned(stState.owned, tree.id, node.id)
+									and SkillTreeData.isAvailable(stState.owned, tree.id, node.id)
+									and (not node.effect or SelectedSkillEffects[node.effect])
+									and (tonumber(node.cost) or 1) <= pts then
+									table.insert(avail, node)
+								end
+							end
+							table.sort(avail, function(a, b)
+								local pa, pb = PRIO[a.effect] or 99, PRIO[b.effect] or 99
+								if pa ~= pb then return pa < pb end
+								return (a.cost or 0) < (b.cost or 0)
+							end)
+							if avail[1] then
+								fireRemote("BuySkillNode", tree.id, avail[1].id)
+								bought = true
+								task.wait(0.35)
+								break
+							end
+						end
+					end
+					if not bought then task.wait(4) end
+				else
+					task.wait(2)
+				end
+			end
+			if stConn and stConn.Connected then stConn:Disconnect() end
+		end)
+	end,
+})
+
+PRight:Header({ Name = "Gifts & Fuse" })
+PRight:Toggle({ Name = "Auto Open WorldBoss Gifts", Default = false, Callback = function(on) Flags.AutoOpenGifts = on; while Flags.AutoOpenGifts do fireRemote("WorldBossAction", "openGift", 1); task.wait(0.25) end end })
+PRight:Toggle({ Name = "Auto Fuse All Cards", Default = false, Callback = function(on) Flags.AutoFuseAll = on; while Flags.AutoFuseAll do fireRemote("FuseCards", "all", nil); task.wait(5) end end })
+QRight:Toggle({ Name = "Auto Pickup Candy", Default = false, Callback = function(on) Flags.AutoPickupCandy = on; while Flags.AutoPickupCandy do fireRemote("PickupCandy"); task.wait(0.8) end end })
+RelRight:Button({ Name = "Open Sacrifice @ Griffith", Callback = function() fireRemote("OpenSacrificeDialog") end })
+
+-- ==================== 5. ACTIVITIES TAB ====================
+local FishSec = ActTab:Section({ Side = "Left" })
+local MineSec = ActTab:Section({ Side = "Left" })
+local DigSec  = ActTab:Section({ Side = "Right" })
+local GearSec = ActTab:Section({ Side = "Right" })
+
+FishSec:Header({ Name = "Fishing" })
+
+local FishState = "idle"
+local FishAutoServer = false
+local FishLastThrowAt = 0
+local FishLastBiteAt = 0
+local FishLastUpdateAt = 0
+local FishLastResultAt = 0
+local FishReelSent = false
+
+local function isInLobby()
+	local npcs = workspace:FindFirstChild("NPCs")
+	return npcs ~= nil and (npcs:FindFirstChild("FishermanNPC") ~= nil or npcs:FindFirstChild("FishingGuideNPC") ~= nil)
+end
+
+local function fishGetState()
+	local ok, a, b, c = invokeRemote("FishingGetState")
+	if not ok then return nil end
+	local st = (type(a) == "table" and a) or (type(c) == "table" and c) or (type(b) == "table" and b)
+	return st
+end
+
+local function fishEnsureRod()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hum) then return false end
+	local rod = char:FindFirstChild("FishingRod")
+	if rod then return true end
+	local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+	rod = bp and bp:FindFirstChild("FishingRod")
+	if rod then
+		hum:EquipTool(rod)
+		task.wait(0.2)
+		return char:FindFirstChild("FishingRod") ~= nil
+	end
+	pcall(function() invokeRemote("FishingShop", "EquipRod", "starter") end)
+	task.wait(0.25)
+	bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+	rod = bp and bp:FindFirstChild("FishingRod")
+	if rod and hum then
+		hum:EquipTool(rod)
+		task.wait(0.2)
+		return char:FindFirstChild("FishingRod") ~= nil
+	end
+	return false
+end
+
+local FISH_ZONE_OPTS = {
+	"Dock (Lobby)",
+	"Coastal Shallows (+0 Luck)",
+	"Coral Reef (+0.05 Luck)",
+	"Deep Blue (+0.10 Luck)",
+	"Abyssal Trench (+0.15 Luck)",
+	"Tempest Sea (+0.20 Luck)",
+	"Golden Shoals (+0.25 Luck)",
+	"Windward Waters (+0.30 Luck)",
+	"Crystal Reach (+0.35 Luck)",
+}
+local FISH_ZONE_DIST = {
+	["Coastal Shallows (+0 Luck)"] = 700,
+	["Coral Reef (+0.05 Luck)"] = 1550,
+	["Deep Blue (+0.10 Luck)"] = 2300,
+	["Abyssal Trench (+0.15 Luck)"] = 3400,
+	["Tempest Sea (+0.20 Luck)"] = 4700,
+	["Golden Shoals (+0.25 Luck)"] = 5800,
+	["Windward Waters (+0.30 Luck)"] = 7100,
+	["Crystal Reach (+0.35 Luck)"] = 8600,
+}
+local SelectedFishZone = "Dock (Lobby)"
+
+local function fishGetSpot()
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hrp and hum) then return nil end
+
+	local okF, FD = pcall(function()
+		return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("FishingData"))
+	end)
+	local center = (okF and FD and FD.ZoneCenter) or Vector3.new(-330, 0, -40350)
+	local waterY = (okF and FD and FD.WaterY) or 6.27
+	local dist = FISH_ZONE_DIST[SelectedFishZone]
+
+	if dist then
+		local plat = workspace:FindFirstChild("SkyBlueFishPlat")
+		if not plat then
+			plat = Instance.new("Part")
+			plat.Name = "SkyBlueFishPlat"
+			plat.Size = Vector3.new(18, 1, 18)
+			plat.Anchored = true
+			plat.CanCollide = true
+			plat.Transparency = 1
+			plat.Parent = workspace
+		end
+		plat.Position = center + Vector3.new(-dist, waterY + 2.2, 0)
+		local standPos = plat.Position + Vector3.new(0, 3.2, 0)
+		return { pos = standPos, castDir = Vector3.new(-1, 0, 0) }
+	end
+
+	local npcs = workspace:FindFirstChild("NPCs")
+	local fisher = npcs and (npcs:FindFirstChild("FishermanNPC") or npcs:FindFirstChild("FishingGuideNPC"))
+	local fp = fisher and (fisher:FindFirstChild("HumanoidRootPart") or fisher.PrimaryPart or fisher:FindFirstChildWhichIsA("BasePart", true))
+	if fp then
+		local dockSpot = fp.Position + Vector3.new(-5, 0, 0)
+		return { pos = dockSpot, castDir = Vector3.new(-1, 0, 0) }
+	end
+
+	return { pos = hrp.Position, castDir = hrp.CFrame.LookVector }
+end
+
+local function fishMoveToSpot()
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hrp and hum) then return nil end
+	local spot = fishGetSpot()
+	if not spot then return nil end
+	if hum.SeatPart then
+		hum.Sit = false
+		task.wait(0.1)
+	end
+	local standPos = spot.pos
+	if (hrp.Position - standPos).Magnitude > 6 then
+		hrp.CFrame = CFrame.lookAt(standPos, standPos + spot.castDir)
+		task.wait(0.25)
+	end
+	return spot.castDir
+end
+
+local function fishDoCast()
+	local castDir = fishMoveToSpot() or Vector3.new(-1, 0, 0)
+	if not fishEnsureRod() then return false end
+	FishReelSent = false
+	FishLastThrowAt = os.clock()
+	FishState = "throwing"
+	fireRemote("FishingThrow", 0.95, castDir)
+	return true
+end
+
+local function fishDoReel()
+	if FishReelSent then return end
+	FishReelSent = true
+	FishState = "resolving"
+	fireRemote("FishingReel", true, math.random(8, 16))
+	task.delay(2.5, function()
+		if Flags.AutoFish and FishState == "resolving" then
+			FishReelSent = false
+			FishState = "idle"
+		end
+	end)
+end
+
+do
+	local rFishUpd = getRemote("FishingUpdate")
+	if rFishUpd and rFishUpd:IsA("RemoteEvent") then
+		table.insert(Connections, rFishUpd.OnClientEvent:Connect(function(kind, a2)
+			FishLastUpdateAt = os.clock()
+			if type(kind) ~= "string" then return end
+			if kind == "Cast" then
+				FishState = "waiting"
+				FishLastThrowAt = os.clock()
+				FishReelSent = false
+			elseif kind == "Catch" or kind == "Escaped" or kind == "Stop" or kind == "Reset" or kind == "Stopped" then
+				FishState = "idle"
+				FishReelSent = false
+				FishLastResultAt = os.clock()
+			elseif kind == "Rejected" then
+				FishLastResultAt = os.clock()
+				if type(a2) == "table" and tostring(a2.message):find("Already") then
+					FishState = "waiting"
+				else
+					FishState = "idle"
+				end
+			end
+		end))
+	end
+end
+
+ToggleRefs.AutoFish = FishSec:Toggle({
+	Name = "Auto Fishing",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoFish = on
+		FishState = "idle"
+		FishReelSent = false
+		if not on then
+			FishAutoServer = false
+			pcall(function() fireRemote("FishingSetAuto", false) end)
+			pcall(function() fireRemote("FishingStop") end)
+			return
+		end
+
+		task.spawn(function()
+			pcall(function() fireRemote("FishingSetAuto", true) end)
+			while Flags.AutoFish do
+				if not isInLobby() then
+					pcall(function() fireRemote("TeleportToWorld", "lobby") end)
+					task.wait(2)
+				else
+					local now = os.clock()
+					local pg = LocalPlayer:FindFirstChild("PlayerGui")
+					local reelBar = pg and pg:FindFirstChild("FishingBar") and pg.FishingBar:FindFirstChild("Reel")
+					local reelVisible = reelBar and reelBar.Visible
+
+					if reelVisible then
+						FishState = "bite"
+						FishLastBiteAt = now
+						if not FishReelSent then
+							FishReelSent = true
+							task.delay(0.85, function()
+								if Flags.AutoFish and reelBar and reelBar.Visible then
+									fireRemote("FishingReel", true, 14)
+								end
+							end)
+						end
+						pcall(function()
+							VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+							task.wait(0.02)
+							VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+						end)
+						task.wait(0.1)
+					else
+						local sinceThrow = now - FishLastThrowAt
+						local sinceResult = now - FishLastResultAt
+						local stuck = (FishState == "throwing" and sinceThrow > 4)
+							or (FishState == "waiting" and sinceThrow > 22)
+							or (FishState == "bite" and (now - FishLastBiteAt) > 6)
+							or (FishState == "resolving" and sinceResult > 5)
+						local canCast = (FishState == "idle") or stuck
+
+						if canCast and sinceThrow > 2.0 and sinceResult > 1.8 then
+							local st = fishGetState()
+							if type(st) == "table" and st.fishing == true then
+								FishState = "waiting"
+							else
+								fishMoveToSpot()
+								fishEnsureRod()
+								pcall(function() fireRemote("FishingSetAuto", true) end)
+								fishDoCast()
+							end
+						end
+						task.wait(0.5)
+					end
+				end
+			end
+
+			pcall(function() fireRemote("FishingSetAuto", false) end)
+			pcall(function() fireRemote("FishingStop") end)
+		end)
+	end,
+})
+
+FishSec:Dropdown({
+	Name = "Fishing Location",
+	Options = FISH_ZONE_OPTS,
+	Default = 1,
+	Required = true,
+	Callback = function(v)
+		SelectedFishZone = v
+		FishState = "idle"
+		FishReelSent = false
+	end,
+})
+
+FishSec:Button({
+	Name = "Teleport to Zone",
+	Callback = function()
+		if not isInLobby() then
+			fireRemote("TeleportToWorld", "lobby")
+			task.wait(1.8)
+		end
+		fishMoveToSpot()
+	end,
+})
+
+DigSec:Header({ Name = "Digging" })
+DigSec:Toggle({
+	Name = "Auto Dig",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoDig = on
+		if not on then fireRemote("DigAction", "Auto", false); fireRemote("DigAction", "Cancel"); return end
+		task.spawn(function()
+			fireRemote("DigAction", "Auto", true)
+			while Flags.AutoDig do
+				local char = LocalPlayer.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
+				if hum and hrp then
+					if not char:FindFirstChild("DigShovel") then
+						local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+						local sh = bp and bp:FindFirstChild("DigShovel")
+						if sh then hum:EquipTool(sh); task.wait(0.2) end
+					end
+					local targetPos = hrp.Position + hrp.CFrame.LookVector * 4 - Vector3.new(0, 3, 0)
+					fireRemote("DigAction", "Start", targetPos)
+					local pg = LocalPlayer:FindFirstChild("PlayerGui")
+					local digProg = pg and pg:FindFirstChild("DigBar") and pg.DigBar:FindFirstChild("DigProgress")
+					if digProg and digProg.Visible then
+						for _ = 1, 8 do
+							if not Flags.AutoDig then break end
+							fireRemote("DigAction")
+							VirtualUser:CaptureController()
+							VirtualUser:ClickButton1(Vector2.new())
+							task.wait(0.05)
+						end
+					end
+				end
+				task.wait(0.35)
+			end
+		end)
+	end,
+})
+
+MineSec:Header({ Name = "Mining" })
+local ORE_TYPES = { "coal", "copper", "iron", "sulphur", "titanium", "sky crystal" }
+local SelectedOres = { coal = true, copper = true, iron = true, sulphur = true, titanium = true, ["sky crystal"] = true }
+
+MineSec:Toggle({
+	Name = "Auto Mine",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoMine = on
+		if not on then fireRemote("MiningAction", "Auto", false); fireRemote("MiningAction", "Stop"); return end
+		task.spawn(function()
+			do
+				local char = LocalPlayer.Character
+				local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+				if not ((char and char:FindFirstChild("Pickaxe")) or (bp and bp:FindFirstChild("Pickaxe"))) then
+					local okM, MiningData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("MiningData")) end)
+					if okM and type(MiningData) == "table" and type(MiningData.Pickaxes) == "table" then
+						for i = #MiningData.Pickaxes, 1, -1 do
+							local pk = MiningData.Pickaxes[i]
+							if pk and pk.id then
+								invokeRemote("MiningShop", "BuyPickaxe", pk.id)
+								local okEq, res = invokeRemote("MiningShop", "EquipPickaxe", pk.id)
+								if okEq and res == true then break end
+							end
+						end
+					end
+				end
+			end
+			local function ensurePickaxeEquipped()
+				local char = LocalPlayer.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if not (char and hum) then return false end
+				if char:FindFirstChild("Pickaxe") then return true end
+				local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+				local pk = bp and bp:FindFirstChild("Pickaxe")
+				if pk then hum:EquipTool(pk); task.wait(0.2); return char:FindFirstChild("Pickaxe") ~= nil end
+				return false
+			end
+			local function findMiningNode()
+				local nodesFolder = workspace:FindFirstChild("Maps") and workspace.Maps:FindFirstChild("CrystalCavern") and workspace.Maps.CrystalCavern:FindFirstChild("MiningNodes")
+				if not nodesFolder then return nil, nil, nil end
+				local bestNode, bestPos, bestVeinId, bestDist = nil, nil, nil, math.huge
+				local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+				local myPos = hrp and hrp.Position
+				for _, node in ipairs(nodesFolder:GetChildren()) do
+					local veinId = node:GetAttribute("VeinId")
+					local oreName = string.lower(node.Name)
+					if veinId and node:GetAttribute("Hidden") ~= true and (SelectedOres[oreName] == true) then
+						local pos = node:IsA("Model") and node:GetPivot().Position or (node:IsA("BasePart") and node.Transparency < 1 and node.Position or nil)
+						if pos then
+							local dist = myPos and (pos - myPos).Magnitude or 0
+							if dist < bestDist then bestDist = dist; bestNode = node; bestPos = pos; bestVeinId = veinId end
+						end
+					end
+				end
+				return bestNode, bestPos, bestVeinId
+			end
+			local hrp0 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			if hrp0 and (hrp0.Position - Vector3.new(6770, 265, -54500)).Magnitude > 1500 then
+				fireRemote("MiningTeleport")
+				task.wait(1.6)
+			end
+			ensurePickaxeEquipped()
+			fireRemote("MiningAction", "Auto", true)
+			while Flags.AutoMine do
+				ensurePickaxeEquipped()
+				local node, nodePos, veinId = findMiningNode()
+				if node and nodePos and veinId then
+					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+					if hrp then
+						if (hrp.Position - nodePos).Magnitude > 8 then
+							hrp.CFrame = CFrame.new(nodePos + Vector3.new(0, 2, 2), nodePos)
+							task.wait(0.25)
+						end
+						fireRemote("MiningAction", "Start", veinId)
+						local t0 = os.clock()
+						local pg = LocalPlayer:FindFirstChild("PlayerGui")
+						local mProg = pg and pg:FindFirstChild("MiningGui") and pg.MiningGui:FindFirstChild("MineProgress", true)
+						while Flags.AutoMine and (os.clock() - t0) < 8 do
+							if node:GetAttribute("Hidden") == true then break end
+							if mProg and not mProg.Visible and (os.clock() - t0) > 1.2 then break end
+							task.wait(0.2)
+						end
+					end
+				else
+					fireRemote("MiningTeleport")
+					task.wait(1.5)
+				end
+				task.wait(0.15)
+			end
+		end)
+	end,
+})
+
+MineSec:Dropdown({
+	Name = "Ore Filter",
+	Options = ORE_TYPES,
+	Multi = true,
+	Default = ORE_TYPES,
+	Callback = function(selMap) SelectedOres = selMap end,
+})
+
+GearSec:Header({ Name = "Gear Upgrades" })
+GearSec:Button({
+	Name = "Buy & Equip Best Rod",
+	Callback = function()
+		local ok, FD = pcall(function() return require(ReplicatedStorage.ModuleScripts.FishingData) end)
+		if ok and FD and FD.Rods then
+			for i = #FD.Rods, 1, -1 do
+				local r = FD.Rods[i]
+				if r and r.id and not r.crafted then
+					invokeRemote("FishingShop", "BuyRod", r.id)
+					local okEq, res = invokeRemote("FishingShop", "EquipRod", r.id)
+					if okEq and res == true then break end
+				end
+			end
+		end
+	end,
+})
+GearSec:Button({
+	Name = "Buy & Equip Best Pickaxe",
+	Callback = function()
+		local ok, MD = pcall(function() return require(ReplicatedStorage.ModuleScripts.MiningData) end)
+		if ok and MD and MD.Pickaxes then
+			for i = #MD.Pickaxes, 1, -1 do
+				local pk = MD.Pickaxes[i]
+				if pk and pk.id then
+					invokeRemote("MiningShop", "BuyPickaxe", pk.id)
+					local okEq, res = invokeRemote("MiningShop", "EquipPickaxe", pk.id)
+					if okEq and res == true then break end
+				end
+			end
+		end
+	end,
+})
+GearSec:Button({
+	Name = "Buy & Equip Best Shovel",
+	Callback = function()
+		local ok, DD = pcall(function() return require(ReplicatedStorage.ModuleScripts.DigData) end)
+		if ok and DD and DD.Shovels then
+			for i = #DD.Shovels, 1, -1 do
+				local sh = DD.Shovels[i]
+				if sh and sh.id then
+					invokeRemote("DigShop", "BuyShovel", sh.id)
+					local okEq, res = invokeRemote("DigShop", "EquipShovel", sh.id)
+					if okEq and res == true then break end
+				end
+			end
+		end
+	end,
+})
+GearSec:Button({
+	Name = "Buy Best Boat & Bait",
+	Callback = function()
+		local ok, FD = pcall(function() return require(ReplicatedStorage.ModuleScripts.FishingData) end)
+		if ok and FD then
+			for i = #(FD.Boats or {}), 1, -1 do
+				local b = FD.Boats[i]
+				if b and b.id and not b.questOnly then
+					local okB, res = invokeRemote("FishingShop", "BuyBoat", b.id)
+					if okB and res == true then break end
+				end
+			end
+			for i = #(FD.Baits or {}), 1, -1 do
+				local bt = FD.Baits[i]
+				if bt and bt.id then
+					invokeRemote("FishingShop", "BuyBait", bt.id)
+					local okEq, res = invokeRemote("FishingShop", "EquipBait", bt.id)
+					if okEq and res == true then break end
+				end
+			end
+		end
+	end,
+})
+
+-- ==================== 6. TELEPORTS TAB ====================
+local TpLeft  = TpTab:Section({ Side = "Left" })
+local TpRight = TpTab:Section({ Side = "Right" })
+
+TpLeft:Header({ Name = "Worlds & Islands" })
+local WORLD_TP_MAP = {
+	["Lobby"] = "lobby", ["1. Namek"] = "FriezaWorld", ["2. Leaf Village"] = "PainWorld",
+	["3. Dressrosa"] = "DoffyWorld", ["4. Shibuya"] = "SukunaWorld", ["5. Soul Society"] = "AizenWorld",
+	["6. Train to Kyoto"] = "MakimaWorld", ["7. Isekai"] = "NewWorld", ["8. Clover Kingdom"] = "BlackCloverWorld",
+	["Infinity Castle"] = "InfinityWorld",
+}
+TpLeft:Dropdown({
+	Name = "Worlds",
+	Options = { "Lobby", "1. Namek", "2. Leaf Village", "3. Dressrosa", "4. Shibuya", "5. Soul Society", "6. Train to Kyoto", "7. Isekai", "8. Clover Kingdom", "Infinity Castle" },
+	Default = 1,
+	Callback = function(v) fireRemote("TeleportToWorld", WORLD_TP_MAP[v] or "lobby") end,
+})
+
+local ISLAND_MAP = {
+	["Abandoned Island"] = "abandoned_island", ["Twin Beaches"] = "twin_beaches",
+	["Windmill Isle"] = "windmill_isle", ["Sky Quarry"] = "sky_quarry",
+}
+TpLeft:Dropdown({
+	Name = "Fishing Islands",
+	Options = { "Abandoned Island", "Twin Beaches", "Windmill Isle", "Sky Quarry" },
+	Default = 4,
+	Callback = function(v)
+		local id = ISLAND_MAP[v]
+		fireRemote("FishingIslandTeleport", id)
+		task.delay(0.5, function()
+			local ok, FD = pcall(function() return require(ReplicatedStorage.ModuleScripts.FishingData) end)
+			if ok and FD and FD.LandmarksById and FD.LandmarksById[id] then
+				local center = FD.landmarkCenter(FD.LandmarksById[id])
+				local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+				if center and hrp then hrp.CFrame = CFrame.new(center + Vector3.new(0, 15, 0)) end
+			end
+		end)
+	end,
+})
+
+TpLeft:Dropdown({
+	Name = "Raids",
+	Options = raidLabels,
+	Default = 1,
+	Callback = function(v)
+		for _, r in ipairs(RAIDS_LIST) do
+			if r.label == v then
+				fireRemote("TeleportToWorld", r.worldId)
+				task.spawn(function() task.wait(1.2); if not teleportNearNpc("raid_" .. r.id, 3.5) then teleportNearNpc(r.id, 2.0) end end)
+				break
+			end
+		end
+	end,
+})
+
+TpRight:Header({ Name = "NPCs" })
+local STORY_NPC_OPTS, STORY_NPC_LOOKUP = {}, {}
+for _, w in ipairs(WORLDS_ORDER) do
+	for _, npc in ipairs(w.npcs) do
+		local lbl = w.name .. " - " .. npc
+		table.insert(STORY_NPC_OPTS, lbl)
+		STORY_NPC_LOOKUP[lbl] = { id = npc, worldId = w.worldId }
+	end
+end
+TpRight:Dropdown({
+	Name = "Story NPCs",
+	Options = STORY_NPC_OPTS,
+	Default = 1,
+	Callback = function(v)
+		local e = STORY_NPC_LOOKUP[v]
+		if e then
+			task.spawn(function()
+				if not teleportNearNpc(e.id, 0.4) then
+					fireRemote("TeleportToWorld", e.worldId)
+					task.wait(1.4)
+					teleportNearNpc(e.id, 3.5)
+				end
+			end)
+		end
+	end,
+})
+
+local UTIL_NPCS = {
+	"FishermanNPC", "FishingGuideNPC", "BoatDealerNPC", "ExpeditionNPC",
+	"DungeonNPC", "EdwardNPC", "HakariNPC", "PetNPC", "SecretSeerNPC",
+	"SkillTreeNPC", "BattleTestDummy", "XmasBakerNPC", "XmasCookieNPC",
+	"XmasSackNPC", "Noblessings", "discordReward",
+}
+TpRight:Dropdown({
+	Name = "Lobby Utility NPCs",
+	Options = UTIL_NPCS,
+	Default = 1,
+	Callback = function(v) task.spawn(function() teleportNearNpc(v, 2.0) end) end,
+})
+
+-- ==================== 7. PLAYER & SETTINGS TAB ====================
+local SetLeft  = SettingsTab:Section({ Side = "Left" })
+local SetRight = SettingsTab:Section({ Side = "Right" })
+
+SetLeft:Header({ Name = "Player & Visuals" })
+SetLeft:Slider({
+	Name = "WalkSpeed",
+	Minimum = 16,
+	Maximum = 120,
+	Default = 16,
+	DisplayMethod = "Round",
+	Callback = function(v)
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hum then hum.WalkSpeed = math.round(v) end
+	end,
+})
+SetLeft:Slider({
+	Name = "JumpPower",
+	Minimum = 50,
+	Maximum = 200,
+	Default = 50,
+	DisplayMethod = "Round",
+	Callback = function(v)
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hum then hum.UseJumpPower = true; hum.JumpPower = math.round(v) end
+	end,
+})
+SetLeft:Toggle({ Name = "Anti-AFK", Default = false, Callback = function(on) Flags.AntiAFK = on end })
+table.insert(Connections, LocalPlayer.Idled:Connect(function()
+	if Flags.AntiAFK then VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end
+end))
+SetLeft:Input({
+	Name = "Redeem Code",
+	Placeholder = "Enter code & Enter",
+	Callback = function(code) if code ~= "" then invokeRemote("RedeemCode", code) end end,
+})
+
+SetLeft:Colorpicker({
+	Name = "UI Theme Color",
+	Default = Color3.fromRGB(SavedState.baseColor[1], SavedState.baseColor[2], SavedState.baseColor[3]),
+	Callback = function(col)
+		Window:SetThemeColor(col)
+		SavedState.baseColor = { math.round(col.R * 255), math.round(col.G * 255), math.round(col.B * 255) }
+		saveConfig()
+	end,
+})
+SetLeft:Slider({
+	Name = "UI Transparency",
+	Minimum = 0,
+	Maximum = 0.80,
+	Default = SavedState.transparency,
+	DisplayMethod = "Hundredths",
+	Callback = function(v)
+		Window:SetTransparency(v)
+		SavedState.transparency = v
+		saveConfig()
+	end,
+})
+SetLeft:Slider({
+	Name = "UI Scale",
+	Minimum = 0.70,
+	Maximum = 1.40,
+	Default = SavedState.uiScale,
+	DisplayMethod = "Hundredths",
+	Callback = function(v)
+		Window:SetScale(v)
+		SavedState.uiScale = v
+		saveConfig()
+	end,
+})
+
+SetRight:Header({ Name = "Slots, Gamepasses & Game Settings" })
+local SlotInfoLabel = SetRight:Label({ Text = "Slots: Detecting..." })
+task.delay(2, function()
+	local gpList = {}
+	if OwnedPasses.vip then table.insert(gpList, "VIP") end
+	if OwnedPasses.dual_battle_slot then table.insert(gpList, "DualSlot") end
+	if OwnedPasses.instant_floor then table.insert(gpList, "InstantFloor") end
+	if OwnedPasses.battle_speed then table.insert(gpList, "+0.5xSpd") end
+	if OwnedPasses.x2_drops then table.insert(gpList, "x2Drops") end
+	if OwnedPasses.plus5_luck then table.insert(gpList, "+5Luck") end
+	local gpTxt = (#gpList > 0) and table.concat(gpList, ", ") or "None"
+	SlotInfoLabel:UpdateName(string.format("Slots: %d | Passes: %s", getMaxBattleSlots(), gpTxt))
+end)
+
+SetRight:Dropdown({
+	Name = "Battle Slots",
+	Options = { "Auto-Detect", "1 Slot", "2 Slots", "3 Slots" },
+	Default = 1,
+	Required = true,
+	Callback = function(v)
+		if v == "1 Slot" then BattleSlotMode = "1"
+		elseif v == "2 Slots" then BattleSlotMode = "2"
+		elseif v == "3 Slots" then BattleSlotMode = "3"
+		else BattleSlotMode = "auto" end
+		SlotInfoLabel:UpdateName("Active Max Slots: " .. tostring(getMaxBattleSlots()))
+	end,
+})
+
+local function isGameAutoHideOn()
+	local sg = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("SettingsGui")
+	local chk = sg and sg:FindFirstChild("AutoHideBattleCheck", true)
+	local tickLbl = chk and chk:FindFirstChild("Tick", true)
+	return (tickLbl and tickLbl.Visible == true) or (LocalPlayer:GetAttribute("WorldBossHideBattle") == true)
+end
+SetRight:Toggle({
+	Name = "Game: Auto Hide Fight",
+	Default = isGameAutoHideOn(),
+	Callback = function(on)
+		Flags.GameAutoHideFight = on
+		LocalPlayer:SetAttribute("WorldBossHideBattle", on)
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		for _, gName in ipairs({ "BattleGui", "BattleGui2" }) do
+			local g = pg and pg:FindFirstChild(gName)
+			if g then
+				for _, fName in ipairs({ "BattleScreen", "FloorScreen" }) do
+					local f = g:FindFirstChild(fName)
+					if f and on then f.Visible = false end
+				end
+			end
+		end
+		local sg = pg and pg:FindFirstChild("SettingsGui")
+		local chk = sg and sg:FindFirstChild("AutoHideBattleCheck", true)
+		local tickLbl = chk and chk:FindFirstChild("Tick", true)
+		if chk and tickLbl and tickLbl.Visible ~= on and firesignal then
+			pcall(firesignal, chk.MouseButton1Click)
+		end
+	end,
+})
+-- Force-disable conflicting in-game settings if enabled or toggled on
+do
+	local CONFLICT_CHECKS = {
+		"PauseInfiniteCheck",
+		"AutoRepeatCheck",
+		"AutoPotionCheck",
+		"AutoPotionRaidCheck",
+	}
+	local function enforceNoConflicts()
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		local sg = pg and pg:FindFirstChild("SettingsGui")
+		if not sg then return end
+		for _, chkName in ipairs(CONFLICT_CHECKS) do
+			local chk = sg:FindFirstChild(chkName, true)
+			local tickLbl = chk and chk:FindFirstChild("Tick", true)
+			if chk and tickLbl then
+				if tickLbl.Visible and firesignal then
+					pcall(firesignal, chk.MouseButton1Click)
+				end
+				if not tickLbl:GetAttribute("SkyBlueGuarded") then
+					tickLbl:SetAttribute("SkyBlueGuarded", true)
+					table.insert(Connections, tickLbl:GetPropertyChangedSignal("Visible"):Connect(function()
+						if tickLbl.Visible and firesignal then
+							task.defer(function()
+								if tickLbl and tickLbl.Visible then
+									pcall(firesignal, chk.MouseButton1Click)
+								end
+							end)
+						end
+					end))
+				end
+			end
+		end
+	end
+	task.delay(1.0, enforceNoConflicts)
+	task.spawn(function()
+		while ScriptAlive do
+			enforceNoConflicts()
+			task.wait(2.0)
+		end
+	end)
+end
+
+SetRight:Toggle({ Name = "Game: Disable Battle VFX", Default = LocalPlayer:GetAttribute("DisableBattleVfx") == true, Callback = function(on) LocalPlayer:SetAttribute("DisableBattleVfx", on) end })
+SetRight:Toggle({ Name = "Game: Disable Weather VFX", Default = LocalPlayer:GetAttribute("DisableWeatherVfx") == true, Callback = function(on) LocalPlayer:SetAttribute("DisableWeatherVfx", on) end })
+SetRight:Toggle({ Name = "Game: Hide Secret Messages", Default = LocalPlayer:GetAttribute("HideSecretMessages") == true, Callback = function(on) LocalPlayer:SetAttribute("HideSecretMessages", on) end })
+SetRight:Toggle({ Name = "Game: Hide Gen Rewards", Default = LocalPlayer:GetAttribute("HideGenRewards") == true, Callback = function(on) LocalPlayer:SetAttribute("HideGenRewards", on) end })
+SetRight:Toggle({ Name = "Game: Hide Angler Messages", Default = LocalPlayer:GetAttribute("HideAnglerMessages") == true, Callback = function(on) LocalPlayer:SetAttribute("HideAnglerMessages", on) end })
+
+SetRight:Header({ Name = "Language & Config" })
+SetRight:Dropdown({
+	Name = "Language / اللغة",
+	Options = { "English", "العربية" },
+	Default = (CurrentLang == "ar") and 2 or 1,
+	Required = true,
+	Callback = function(v)
+		CurrentLang = (v == "العربية") and "ar" or "en"
+		applyLanguage()
+		saveConfig()
+	end,
+})
+SetRight:Toggle({ Name = "Auto Save Config", Default = Flags.AutoSaveConfig, Callback = function(on) Flags.AutoSaveConfig = on; if on then saveConfig() end end })
+SetRight:Toggle({ Name = "Multi-Account Config", Default = Flags.MultiAccountConfig, Callback = function(on) Flags.MultiAccountConfig = on; saveConfig() end })
+SetRight:Toggle({ Name = "Auto Reconnect", Default = Flags.AutoReconnect, Callback = function(on) Flags.AutoReconnect = on; saveConfig() end })
+
+do
+	local reconnecting = false
+	table.insert(Connections, GuiService.ErrorMessageChanged:Connect(function(msg)
+		if msg and msg ~= "" and Flags.AutoReconnect and not reconnecting then
+			reconnecting = true
+			saveConfig()
+			task.wait(1.5)
+			pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+		end
+	end))
+end
+
+SetRight:Button({ Name = "Save Config Now", Callback = saveConfig })
+SetRight:Button({ Name = "Unload UI", Callback = function() Window:Unload() end })
+
+-- ==================== 8. MIC TAB ====================
+local MicLeft  = MicTab:Section({ Side = "Left" })
+local MicRight = MicTab:Section({ Side = "Right" })
+
+MicLeft:Header({ Name = "Server" })
+local MicStatus = MicLeft:Label({ Text = "Server: " .. tostring(game.JobId):sub(1, 12) .. "..." })
+
+MicLeft:Button({
+	Name = "Change Server (Server Hop)",
+	Callback = function()
+		saveConfig()
+		MicStatus:UpdateName("Searching for another server...")
+		local targetId = nil
+		local ok, body = pcall(function()
+			return game:HttpGet("https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100")
+		end)
+		if ok and type(body) == "string" then
+			local okJ, data = pcall(function() return HttpService:JSONDecode(body) end)
+			if okJ and type(data) == "table" and type(data.data) == "table" then
+				local candidates = {}
+				for _, srv in ipairs(data.data) do
+					if type(srv) == "table" and srv.id and srv.id ~= game.JobId and (tonumber(srv.playing) or 0) < (tonumber(srv.maxPlayers) or 999) then
+						table.insert(candidates, srv.id)
+					end
+				end
+				if #candidates > 0 then
+					targetId = candidates[math.random(1, #candidates)]
+				end
+			end
+		end
+		if targetId then
+			MicStatus:UpdateName("Hopping to: " .. tostring(targetId):sub(1, 12) .. "...")
+			pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, targetId, LocalPlayer) end)
+		else
+			MicStatus:UpdateName("Teleporting to new server...")
+			pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+		end
+	end,
+})
+
+MicLeft:Button({
+	Name = "Rejoin Same Server",
+	Callback = function()
+		saveConfig()
+		MicStatus:UpdateName("Rejoining same server...")
+		pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
+	end,
+})
+
+local lastSavedSnap = ""
+task.spawn(function()
+	while ScriptAlive do
+		local active = {}
+		if Flags.AutoTower then
+			if TowerPaused or TowerPausedByRaid then
+				table.insert(active, "Castle (Paused)")
+			else
+				local pg = LocalPlayer:FindFirstChild("PlayerGui")
+				local bg = pg and pg:FindFirstChild("BattleGui")
+				local fl = tonumber(bg and bg:GetAttribute("TowerSavedFloor"))
+				table.insert(active, fl and ("Castle (F" .. fl .. ")") or "Infinity Castle")
+			end
+		end
+		if Flags.AutoFarmOrder then table.insert(active, "Story") end
+		if Flags.AutoRaid then table.insert(active, "Raid") end
+		if Flags.AutoWorldBoss then table.insert(active, "World Boss") end
+		if Flags.AutoSeaBoss then table.insert(active, "Sea Boss") end
+		if Flags.AutoDungeon then table.insert(active, "Dungeon") end
+		if Flags.AutoHardcoreTower then table.insert(active, "Hardcore") end
+		if Flags.AutoHeavensTower then table.insert(active, "Heavens") end
+		if Flags.AutoTicketMacro then table.insert(active, "Ticket Macro") end
+		if Flags.AutoMutationMacro then table.insert(active, "Mutation") end
+		if Flags.AutoPotions then table.insert(active, "Potions") end
+		if Flags.AutoFish then table.insert(active, "Fishing") end
+		if Flags.AutoDig then table.insert(active, "Digging") end
+		if Flags.AutoMine then table.insert(active, "Mining") end
+		if #active > 0 then
+			Window:SetStatus("● " .. table.concat(active, " + "), true)
+		else
+			Window:SetStatus("● Idle", false)
+		end
+		if Flags.AutoSaveConfig then
+			local okE, snap = pcall(function() return HttpService:JSONEncode(Flags) end)
+			if okE and snap ~= lastSavedSnap then
+				lastSavedSnap = snap
+				saveConfig()
+			end
+		end
+		task.wait(0.25)
+	end
+end)
+
+task.delay(0.6, function()
+	for key, tg in pairs(ToggleRefs) do
+		if Flags[key] == true and tg and tg.UpdateState then
+			pcall(function() tg:UpdateState(true) end)
+		end
+	end
+end)
+
+StoryTab:Select()
+applyLanguage()
+Window:Notify({ Title = "SkyBlue Hub", Description = "MacLib UI Loaded! (RightCtrl to toggle)", Lifetime = 4 })
+print("[SkyBlueMacLib] Loaded successfully!")
