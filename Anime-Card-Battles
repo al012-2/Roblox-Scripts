@@ -73,6 +73,8 @@ do
 
 	function MacLib:Window(Settings)
 		local WindowFunctions = {}
+		local uiConns = {}
+		windowState = true
 		acrylicBlur = (Settings.AcrylicBlur ~= nil) and Settings.AcrylicBlur or false
 
 		local macLib = Instance.new("ScreenGui")
@@ -849,12 +851,12 @@ do
 			end
 			topbar.InputBegan:Connect(onStart)
 			moveIcon.InputBegan:Connect(onStart)
-			UserInputService.InputChanged:Connect(function(input)
+			table.insert(uiConns, UserInputService.InputChanged:Connect(function(input)
 				if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 					local delta = input.Position - dragStart
 					base.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 				end
-			end)
+			end))
 		end
 
 		function WindowFunctions:SetThemeColor(color3)
@@ -890,6 +892,9 @@ do
 			if isUnloaded then return end
 			isUnloaded = true
 			if inputConn and inputConn.Connected then inputConn:Disconnect() end
+			for _, c in ipairs(uiConns) do
+				if c and c.Connected then c:Disconnect() end
+			end
 			if onUnloadCallback then pcall(onUnloadCallback) end
 			if macLib and macLib.Parent then macLib:Destroy() end
 		end
@@ -1379,16 +1384,16 @@ do
 								fromX(inp.Position.X)
 							end
 						end)
-						UserInputService.InputEnded:Connect(function(inp)
+						table.insert(uiConns, UserInputService.InputEnded:Connect(function(inp)
 							if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
 								dragging = false
 							end
-						end)
-						UserInputService.InputChanged:Connect(function(inp)
+						end))
+						table.insert(uiConns, UserInputService.InputChanged:Connect(function(inp)
 							if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
 								fromX(inp.Position.X)
 							end
-						end)
+						end))
 
 						function sf:UpdateValue(v) setVal(v, false) end
 						function sf:UpdateName(New) sName.Text = New end
@@ -1846,6 +1851,8 @@ local BATTLE_MODE_KEYS = {
 local ToggleRefs = {}
 
 local function yieldSlotFor(newKey)
+	-- When Priority System is enabled, modes coordinate dynamically without turning off saved toggles!
+	if Flags.EnablePriority then return end
 	local maxSlots = getMaxBattleSlots()
 	local active = {}
 	for _, k in ipairs(BATTLE_MODE_KEYS) do
@@ -1933,54 +1940,149 @@ local isMutationTriggerActive = function() return false end
 local isSeaBossActiveFn = function() return false end
 
 local Window
-local function isPriorityModeDemanding(modeName)
-	if modeName == "Mutation Macro" then
-		return Flags.AutoMutationMacro == true and (isMutationTriggerActive() == true)
-	elseif modeName == "Auto Raid" then
-		return Flags.AutoRaid == true and RaidDemanding == true
-	elseif modeName == "Auto Sea Boss" then
-		return Flags.AutoSeaBoss == true and (isSeaBossActiveFn() == true)
-	elseif modeName == "Auto World Boss" then
-		return Flags.AutoWorldBoss == true and (Window and Window._timerState and Window._timerState.wbOpen == true)
-	elseif modeName == "Auto Dungeon" then
-		return Flags.AutoDungeon == true
-	elseif modeName == "Auto Fishing" then
-		return Flags.AutoFish == true
-	elseif modeName == "Auto Mine" then
-		return Flags.AutoMine == true
-	elseif modeName == "Auto Dig" then
-		return Flags.AutoDig == true
-	elseif modeName == "Auto Infinity Castle" then
-		return Flags.AutoTower == true
-	elseif modeName == "AutoFarmPortal" then
-		return Flags.AutoFarmPortal == true and (Window and Window._portalDemanding == true)
-	elseif modeName == "Story Farm" then
-		return Flags.AutoFarmOrder == true
-	end
-	return false
-end
+local isPriorityModeDemanding
+local getPriorityRank
+local getHigherPriorityBlocker
+do
+	-- Resource metadata:
+	-- move = needs physical character / world teleport / hand tool (only 1 at a time)
+	-- slot = uses a Card Battle slot (up to getMaxBattleSlots() can run simultaneously!)
+	-- castle = controls Infinity Castle state (exclusive)
+	-- exclusive = time-critical macro that pauses lower-priority modes while active
+	local MODE_META = {
+		["Mutation Macro"]       = { move = false, slot = true,   castle = true,  exclusive = true,  defRank = 1 },
+		["Auto Macro Loop"]      = { move = false, slot = true,   castle = true,  exclusive = true,  defRank = 2 },
+		["Auto Raid"]            = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 3 },
+		["Auto Sea Boss"]        = { move = true,  slot = "boss", castle = false, exclusive = false, defRank = 4 },
+		["Auto World Boss"]      = { move = false, slot = true,   castle = false, exclusive = false, defRank = 5 },
+		["AutoFarmPortal"]       = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 6 },
+		["Story Farm"]           = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 7 },
+		["Auto Dungeon"]         = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 8 },
+		["Auto Infinity Castle"] = { move = false, slot = true,   castle = true,  exclusive = false, defRank = 9 },
+		["Hardcore Tower"]       = { move = false, slot = true,   castle = false, exclusive = false, defRank = 10 },
+		["Heavens Tower"]        = { move = false, slot = true,   castle = false, exclusive = false, defRank = 11 },
+		["Auto Fishing"]         = { move = true,  slot = false,  castle = false, exclusive = false, defRank = 12 },
+		["Auto Mine"]            = { move = true,  slot = false,  castle = false, exclusive = false, defRank = 13 },
+		["Auto Dig"]             = { move = true,  slot = false,  castle = false, exclusive = false, defRank = 14 },
+	}
+	local ALL_COORD_MODES = {
+		"Mutation Macro", "Auto Macro Loop", "Auto Raid", "Auto Sea Boss", "Auto World Boss",
+		"AutoFarmPortal", "Story Farm", "Auto Dungeon", "Auto Infinity Castle",
+		"Hardcore Tower", "Heavens Tower", "Auto Fishing", "Auto Mine", "Auto Dig",
+	}
 
-local function getPriorityRank(modeName)
-	for i, m in ipairs(PriorityOrder) do
-		if m == modeName then return i end
+	local function modeUsesSlot(m)
+		local meta = MODE_META[m]
+		if not meta then return false end
+		if meta.slot == "boss" then return isSeaBossActiveFn() == true end
+		return meta.slot == true
 	end
-	return 99
-end
 
-local function getHigherPriorityBlocker(myModeName)
-	if not Flags.EnablePriority then return nil end
-	local myRank = getPriorityRank(myModeName)
-	local limit = math.min(myRank - 1, #PriorityOrder)
-	for r = 1, limit do
-		local m = PriorityOrder[r]
-		if m and m ~= "None" and m ~= myModeName and isPriorityModeDemanding(m) then
-			return m
+	isPriorityModeDemanding = function(modeName)
+		if modeName == "Mutation Macro" then
+			return Flags.AutoMutationMacro == true and (isMutationTriggerActive() == true)
+		elseif modeName == "Auto Macro Loop" then
+			return Flags.AutoTicketMacro == true
+		elseif modeName == "Auto Raid" then
+			return Flags.AutoRaid == true and RaidDemanding == true
+		elseif modeName == "Auto Sea Boss" then
+			return Flags.AutoSeaBoss == true and (isSeaBossActiveFn() == true)
+		elseif modeName == "Auto World Boss" then
+			if Flags.AutoWorldBoss ~= true then return false end
+			if Window and Window._isWorldBossOpen then return Window._isWorldBossOpen() == true end
+			return Window and Window._timerState and Window._timerState.wbOpen == true
+		elseif modeName == "Auto Dungeon" then
+			return Flags.AutoDungeon == true
+		elseif modeName == "Auto Fishing" then
+			return Flags.AutoFish == true
+		elseif modeName == "Auto Mine" then
+			return Flags.AutoMine == true
+		elseif modeName == "Auto Dig" then
+			return Flags.AutoDig == true
+		elseif modeName == "Auto Infinity Castle" then
+			return Flags.AutoTower == true
+		elseif modeName == "Hardcore Tower" then
+			return Flags.AutoHardcoreTower == true
+		elseif modeName == "Heavens Tower" then
+			return Flags.AutoHeavensTower == true
+		elseif modeName == "AutoFarmPortal" then
+			return Flags.AutoFarmPortal == true and (Window and Window._portalDemanding == true)
+		elseif modeName == "Story Farm" then
+			return Flags.AutoFarmOrder == true
 		end
+		return false
 	end
-	return nil
+
+	getPriorityRank = function(modeName)
+		for i, m in ipairs(PriorityOrder) do
+			if m == modeName then return i end
+		end
+		local meta = MODE_META[modeName]
+		return 100 + (meta and meta.defRank or 50)
+	end
+
+	getHigherPriorityBlocker = function(myModeName)
+		local myMeta = MODE_META[myModeName]
+		-- Always yield physical movement while Raid Shop / Relic NPC purchase is running
+		if Window and Window._buyingRaidShop and myMeta and myMeta.move then
+			return "Raid Shop"
+		end
+		-- Always pause Auto Infinity Castle while Ticket/Mutation Macro is actively rolling tickets
+		if myModeName == "Auto Infinity Castle" then
+			if Flags.AutoTicketMacro then return "Auto Macro Loop" end
+			if Flags.AutoMutationMacro and isMutationTriggerActive() then return "Mutation Macro" end
+			if Window and Window._macroRunning then return "Ticket Macro" end
+		end
+		if not Flags.EnablePriority or not myMeta then return nil end
+
+		local myRank = getPriorityRank(myModeName)
+		local myUsesSlot = modeUsesSlot(myModeName)
+		local maxSlots = getMaxBattleSlots()
+		local candidates = {}
+		for _, m in ipairs(ALL_COORD_MODES) do
+			if m ~= myModeName and isPriorityModeDemanding(m) then
+				local r = getPriorityRank(m)
+				if r < myRank then
+					table.insert(candidates, { name = m, rank = r })
+				end
+			end
+		end
+		if #candidates == 0 then return nil end
+		table.sort(candidates, function(a, b) return a.rank < b.rank end)
+
+		local usedHigherSlots = 0
+		local firstSlotBlocker = nil
+		for _, c in ipairs(candidates) do
+			local m = c.name
+			local mMeta = MODE_META[m]
+			if mMeta then
+				if mMeta.exclusive then
+					return m
+				end
+				if myMeta.move and mMeta.move then
+					return m
+				end
+				if myMeta.castle and mMeta.castle then
+					return m
+				end
+				if myModeName == "Auto Infinity Castle" and m == "Auto Raid" and Flags.AutoPauseCastleForRaid then
+					return m
+				end
+				if myUsesSlot and modeUsesSlot(m) then
+					usedHigherSlots += 1
+					if not firstSlotBlocker then firstSlotBlocker = m end
+					if usedHigherSlots >= maxSlots then
+						return firstSlotBlocker
+					end
+				end
+			end
+		end
+		return nil
+	end
 end
 
 local function saveConfig(force)
+	if Window and Window._alive == false then return end
 	if not (writefile and (force or Flags.AutoSaveConfig)) then return end
 	local flagsCopy = {}
 	for k, v in pairs(Flags) do
@@ -2141,34 +2243,71 @@ end
 
 local function waitBattleFinish(flagKey, seqBefore, timeoutSec)
 	local startT = os.clock()
-	while Flags[flagKey] and BattleSeq == seqBefore and not InBattle and (os.clock() - startT) < 2.8 do
+	while Flags[flagKey] and BattleSeq == seqBefore and not (Window and Window._inMainBattle) and (os.clock() - startT) < 2.8 do
 		task.wait(0.1)
 	end
-	if not InBattle and BattleSeq == seqBefore then return false end
-	while Flags[flagKey] and (InBattle or BattleSeq == seqBefore) and (os.clock() - startT) < (timeoutSec or 50) do
-		if not InBattle and LastBattleResult ~= nil then break end
+	if not (Window and Window._inMainBattle) and BattleSeq == seqBefore then return false end
+	while Flags[flagKey] and ((Window and Window._inMainBattle) or BattleSeq == seqBefore) and (os.clock() - startT) < (timeoutSec or 50) do
+		if not (Window and Window._inMainBattle) and LastBattleResult ~= nil then break end
 		task.wait(0.25)
 	end
+	return true
 end
 
 do
-	local rSync = getRemote("SyncInBattle")
-	if rSync and rSync:IsA("RemoteEvent") then
-		table.insert(Connections, rSync.OnClientEvent:Connect(function(state) InBattle = (state == true) end))
+	local slotActive = { [1] = false, [2] = false, [3] = false }
+	local slotIsTower = { [1] = false, [2] = false, [3] = false }
+	local function recomputeBattleStates()
+		local anyB, mainB, towB = false, false, false
+		for s = 1, 3 do
+			if slotActive[s] then
+				anyB = true
+				if slotIsTower[s] then towB = true else mainB = true end
+			end
+		end
+		InBattle = anyB
+		if Window then
+			Window._inMainBattle = mainB
+			Window._inTowerBattle = towB
+		end
 	end
+
 	local rEnd = getRemote("BattleEnd")
 	if rEnd and rEnd:IsA("RemoteEvent") then
-		table.insert(Connections, rEnd.OnClientEvent:Connect(function() InBattle = false; BattleSeq += 1 end))
+		table.insert(Connections, rEnd.OnClientEvent:Connect(function(data)
+			local slot = (type(data) == "table" and tonumber(data.slot)) or 1
+			local isTow = (type(data) == "table" and data.mode == "tower") or (slotIsTower[slot] == true and (type(data) ~= "table" or data.mode == nil))
+			slotActive[slot] = false
+			slotIsTower[slot] = false
+			recomputeBattleStates()
+			if isTow then
+				if Window then Window._towerSeq = (tonumber(Window._towerSeq) or 0) + 1 end
+			else
+				if type(data) == "table" and data.result ~= nil then
+					LastBattleResult = data.result
+				end
+				BattleSeq += 1
+			end
+		end))
 	end
 	local rUpd = getRemote("BattleUpdate")
 	if rUpd and rUpd:IsA("RemoteEvent") then
-		table.insert(Connections, rUpd.OnClientEvent:Connect(function() InBattle = true end))
+		table.insert(Connections, rUpd.OnClientEvent:Connect(function(data)
+			local slot = (type(data) == "table" and tonumber(data.slot)) or 1
+			local isTow = type(data) == "table" and (tonumber(data.towerFloor) ~= nil or data.mode == "tower")
+			slotActive[slot] = true
+			slotIsTower[slot] = isTow
+			recomputeBattleStates()
+		end))
 	end
 	local rNpcRes = getRemote("NPCBattleResult")
 	if rNpcRes and rNpcRes:IsA("RemoteEvent") then
 		table.insert(Connections, rNpcRes.OnClientEvent:Connect(function(data)
 			if type(data) == "table" then LastBattleResult = data.result end
-			InBattle = false
+			for s = 1, 3 do
+				if not slotIsTower[s] then slotActive[s] = false end
+			end
+			recomputeBattleStates()
 			BattleSeq += 1
 		end))
 	end
@@ -2206,13 +2345,39 @@ Window = MacLib:Window({
 	BaseColor = Color3.fromRGB(SavedState.baseColor[1], SavedState.baseColor[2], SavedState.baseColor[3]),
 	BaseTransparency = SavedState.transparency,
 })
+Window._inMainBattle = false
+Window._inTowerBattle = false
+Window._towerSeq = 0
+Window._macroRunning = false
 Window:SetScale(SavedState.uiScale)
 
 Window.onUnloaded(function()
 	Window._alive = false
+	local hadFish = Flags.AutoFish or Flags.AutoSeaBoss
+	local hadDig = Flags.AutoDig
+	local hadMine = Flags.AutoMine
+	local hadDungeon = Flags.AutoDungeon
 	for k in pairs(Flags) do Flags[k] = false end
 	for _, c in ipairs(Connections) do
 		if c and c.Connected then c:Disconnect() end
+	end
+	if hadFish then
+		pcall(function() fireRemote("FishingSetAuto", false) end)
+		pcall(function() fireRemote("FishingStop") end)
+	end
+	if LocalPlayer:GetAttribute("SeaBossAuto") == true then
+		pcall(function() fireRemote("SeaBossAction", "auto") end)
+	end
+	if hadDig then
+		pcall(function() fireRemote("DigAction", "Auto", false) end)
+		pcall(function() fireRemote("DigAction", "Cancel") end)
+	end
+	if hadMine then
+		pcall(function() fireRemote("MiningAction", "Auto", false) end)
+		pcall(function() fireRemote("MiningAction", "Stop") end)
+	end
+	if hadDungeon then
+		pcall(function() fireRemote("DungeonAction", "ToggleAFK", { enabled = false }) end)
 	end
 end)
 do
@@ -2545,8 +2710,18 @@ do
 end
 
 -- Smart Pet Auto-Equip & Best Luck Potions helpers (attached to Window to save local registers)
+Window._isMacroActive = function()
+	if Window._macroRunning or Flags.AutoTicketMacro then return true end
+	if Flags.AutoMutationMacro and isMutationTriggerActive() then return true end
+	return false
+end
+
 Window._petStateCache = { lastCheck = 0, lastEquipCat = nil, lastEquipAt = 0 }
 Window._equipBestPet = function(category, force)
+	-- Never let fishing/mining/digging strip Luck Pet while Ticket/Mutation Macro is actively rolling!
+	if category ~= "luck" and Flags.AutoUsePetLuck and Window._isMacroActive and Window._isMacroActive() then
+		return false
+	end
 	local now = os.clock()
 	local cache = Window._petStateCache
 	if not force and cache.lastEquipCat == category and (now - cache.lastEquipAt) < 4.0 then
@@ -2775,7 +2950,7 @@ end
 
 task.spawn(function()
 	fireRemote("RequestQuests")
-	while true do
+	while Window._alive do
 		local pg = LocalPlayer:FindFirstChild("PlayerGui")
 		local bg = pg and pg:FindFirstChild("BattleGui")
 		local fl = bg and bg:GetAttribute("TowerSavedFloor")
@@ -2934,54 +3109,78 @@ Window._cleanGiveUpTower = function()
 	end)
 end
 
-local function runTicketMacroOnce()
-	-- Wait briefly if another Slot-1 battle is still closing (prevents colliding with Raid/WB/Story)
-	if getMaxBattleSlots() == 1 and InBattle then
+Window._stopTowerIfRunning = function()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local bg = pg and pg:FindFirstChild("BattleGui")
+	local fs = bg and bg:FindFirstChild("FloorScreen")
+	if TowerRunActive or Window._inTowerBattle or (fs and fs.Visible) then
+		TowerRunActive = false
+		Window._cleanGiveUpTower()
+		fireRemote("EndTowerRemote", 1)
 		local tw = os.clock()
-		while InBattle and (os.clock() - tw) < 4.0 do task.wait(0.15) end
+		while Window._inTowerBattle and (os.clock() - tw) < 2.2 do task.wait(0.1) end
+		task.wait(0.35)
 	end
-	local plan = Window._planSmartTickets()
-	local summaryParts = {}
-	local totalFloors = 0
-	local isInstant = false
-	for _, entry in ipairs(plan) do
-		if entry.id == "instant_ticket" then
-			isInstant = true
-			table.insert(summaryParts, "Instant")
-		else
-			table.insert(summaryParts, entry.count .. "x" .. (entry.val > 0 and tostring(entry.val) or entry.id))
-			totalFloors += entry.count * (entry.val or 0)
+end
+
+local function runTicketMacroOnce()
+	if Window._macroRunning then return end
+	Window._macroRunning = true
+	local okM, errM = pcall(function()
+		-- Ensure Infinity Castle is NOT running before using Floor Tickets ("Can't be used while the castle is running")
+		Window._stopTowerIfRunning()
+		-- Wait briefly if another Slot-1 battle is still closing (prevents colliding with Raid/WB/Story)
+		if getMaxBattleSlots() == 1 and Window._inMainBattle then
+			local tw = os.clock()
+			while Window._inMainBattle and (os.clock() - tw) < 4.0 do task.wait(0.15) end
 		end
-	end
-	local summary = #summaryParts > 0 and table.concat(summaryParts, "+") or "already queued"
-	TowerStatus:UpdateName("1/4 Tickets: " .. summary .. (totalFloors > 0 and (" (" .. totalFloors .. ")") or ""))
-	for _, entry in ipairs(plan) do
-		for i = 1, entry.count do
-			fireRemote("UseItem", entry.id, 1, true)
-			if i < entry.count or #plan > 1 then task.wait(0.15) end
+		local plan = Window._planSmartTickets()
+		local summaryParts = {}
+		local totalFloors = 0
+		local isInstant = false
+		for _, entry in ipairs(plan) do
+			if entry.id == "instant_ticket" then
+				isInstant = true
+				table.insert(summaryParts, "Instant")
+			else
+				table.insert(summaryParts, entry.count .. "x" .. (entry.val > 0 and tostring(entry.val) or entry.id))
+				totalFloors += entry.count * (entry.val or 0)
+			end
 		end
-	end
-	if isInstant then
+		local summary = #summaryParts > 0 and table.concat(summaryParts, "+") or "already queued"
+		TowerStatus:UpdateName("1/4 Tickets: " .. summary .. (totalFloors > 0 and (" (" .. totalFloors .. ")") or ""))
+		for _, entry in ipairs(plan) do
+			for i = 1, entry.count do
+				fireRemote("UseItem", entry.id, 1, true)
+				if i < entry.count or #plan > 1 then task.wait(0.15) end
+			end
+		end
+		if isInstant then
+			task.wait(0.8)
+			TowerStatus:UpdateName("Instant Ticket used!")
+			fireRemote("ClaimQuest")
+			return
+		end
+		task.wait(0.6)
+		TowerStatus:UpdateName("2/4 Entering Castle...")
+		local tSeqBefore = tonumber(Window._towerSeq) or 0
+		enterInfinityCastle(Flags.TowerHard)
+		local t0 = os.clock()
+		while not Window._inTowerBattle and (tonumber(Window._towerSeq) or 0) == tSeqBefore and (os.clock() - t0) < 3.5 do task.wait(0.1) end
 		task.wait(0.8)
-		TowerStatus:UpdateName("Instant Ticket used!")
+		TowerStatus:UpdateName("3/4 Give Up...")
+		Window._cleanGiveUpTower()
+		local tg = os.clock()
+		while Window._inTowerBattle and (os.clock() - tg) < 2.5 do task.wait(0.1) end
+		task.wait(1.0)
+		TowerStatus:UpdateName("4/4 Claiming Quests...")
 		fireRemote("ClaimQuest")
-		return
+		TowerStatus:UpdateName("Done Macro (" .. summary .. ")")
+	end)
+	Window._macroRunning = false
+	if not okM then
+		TowerStatus:UpdateName("Macro Err: " .. tostring(errM))
 	end
-	task.wait(0.6)
-	TowerStatus:UpdateName("2/4 Entering Castle...")
-	local seqBefore = BattleSeq
-	enterInfinityCastle(Flags.TowerHard)
-	local t0 = os.clock()
-	while not InBattle and BattleSeq == seqBefore and (os.clock() - t0) < 3.5 do task.wait(0.1) end
-	task.wait(0.8)
-	TowerStatus:UpdateName("3/4 Give Up...")
-	Window._cleanGiveUpTower()
-	local tg = os.clock()
-	while InBattle and (os.clock() - tg) < 2.5 do task.wait(0.1) end
-	task.wait(1.0)
-	TowerStatus:UpdateName("4/4 Claiming Quests...")
-	fireRemote("ClaimQuest")
-	TowerStatus:UpdateName("Done Macro (" .. summary .. ")")
 end
 
 TowerTicketsSec:Header({ Name = "Tickets" })
@@ -3004,16 +3203,19 @@ TowerTicketsSec:Dropdown({
 TowerTicketsSec:Button({
 	Name = "Use Ticket",
 	Callback = function()
-		local plan = Window._planSmartTickets()
-		local parts = {}
-		for _, entry in ipairs(plan) do
-			for i = 1, entry.count do
-				fireRemote("UseItem", entry.id, 1, true)
-				if i < entry.count or #plan > 1 then task.wait(0.15) end
+		task.spawn(function()
+			Window._stopTowerIfRunning()
+			local plan = Window._planSmartTickets()
+			local parts = {}
+			for _, entry in ipairs(plan) do
+				for i = 1, entry.count do
+					fireRemote("UseItem", entry.id, 1, true)
+					if i < entry.count or #plan > 1 then task.wait(0.15) end
+				end
+				table.insert(parts, entry.count .. "x" .. (entry.val > 0 and tostring(entry.val) or entry.id))
 			end
-			table.insert(parts, entry.count .. "x" .. (entry.val > 0 and tostring(entry.val) or entry.id))
-		end
-		TowerStatus:UpdateName(#parts > 0 and ("Used: " .. table.concat(parts, "+")) or "Tickets already queued")
+			TowerStatus:UpdateName(#parts > 0 and ("Used: " .. table.concat(parts, "+")) or "Tickets already queued")
+		end)
 	end,
 })
 
@@ -3206,7 +3408,12 @@ ToggleRefs.AutoTower = TowerCastleSec:Toggle({
 					LastTowerActivity = os.clock()
 					enterInfinityCastle(Flags.TowerHard, true)
 					while Flags.AutoTower and TowerRunActive and not TowerPaused and not TowerPausedByRaid do
-						if getHigherPriorityBlocker("Auto Infinity Castle") then
+						local midBlocker = getHigherPriorityBlocker("Auto Infinity Castle")
+						if midBlocker then
+							if midBlocker ~= "Mutation Macro" and midBlocker ~= "Auto Macro Loop" and midBlocker ~= "Ticket Macro" then
+								fireRemote("SaveTowerFloor")
+								fireRemote("EndTowerRemote", 1)
+							end
 							TowerRunActive = false
 							break
 						end
@@ -3288,12 +3495,14 @@ ToggleRefs.AutoMutationMacro = TowerMutationSec:Toggle({
 		Flags.AutoMutationMacro = on
 		if not on then TowerStatus:UpdateName("Mutation Macro: Stopped") return end
 		task.spawn(function()
-			local okI, ItemData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ItemData")) end)
-			local byId = (okI and type(ItemData) == "table" and ItemData.ById) or {}
+			local lastWeatherPoll = 0
 			while Flags.AutoMutationMacro do
-				local okW, w = invokeRemote("RequestWeatherState")
-				if okW then
-					updateWeatherState(w)
+				if (os.clock() - lastWeatherPoll) >= 4.0 then
+					lastWeatherPoll = os.clock()
+					local okW, w, wRem = invokeRemote("RequestWeatherState")
+					if okW then
+						updateWeatherState(w, wRem)
+					end
 				end
 				local trig, why = isMutationTriggerActive()
 				local blocker = getHigherPriorityBlocker("Mutation Macro")
@@ -3344,12 +3553,17 @@ ToggleRefs.AutoHardcoreTower = TowerOtherSec:Toggle({
 	Callback = function(on)
 		Flags.AutoHardcoreTower = on
 		if not on then return end
+		yieldSlotFor("AutoHardcoreTower")
 		task.spawn(function()
 			while Flags.AutoHardcoreTower do
-				local seqBefore = BattleSeq
-				fireRemote("StartBattle", "infinite_room", { continue = true, tower = "hardcore", slot = 1 })
-				waitBattleFinish("AutoHardcoreTower", seqBefore, 60)
-				task.wait(0.6)
+				if getHigherPriorityBlocker("Hardcore Tower") then
+					task.wait(1.0)
+				else
+					local seqBefore = BattleSeq
+					fireRemote("StartBattle", "infinite_room", { continue = true, tower = "hardcore", slot = 1 })
+					waitBattleFinish("AutoHardcoreTower", seqBefore, 60)
+					task.wait(0.6)
+				end
 			end
 		end)
 	end,
@@ -3360,12 +3574,17 @@ ToggleRefs.AutoHeavensTower = TowerOtherSec:Toggle({
 	Callback = function(on)
 		Flags.AutoHeavensTower = on
 		if not on then return end
+		yieldSlotFor("AutoHeavensTower")
 		task.spawn(function()
 			while Flags.AutoHeavensTower do
-				local seqBefore = BattleSeq
-				fireRemote("StartBattle", "infinite_room", { continue = true, tower = "heavens", slot = 1 })
-				waitBattleFinish("AutoHeavensTower", seqBefore, 60)
-				task.wait(0.6)
+				if getHigherPriorityBlocker("Heavens Tower") then
+					task.wait(1.0)
+				else
+					local seqBefore = BattleSeq
+					fireRemote("StartBattle", "infinite_room", { continue = true, tower = "heavens", slot = 1 })
+					waitBattleFinish("AutoHeavensTower", seqBefore, 60)
+					task.wait(0.6)
+				end
 			end
 		end)
 	end,
@@ -3509,11 +3728,14 @@ do
 		end
 	end
 
+	local forceBanOnce = false
 	do
 		local rHist = getRemote("SyncTowerHistory")
 		if rHist and rHist:IsA("RemoteEvent") then
 			table.insert(Connections, rHist.OnClientEvent:Connect(function(data)
-				applyBanFromHistory(data, Flags.AutoBanCastle == true)
+				local shouldBan = (Flags.AutoBanCastle == true) or forceBanOnce
+				forceBanOnce = false
+				applyBanFromHistory(data, shouldBan)
 			end))
 		end
 	end
@@ -3537,10 +3759,8 @@ do
 				BanLossLbl:UpdateName("Wait: finish battle to edit bans!")
 				return
 			end
-			local prev = Flags.AutoBanCastle
-			Flags.AutoBanCastle = true
+			forceBanOnce = true
 			fireRemote("RequestTowerHistory")
-			task.delay(0.8, function() Flags.AutoBanCastle = prev end)
 		end,
 	})
 
@@ -3606,18 +3826,29 @@ do
 			table.insert(ALL_RELICS, { data = r, tier = 2 })
 		end
 	end
-	if okR and type(rsd) == "table" and type(rsd.Shops) == "table" then
-		for _, shop in pairs(rsd.Shops) do
+	local SHOP_WORLD_MAP = {
+		soul_king = { worldId = "RaidWorld",          npc = "H0Ixx" },
+		meliodas  = { worldId = "RaidWorld_Meliodas", npc = "Elizabeth" },
+		guts      = { worldId = "RaidWorld_Guts",     npc = "Casca" },
+		beerus    = { worldId = "RaidWorld_Beerus",   npc = "Whis" },
+		reid      = { worldId = "RaidWorld_Reid",     npc = "Rem" },
+	}
+	local shopTable = okR and type(rsd) == "table" and (rsd.ShopById or rsd.Shops) or nil
+	if type(shopTable) == "table" then
+		for sKey, shop in pairs(shopTable) do
 			if type(shop) == "table" then
-				local sId = shop.id
-				local sName = shop.name or tostring(sId or "Raid")
+				local sId = tostring(shop.id or sKey)
+				local sName = shop.name or sId
+				local wInfo = SHOP_WORLD_MAP[sId]
 				for _, it in ipairs(shop.items or shop.Items or {}) do
 					if type(it) == "table" and it.accessoryId then
 						RAID_SHOP_BY_ACC[it.accessoryId] = {
 							shopId = sId,
 							shopName = sName,
 							itemId = it.id,
-							price = it.price or {},
+							price = it.price or it.cost or {},
+							worldId = wInfo and wInfo.worldId or nil,
+							npcName = shop.npcName or (wInfo and wInfo.npc) or nil,
 						}
 					end
 				end
@@ -3723,7 +3954,34 @@ local function craftOrBuyRelic(entry)
 	if not entry or not entry.data then return false end
 	local shopInfo = RAID_SHOP_BY_ACC[entry.data.id]
 	if shopInfo then
-		fireRemote("BuyRaidItem", shopInfo.itemId, shopInfo.shopId)
+		local wasBuying = Window._buyingRaidShop
+		Window._buyingRaidShop = true
+		local npcs0 = workspace:FindFirstChild("NPCs")
+		local wasInLobby = npcs0 ~= nil and (npcs0:FindFirstChild("FishermanNPC") ~= nil or npcs0:FindFirstChild("FishingGuideNPC") ~= nil)
+		pcall(function()
+			if shopInfo.worldId then
+				fireRemote("TeleportToWorld", shopInfo.worldId)
+				local t0 = os.clock()
+				local npc = nil
+				while (os.clock() - t0) < 4.5 do
+					local npcs = workspace:FindFirstChild("NPCs")
+					npc = shopInfo.npcName and npcs and npcs:FindFirstChild(shopInfo.npcName)
+					if npc then break end
+					task.wait(0.15)
+				end
+				local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+				if npc and hrp then
+					hrp.CFrame = CFrame.new(npc:GetPivot().Position + Vector3.new(0, 0, 4))
+					task.wait(0.6)
+				end
+			end
+			fireRemote("BuyRaidItem", shopInfo.itemId)
+			task.wait(0.35)
+		end)
+		if wasInLobby and not wasBuying then
+			fireRemote("TeleportToWorld", "lobby")
+		end
+		Window._buyingRaidShop = wasBuying
 		return true
 	elseif entry.data.requirements and #entry.data.requirements > 0 then
 		local rem = (entry.tier == 2) and "BuyAccessory2" or "BuyAccessory"
@@ -4118,25 +4376,45 @@ do
 		end))
 	end
 end
+Window._isWorldBossOpen = function()
+	if Window._timerState and Window._timerState.wbOpen == false then return false end
+	local ms = ReplicatedStorage:FindFirstChild("ModuleScripts")
+	local okWB, WBD = pcall(function() return ms and require(ms:WaitForChild("WorldBossData")) end)
+	if okWB and type(WBD) == "table" and WBD.getCycleState then
+		local okS, wst = pcall(WBD.getCycleState, math.floor(workspace:GetServerTimeNow()))
+		if okS and type(wst) == "table" then
+			return wst.active == true
+		end
+	end
+	return Window._timerState and Window._timerState.wbOpen == true
+end
+
 ToggleRefs.AutoWorldBoss = WorldBossSec:Toggle({
 	Name = "Auto Fight World Boss",
 	Default = false,
 	Callback = function(on)
 		Flags.AutoWorldBoss = on
 		if not on then return end
+		yieldSlotFor("AutoWorldBoss")
 		task.spawn(function()
+			fireRemote("WorldBossAction", "sync")
+			task.wait(0.3)
 			while Flags.AutoWorldBoss do
-				local blocker = getHigherPriorityBlocker("Auto World Boss")
-				if blocker then
-					task.wait(1.0)
+				if not Window._isWorldBossOpen() then
+					task.wait(2.5)
 				else
-					local seqBefore = BattleSeq
-					fireRemote("WorldBossAction", "fight")
-					waitBattleFinish("AutoWorldBoss", seqBefore, 60)
-					if Flags.AutoClaimWBQuests then
-						claimWorldBossQuests()
+					local blocker = getHigherPriorityBlocker("Auto World Boss")
+					if blocker then
+						task.wait(1.0)
+					else
+						local seqBefore = BattleSeq
+						fireRemote("WorldBossAction", "fight")
+						waitBattleFinish("AutoWorldBoss", seqBefore, 60)
+						if Flags.AutoClaimWBQuests then
+							claimWorldBossQuests()
+						end
+						task.wait(1.0)
 					end
-					task.wait(1)
 				end
 			end
 		end)
@@ -4229,6 +4507,16 @@ Window._getSeaBossFishSpot = function()
 	return nil
 end
 
+Window._isOtherMovementBusy = function()
+	if Window._buyingRaidShop then return true end
+	if Flags.AutoRaid and RaidDemanding then return true end
+	if Flags.AutoFarmPortal and Window._portalDemanding then return true end
+	if Flags.AutoFarmOrder or Flags.AutoDungeon or Flags.AutoFish or Flags.AutoMine or Flags.AutoDig then
+		return true
+	end
+	return false
+end
+
 ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 	Name = "Auto Sea Boss (Dagon)",
 	Default = false,
@@ -4244,6 +4532,7 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 			end
 			return
 		end
+		yieldSlotFor("AutoSeaBoss")
 		task.spawn(function()
 			local lastSync = 0
 			local fishingForBoss = false
@@ -4283,8 +4572,15 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 						lastSync = os.clock()
 						fireRemote("SeaBossAction", "sync")
 					end
-					-- Fish right at Dagon's hidden SeaBossZone/Compass spot (with OR without compass!), fallback Crystal Reach
-					if not Flags.AutoFish and Window._fishOneTick then
+					-- While waiting for Dagon, yield physical body if another movement mode (Raid/Story/Portal/Dungeon/Fish/Mine/Dig) is active!
+					if Window._isOtherMovementBusy() then
+						if fishingForBoss and not Flags.AutoFish then
+							fishingForBoss = false
+							pcall(function() fireRemote("FishingSetAuto", false) end)
+							pcall(function() fireRemote("FishingStop") end)
+						end
+						task.wait(1.0)
+					elseif Window._fishOneTick then
 						fishingForBoss = true
 						local hiddenSpot = Window._getSeaBossFishSpot and Window._getSeaBossFishSpot() or nil
 						Window._fishOneTick("Crystal Reach (+0.35 Luck)", hiddenSpot)
@@ -4344,15 +4640,9 @@ ToggleRefs.AutoDungeon = DungeonSec:Toggle({
 			fireRemote("DungeonAction", "ToggleAFK", { enabled = false })
 			return
 		end
+		yieldSlotFor("AutoDungeon")
 		task.spawn(function()
-			local dgPausedPrio = false
-			if not getHigherPriorityBlocker("Auto Dungeon") then
-				fireRemote("DungeonAction", "SelectDungeon", { id = SelectedDungeon })
-				task.wait(0.35)
-				fireRemote("DungeonAction", "Teleport", {})
-				task.wait(1.5)
-				fireRemote("DungeonAction", "ToggleAFK", { enabled = true })
-			end
+			local dgPausedPrio = true
 			while Flags.AutoDungeon do
 				local blocker = getHigherPriorityBlocker("Auto Dungeon")
 				if blocker then
@@ -4370,7 +4660,7 @@ ToggleRefs.AutoDungeon = DungeonSec:Toggle({
 						task.wait(1.5)
 						fireRemote("DungeonAction", "ToggleAFK", { enabled = true })
 					end
-					if not InBattle then
+					if not Window._inMainBattle then
 						local seqBefore = BattleSeq
 						fireRemote("DungeonAction", "Fight", {})
 						waitBattleFinish("AutoDungeon", seqBefore, 35)
@@ -5270,9 +5560,73 @@ ToggleRefs.AutoSkillTree = RelRight:Toggle({
 })
 
 PRight:Header({ Name = "Gifts & Fuse" })
-ToggleRefs.AutoOpenGifts = PRight:Toggle({ Name = "Auto Open WorldBoss Gifts", Default = false, Callback = function(on) Flags.AutoOpenGifts = on; if on then task.spawn(function() while Flags.AutoOpenGifts do fireRemote("WorldBossAction", "openGift", 1); task.wait(0.25) end end) end end })
+ToggleRefs.AutoOpenGifts = PRight:Toggle({
+	Name = "Auto Open WorldBoss Gifts",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoOpenGifts = on
+		if not on then return end
+		task.spawn(function()
+			fireRemote("RequestItemSync")
+			task.wait(0.25)
+			while Flags.AutoOpenGifts do
+				local cnt = tonumber(OwnedItemsCache.christmas_gift) or 0
+				if cnt > 0 then
+					fireRemote("WorldBossAction", "openGift", math.clamp(cnt, 1, 10))
+					task.wait(0.45)
+				else
+					task.wait(2.5)
+				end
+			end
+		end)
+	end,
+})
 ToggleRefs.AutoFuseAll = PRight:Toggle({ Name = "Auto Fuse All Cards", Default = false, Callback = function(on) Flags.AutoFuseAll = on; if on then task.spawn(function() while Flags.AutoFuseAll do fireRemote("FuseCards", "all", nil); task.wait(5) end end) end end })
-ToggleRefs.AutoPickupCandy = QRight:Toggle({ Name = "Auto Pickup Candy", Default = false, Callback = function(on) Flags.AutoPickupCandy = on; if on then task.spawn(function() while Flags.AutoPickupCandy do fireRemote("PickupCandy"); task.wait(0.8) end end) end end })
+ToggleRefs.AutoPickupCandy = QRight:Toggle({
+	Name = "Auto Pickup Candy",
+	Default = false,
+	Callback = function(on)
+		Flags.AutoPickupCandy = on
+		if not on then return end
+		task.spawn(function()
+			local cs = game:GetService("CollectionService")
+			local pickedAt = {}
+			while Flags.AutoPickupCandy do
+				-- Never interrupt active movement modes (Raid/SeaBoss/Story/Portal/Dungeon/Fishing/Mining/Digging)!
+				local busy = Window._isOtherMovementBusy() or (Flags.AutoSeaBoss == true)
+				if busy then
+					task.wait(2.0)
+				else
+					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+					if hrp then
+						local savedCf = hrp.CFrame
+						local moved = false
+						local now = os.clock()
+						for _, m in ipairs(cs:GetTagged("PickupCandy")) do
+							if not Flags.AutoPickupCandy or Window._isOtherMovementBusy() or Flags.AutoSeaBoss then break end
+							local cid = m:GetAttribute("CandyId")
+							if type(cid) == "string" and ((pickedAt[cid] or 0) + 120 < now) then
+								local part = m:FindFirstChildWhichIsA("BasePart", true)
+								if part and part.Transparency < 0.95 then
+									moved = true
+									hrp.CFrame = CFrame.new(part.Position + Vector3.new(0, 2, 0))
+									task.wait(0.18)
+									fireRemote("PickupCandy", cid)
+									pickedAt[cid] = os.clock()
+									task.wait(0.12)
+								end
+							end
+						end
+						if moved and hrp and hrp.Parent then
+							hrp.CFrame = savedCf
+						end
+					end
+					task.wait(3.0)
+				end
+			end
+		end)
+	end,
+})
 RelRight:Button({ Name = "Open Sacrifice @ Griffith", Callback = function() fireRemote("OpenSacrificeDialog") end })
 
 -- ==================== 5. ACTIVITIES TAB ====================
@@ -5556,7 +5910,9 @@ ToggleRefs.AutoFish = FishSec:Toggle({
 
 		task.spawn(function()
 			local fishPausedPrio = false
-			pcall(function() fireRemote("FishingSetAuto", true) end)
+			if not getHigherPriorityBlocker("Auto Fishing") then
+				pcall(function() fireRemote("FishingSetAuto", true) end)
+			end
 			while Flags.AutoFish do
 				local blocker = getHigherPriorityBlocker("Auto Fishing")
 				if blocker then
@@ -5667,8 +6023,8 @@ ToggleRefs.AutoDig = DigSec:Toggle({
 		Flags.AutoDig = on
 		if not on then fireRemote("DigAction", "Auto", false); fireRemote("DigAction", "Cancel"); return end
 		task.spawn(function()
-			local digPausedPrio = false
-			fireRemote("DigAction", "Auto", true)
+			local cs = game:GetService("CollectionService")
+			local digPausedPrio = true
 			while Flags.AutoDig do
 				local blocker = getHigherPriorityBlocker("Auto Dig")
 				if blocker then
@@ -5690,6 +6046,31 @@ ToggleRefs.AutoDig = DigSec:Toggle({
 					local hum = char and char:FindFirstChildOfClass("Humanoid")
 					local hrp = char and char:FindFirstChild("HumanoidRootPart")
 					if hum and hrp then
+						-- Ensure character is on a valid DigZone (Windmill Isle) rather than floating on ocean platform or in another world!
+						local nearestZone, nearestDist = nil, math.huge
+						for _, z in ipairs(cs:GetTagged("DigZone")) do
+							local zp = z:IsA("BasePart") and z.Position or (z:IsA("Model") and z:GetPivot().Position or nil)
+							if zp then
+								local d = (zp - hrp.Position).Magnitude
+								if d < nearestDist then nearestDist = d; nearestZone = zp end
+							end
+						end
+						if not nearestZone or nearestDist > 140 then
+							if not isInLobby() then
+								fireRemote("TeleportToWorld", "lobby")
+								task.wait(1.8)
+							end
+							fireRemote("FishingIslandTeleport", "windmill_isle")
+							task.wait(1.2)
+							for _, z in ipairs(cs:GetTagged("DigZone")) do
+								local zp = z:IsA("BasePart") and z.Position or (z:IsA("Model") and z:GetPivot().Position or nil)
+								if zp then nearestZone = zp; break end
+							end
+							if nearestZone and hrp and hrp.Parent then
+								hrp.CFrame = CFrame.new(nearestZone + Vector3.new(0, 4, 0))
+								task.wait(0.25)
+							end
+						end
 						if not char:FindFirstChild("DigShovel") then
 							local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
 							local sh = bp and bp:FindFirstChild("DigShovel")
@@ -5698,7 +6079,8 @@ ToggleRefs.AutoDig = DigSec:Toggle({
 						local targetPos = hrp.Position + hrp.CFrame.LookVector * 4 - Vector3.new(0, 3, 0)
 						fireRemote("DigAction", "Start", targetPos)
 						local pg = LocalPlayer:FindFirstChild("PlayerGui")
-						local digProg = pg and pg:FindFirstChild("DigBar") and pg.DigBar:FindFirstChild("DigProgress")
+						local digGui = pg and (pg:FindFirstChild("DigGui") or pg:FindFirstChild("DigBar"))
+						local digProg = digGui and digGui:FindFirstChild("DigProgress", true)
 						if digProg and digProg.Visible then
 							for _ = 1, 8 do
 								if not Flags.AutoDig or getHigherPriorityBlocker("Auto Dig") then break end
@@ -5774,14 +6156,7 @@ ToggleRefs.AutoMine = MineSec:Toggle({
 				end
 				return bestNode, bestPos, bestVeinId
 			end
-			local hrp0 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-			if hrp0 and (hrp0.Position - Vector3.new(6770, 265, -54500)).Magnitude > 1500 then
-				fireRemote("MiningTeleport")
-				task.wait(1.6)
-			end
-			ensurePickaxeEquipped()
-			local minePausedPrio = false
-			fireRemote("MiningAction", "Auto", true)
+			local minePausedPrio = true
 			while Flags.AutoMine do
 				local blocker = getHigherPriorityBlocker("Auto Mine")
 				if blocker then
@@ -5794,6 +6169,12 @@ ToggleRefs.AutoMine = MineSec:Toggle({
 				else
 					if minePausedPrio then
 						minePausedPrio = false
+						local hrp0 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+						if hrp0 and (hrp0.Position - Vector3.new(6770, 265, -54500)).Magnitude > 1500 then
+							fireRemote("MiningTeleport")
+							task.wait(1.6)
+						end
+						ensurePickaxeEquipped()
 						fireRemote("MiningAction", "Auto", true)
 					end
 					if Flags.AutoEquipBestPetMine then
@@ -6325,6 +6706,7 @@ do
 		"AutoPotionCheck",
 		"AutoPotionRaidCheck",
 	}
+	local guardedTicks = {}
 	local function enforceNoConflicts()
 		local pg = LocalPlayer:FindFirstChild("PlayerGui")
 		local sg = pg and pg:FindFirstChild("SettingsGui")
@@ -6336,8 +6718,8 @@ do
 				if tickLbl.Visible and firesignal then
 					pcall(firesignal, chk.MouseButton1Click)
 				end
-				if not tickLbl:GetAttribute("SkyBlueGuarded") then
-					tickLbl:SetAttribute("SkyBlueGuarded", true)
+				if not guardedTicks[tickLbl] then
+					guardedTicks[tickLbl] = true
 					table.insert(Connections, tickLbl:GetPropertyChangedSignal("Visible"):Connect(function()
 						if tickLbl.Visible and firesignal then
 							task.defer(function()
