@@ -903,17 +903,101 @@ do
 		end
 
 		local MenuKeybind = Settings.Keybind or Enum.KeyCode.RightControl
+		local hideMethod = "both"
+		local capturingKeybind = false
+		local keybindCaptureCallback = nil
 		local function ToggleMenu()
-			local state = not WindowFunctions:GetState()
-			WindowFunctions:SetState(state)
-			WindowFunctions:Notify({
-				Title = Settings.Title,
-				Description = (state and "Shown " or "Hidden ") .. "(" .. tostring(MenuKeybind.Name) .. ")",
-				Lifetime = 2.5,
-			})
+			WindowFunctions:SetState(not WindowFunctions:GetState())
 		end
+		WindowFunctions.ToggleMenu = ToggleMenu
+		function WindowFunctions:SetMenuKeybind(keyCode)
+			if typeof(keyCode) == "EnumItem" and keyCode.EnumType == Enum.KeyCode then
+				MenuKeybind = keyCode
+			end
+		end
+		function WindowFunctions:GetMenuKeybind()
+			return MenuKeybind
+		end
+		function WindowFunctions:BeginKeybindCapture(cb)
+			capturingKeybind = true
+			keybindCaptureCallback = cb
+		end
+
+		local floatBtn = Instance.new("TextButton")
+		floatBtn.Name = "MobileToggle"
+		floatBtn.Text = "⚙"
+		floatBtn.FontFace = Font.new(assets.interFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+		floatBtn.TextSize = 22
+		floatBtn.TextColor3 = Color3.fromRGB(235, 245, 255)
+		floatBtn.BackgroundColor3 = Settings.BaseColor or Color3.fromRGB(18, 22, 30)
+		floatBtn.BackgroundTransparency = 0.08
+		floatBtn.AutoButtonColor = false
+		floatBtn.Active = true
+		floatBtn.AnchorPoint = Vector2.new(1, 1)
+		floatBtn.Position = UDim2.new(1, -18, 1, -18)
+		floatBtn.Size = UDim2.fromOffset(54, 54)
+		floatBtn.ZIndex = 5
+		floatBtn.Parent = macLib
+		Instance.new("UICorner", floatBtn).CornerRadius = UDim.new(1, 0)
+		local floatStroke = Instance.new("UIStroke", floatBtn)
+		floatStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		floatStroke.Color = Color3.fromRGB(125, 211, 252)
+		floatStroke.Transparency = 0.3
+		floatStroke.Thickness = 1.6
+
+		local fbDragging, fbMoved = false, false
+		local fbStartInputPos, fbStartPos = Vector2.zero, UDim2.new()
+		floatBtn.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				fbDragging = true
+				fbMoved = false
+				fbStartInputPos = input.Position
+				fbStartPos = floatBtn.Position
+				input.Changed:Connect(function()
+					if input.UserInputState == Enum.UserInputState.End then
+						fbDragging = false
+					end
+				end)
+			end
+		end)
+		table.insert(uiConns, UserInputService.InputChanged:Connect(function(input)
+			if fbDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				local delta = input.Position - fbStartInputPos
+				if delta.Magnitude > 8 then fbMoved = true end
+				if fbMoved then
+					floatBtn.Position = UDim2.new(fbStartPos.X.Scale, fbStartPos.X.Offset + delta.X, fbStartPos.Y.Scale, fbStartPos.Y.Offset + delta.Y)
+				end
+			end
+		end))
+		floatBtn.MouseButton1Click:Connect(function()
+			if not fbMoved then
+				ToggleMenu()
+			end
+		end)
+
+		function WindowFunctions:SetHideMethod(method)
+			hideMethod = (method == "keybind" or method == "button") and method or "both"
+			floatBtn.Visible = (hideMethod ~= "keybind")
+		end
+		function WindowFunctions:GetHideMethod()
+			return hideMethod
+		end
+
 		inputConn = UserInputService.InputEnded:Connect(function(inp, gpe)
-			if not gpe and inp.KeyCode == MenuKeybind then
+			if capturingKeybind then
+				if inp.KeyCode == Enum.KeyCode.Unknown then return end
+				capturingKeybind = false
+				local cb = keybindCaptureCallback
+				keybindCaptureCallback = nil
+				if inp.KeyCode ~= Enum.KeyCode.Escape then
+					MenuKeybind = inp.KeyCode
+					if cb then task.spawn(cb, inp.KeyCode) end
+				elseif cb then
+					task.spawn(cb, nil)
+				end
+				return
+			end
+			if not gpe and inp.KeyCode == MenuKeybind and hideMethod ~= "button" then
 				ToggleMenu()
 			end
 		end)
@@ -1149,6 +1233,55 @@ do
 
 					function SectionFunctions:Header(HSettings)
 						local hf = {}
+						if HSettings.Collapsible then
+							local open = HSettings.DefaultOpen == true
+							local headerBtn = Instance.new("TextButton", section)
+							headerBtn.Name = "CollapsibleHeader"
+							headerBtn.Text = HSettings.Text or HSettings.Name
+							headerBtn.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+							headerBtn.TextColor3 = Color3.fromRGB(125, 211, 252)
+							headerBtn.TextSize = 14
+							headerBtn.TextTransparency = 0.1
+							headerBtn.TextXAlignment = Enum.TextXAlignment.Left
+							headerBtn.TextWrapped = true
+							headerBtn.AutomaticSize = Enum.AutomaticSize.Y
+							headerBtn.AutoButtonColor = false
+							headerBtn.BackgroundTransparency = 1
+							headerBtn.Size = UDim2.fromScale(1, 0)
+							local hPad = Instance.new("UIPadding", headerBtn)
+							hPad.PaddingRight = UDim.new(0, 22)
+							local arrow = Instance.new("TextLabel", headerBtn)
+							arrow.Name = "Arrow"
+							arrow.FontFace = Font.new(assets.interFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+							arrow.Text = open and "▾" or "▸"
+							arrow.TextColor3 = Color3.fromRGB(125, 211, 252)
+							arrow.TextSize = 14
+							arrow.TextTransparency = 0.2
+							arrow.BackgroundTransparency = 1
+							arrow.AnchorPoint = Vector2.new(1, 0.5)
+							arrow.Position = UDim2.new(1, 0, 0.5, 0)
+							arrow.Size = UDim2.fromOffset(20, 20)
+							local function applyChildren()
+								for _, ch in ipairs(section:GetChildren()) do
+									if ch ~= headerBtn and ch:IsA("GuiObject") then
+										ch.Visible = open
+									end
+								end
+								arrow.Text = open and "▾" or "▸"
+							end
+							headerBtn.MouseButton1Click:Connect(function()
+								open = not open
+								applyChildren()
+							end)
+							section.ChildAdded:Connect(function(ch)
+								if not open and ch ~= headerBtn and ch:IsA("GuiObject") then
+									ch.Visible = false
+								end
+							end)
+							function hf:UpdateName(New) headerBtn.Text = New end
+							function hf:SetOpen(state) open = state == true; applyChildren() end
+							return hf
+						end
 						local headerText = Instance.new("TextLabel", section)
 						headerText.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 						headerText.Text = HSettings.Text or HSettings.Name
@@ -1931,6 +2064,8 @@ local SavedSelections = {
 	ores = nil,
 	portals = nil,
 	portalDiff = "impossible",
+	hideMethod = "both",
+	hideKey = "RightControl",
 }
 
 local CurrentWeatherId = "none"
@@ -2151,7 +2286,7 @@ local function loadConfig()
 		end
 	end
 	if type(data.selections) == "table" then
-		for _, k in ipairs({ "fishZone", "storyMode", "startWorld", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff" }) do
+		for _, k in ipairs({ "fishZone", "storyMode", "startWorld", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey" }) do
 			if data.selections[k] ~= nil then
 				SavedSelections[k] = data.selections[k]
 			end
@@ -2350,6 +2485,10 @@ Window._inTowerBattle = false
 Window._towerSeq = 0
 Window._macroRunning = false
 Window:SetScale(SavedState.uiScale)
+Window:SetHideMethod(SavedSelections.hideMethod)
+local savedHideKey = (type(SavedSelections.hideKey) == "string" and Enum.KeyCode[SavedSelections.hideKey]) or Enum.KeyCode.RightControl
+Window:SetMenuKeybind(savedHideKey)
+SavedSelections.hideKey = savedHideKey.Name
 
 Window.onUnloaded(function()
 	Window._alive = false
@@ -2997,6 +3136,11 @@ Window._getBestTowerFloor = function()
 		fireRemote("RequestProfile", LocalPlayer.UserId)
 		local t0 = os.clock()
 		while Window._serverBestAt == before and os.clock() - t0 < 2 do task.wait(0.05) end
+		if Window._serverBestAt == before then
+			task.wait(0.4)
+			fireRemote("RequestProfile", LocalPlayer.UserId)
+			while Window._serverBestAt == before and os.clock() - t0 < 5 do task.wait(0.05) end
+		end
 	end
 	if (Window._serverBestFloor or 0) > 0 then return Window._serverBestFloor end
 	-- Fallback if the server does not answer
@@ -3048,8 +3192,10 @@ Window._installTowerTicketOvershootGuard = function()
 			Window._bestFloorSeen = math.max(tonumber(Window._bestFloorSeen) or 0, best)
 			Window._lastTicketOvershoot = { best = best, plus = plus, instead = instead, text = txt, at = os.clock() }
 		end
-		-- Auto-cancel only while the script is using tickets; manual use is left to the player.
-		if not Window._macroRunning then return end
+		-- Auto-cancel while the script is using tickets (macro or a recent script ticket action); manual use is left to the player.
+		if not (Window._macroRunning or os.clock() < (Window._ticketGuardUntil or 0)) then return end
+		Window._lastTicketAutoCancelledAt = os.clock()
+		Window._lastTicketOvershootText = txt
 		local noBtn = sure:FindFirstChild("NoButton")
 		if noBtn then
 			task.delay(0.05, function()
@@ -3250,7 +3396,7 @@ local function runTicketMacroOnce()
 			local savedFloor = tonumber(bg2 and bg2:GetAttribute("TowerSavedFloor")) or 0
 			local remaining = math.max(0, bestFloor - savedFloor)
 			if bestFloor <= 0 then
-				TowerStatus:UpdateName("Macro: best floor unknown - open Tower History once")
+				TowerStatus:UpdateName("Macro: best floor unknown - open Profile once")
 			elseif remaining < 250 then
 				TowerStatus:UpdateName("Macro: already at max (" .. tostring(savedFloor) .. "/" .. tostring(bestFloor) .. ")")
 			else
@@ -3318,6 +3464,12 @@ TowerTicketsSec:Button({
 			local ok, err = pcall(function()
 			Window._stopTowerIfRunning()
 			local plan = Window._planSmartTickets()
+			local actionStart = os.clock()
+			Window._lastTicketAutoCancelledAt = nil
+			Window._lastTicketOvershootText = nil
+			if #plan > 0 then
+				Window._ticketGuardUntil = actionStart + 4.0
+			end
 			local parts = {}
 			for _, entry in ipairs(plan) do
 				for i = 1, entry.count do
@@ -3333,7 +3485,7 @@ TowerTicketsSec:Button({
 				local savedFloor = tonumber(bg2 and bg2:GetAttribute("TowerSavedFloor")) or 0
 				local remaining = math.max(0, bestFloor - savedFloor)
 				if bestFloor <= 0 then
-					noPlanReason = "Best floor unknown - open Tower History once"
+					noPlanReason = "Best floor unknown - open Profile once"
 				elseif remaining < 250 then
 					noPlanReason = "Already at max floor (" .. tostring(savedFloor) .. "/" .. tostring(bestFloor) .. ")"
 				else
@@ -3354,8 +3506,23 @@ TowerTicketsSec:Button({
 					end
 				end
 			end
-			TowerStatus:UpdateName(#parts > 0 and ("Used: " .. table.concat(parts, "+")) or (noPlanReason or "No tickets used"))
-			task.wait(0.8) -- let a confirm prompt appear while the guard is active
+			if #parts > 0 then
+				local cancelAt = tonumber(Window._lastTicketAutoCancelledAt) or 0
+				if cancelAt > actionStart and (os.clock() - cancelAt) < 5 then
+					TowerStatus:UpdateName("Overshoot blocked (auto-cancelled) - no ticket used")
+					if type(Window._lastTicketOvershootText) == "string" then
+						local ob = Window._parseTowerTicketOvershoot(Window._lastTicketOvershootText)
+						if ob and ob > 0 then
+							TowerStatus:UpdateName("Overshoot blocked (best " .. tostring(ob) .. ") - no ticket used")
+						end
+					end
+				else
+					TowerStatus:UpdateName("Used: " .. table.concat(parts, "+"))
+				end
+			else
+				TowerStatus:UpdateName(noPlanReason or "No tickets used")
+			end
+			task.wait(1.4) -- keep guard active long enough for a delayed confirm prompt
 			end)
 			Window._macroRunning = false
 			if not ok then TowerStatus:UpdateName("Ticket Err: " .. tostring(err)) end
@@ -4820,7 +4987,7 @@ do
 	local ShopSec = RaidsTab:Section({ Side = "Left" })
 	local TreeSec = RaidsTab:Section({ Side = "Right" })
 
-	ShopSec:Header({ Name = "Raid Shop (Skill Pts)" })
+	ShopSec:Header({ Name = "Raid Shop (Skill Pts)", Collapsible = true, DefaultOpen = false })
 	local ShopFragsLbl = ShopSec:Label({ Text = "Fragments: Loading..." })
 	local ShopBuyLbl   = ShopSec:Label({ Text = "Can Buy: Loading..." })
 	local ShopStatLbl  = ShopSec:Label({ Text = "Shop: Ready" })
@@ -6456,7 +6623,7 @@ do
 	})
 end
 
-GearSec:Header({ Name = "Gear Upgrades" })
+GearSec:Header({ Name = "Gear Upgrades", Collapsible = true, DefaultOpen = false })
 GearSec:Button({
 	Name = "Buy & Equip Best Rod",
 	Callback = function()
@@ -6766,6 +6933,52 @@ SetLeft:Slider({
 		Window:SetScale(v)
 		SavedState.uiScale = v
 		saveConfig()
+	end,
+})
+SetLeft:Dropdown({
+	Name = "Hide Script Mode",
+	Options = { "Keybind + Mobile Button", "Keybind Only", "Mobile Button Only" },
+	Default = (SavedSelections.hideMethod == "keybind") and 2 or ((SavedSelections.hideMethod == "button") and 3 or 1),
+	Required = true,
+	Callback = function(v)
+		local m = (v == "Keybind Only") and "keybind" or ((v == "Mobile Button Only") and "button" or "both")
+		SavedSelections.hideMethod = m
+		Window:SetHideMethod(m)
+		saveConfig()
+	end,
+})
+local HideKeyBtn
+local HideKeyPicking = false
+local function refreshHideKeyBtn()
+	if not HideKeyBtn then return end
+	if HideKeyPicking then
+		HideKeyBtn:UpdateName("Press any key... (Esc to cancel)")
+	else
+		local cur = Window:GetMenuKeybind()
+		HideKeyBtn:UpdateName("Hide Keybind: " .. tostring(cur and cur.Name or "RightControl"))
+	end
+end
+HideKeyBtn = SetLeft:Button({
+	Name = "Hide Keybind: RightControl",
+	Callback = function()
+		if HideKeyPicking then return end
+		HideKeyPicking = true
+		refreshHideKeyBtn()
+		Window:BeginKeybindCapture(function(keyCode)
+			HideKeyPicking = false
+			if keyCode then
+				SavedSelections.hideKey = keyCode.Name
+				saveConfig()
+			end
+			refreshHideKeyBtn()
+		end)
+	end,
+})
+refreshHideKeyBtn()
+SetLeft:Button({
+	Name = "Hide Script Now",
+	Callback = function()
+		Window:SetState(false)
 	end,
 })
 
