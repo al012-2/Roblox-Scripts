@@ -2353,6 +2353,9 @@ Window:SetScale(SavedState.uiScale)
 
 Window.onUnloaded(function()
 	Window._alive = false
+	for _, c in ipairs({ Window._towerOvershootGuardConn, Window._towerOvershootGuardConn2 }) do
+		pcall(function() c:Disconnect() end)
+	end
 	local hadFish = Flags.AutoFish or Flags.AutoSeaBoss
 	local hadDig = Flags.AutoDig
 	local hadMine = Flags.AutoMine
@@ -2992,12 +2995,95 @@ Window._getBestTowerFloor = function()
 	local saved = tonumber(bg and bg:GetAttribute("TowerSavedFloor")) or 0
 	if saved > best then best = saved end
 	if best > 0 then Window._bestFloorSeen = best end
-	return best > 0 and best or 250
+	return best > 0 and best or 0
 end
+
+Window._parseTowerTicketOvershoot = function(text)
+	text = tostring(text or "")
+	local best = text:match("best floor[^%d]*(%d[%d,]*)") or text:match("up to floor[^%d]*(%d[%d,]*)")
+	if best then best = tonumber((best:gsub(",", ""))) end
+	local plus = text:match("%(%+(%d[%d,]*)")
+	if plus then plus = tonumber((plus:gsub(",", ""))) end
+	local instead = text:match("instead of[^%d%+%-]*(%d[%d,]*)")
+	if instead then instead = tonumber((instead:gsub(",", ""))) end
+	return best, plus, instead
+end
+
+Window._installTowerTicketOvershootGuard = function()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local itemGui = pg and pg:FindFirstChild("ItemGui")
+	local sure = itemGui and itemGui:FindFirstChild("ItemFrame") and itemGui.ItemFrame:FindFirstChild("AreYouSureFrame")
+	if not sure then return false end
+	if Window._towerOvershootGuardConn then pcall(function() Window._towerOvershootGuardConn:Disconnect() end) end
+	if Window._towerOvershootGuardConn2 then pcall(function() Window._towerOvershootGuardConn2:Disconnect() end) end
+
+	local function handle()
+		if not sure.Visible then return end
+		local tl = sure:FindFirstChild("TextLabel")
+		local txt = tl and tl.Text or ""
+		if not tostring(txt):lower():find("floor") then return end
+		local best, plus, instead = Window._parseTowerTicketOvershoot(txt)
+		if best and best > 0 then
+			Window._bestFloorSeen = math.max(tonumber(Window._bestFloorSeen) or 0, best)
+			Window._lastTicketOvershoot = { best = best, plus = plus, instead = instead, text = txt, at = os.clock() }
+		end
+		-- Auto-cancel only while the script is using tickets; manual use is left to the player.
+		if not Window._macroRunning then return end
+		local noBtn = sure:FindFirstChild("NoButton")
+		if noBtn then
+			task.delay(0.05, function()
+				if not sure.Visible then return end
+				local ok = false
+				if firesignal then ok = pcall(function() firesignal(noBtn.MouseButton1Click) end) end
+				if (not ok) and getconnections then
+					pcall(function()
+						for _, c in ipairs(getconnections(noBtn.MouseButton1Click)) do c:Fire() end
+					end)
+				end
+			end)
+		end
+	end
+
+	Window._towerOvershootGuardConn = sure:GetPropertyChangedSignal("Visible"):Connect(handle)
+	local tl = sure:FindFirstChild("TextLabel")
+	if tl then
+		Window._towerOvershootGuardConn2 = tl:GetPropertyChangedSignal("Text"):Connect(function()
+			if sure.Visible then handle() end
+		end)
+	end
+	if sure.Visible then handle() end
+	return true
+end
+
+task.spawn(function()
+	for _ = 1, 30 do
+		if Window._installTowerTicketOvershootGuard() then break end
+		task.wait(1)
+	end
+end)
 
 Window._planSmartTickets = function()
 	if SelectedTicket ~= "smart" then
-		return { { id = SelectedTicket, count = 1, val = 0 } }
+		local id = SelectedTicket
+		local val = 0
+		for _, e in ipairs({
+			{ id = "floor_key_10000", val = 10000 },
+			{ id = "floor_key_5000",  val = 5000 },
+			{ id = "floor_key_1000",  val = 1000 },
+			{ id = "floor_key_500",   val = 500 },
+			{ id = "floor_key_250",   val = 250 },
+		}) do
+			if e.id == id then val = e.val break end
+		end
+		-- Don't waste a ticket that overshoots the player's reached floor
+		local bestFloor = Window._getBestTowerFloor()
+		local bg = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
+		local savedFloor = tonumber(bg and bg:GetAttribute("TowerSavedFloor")) or 0
+		local remaining = math.max(0, bestFloor - savedFloor)
+		if id ~= "instant_ticket" and val > 0 and remaining < val then
+			return {}
+		end
+		return { { id = id, count = 1, val = val } }
 	end
 	fireRemote("RequestItemSync")
 	task.wait(0.2)
@@ -3005,16 +3091,18 @@ Window._planSmartTickets = function()
 	local bg = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
 	local savedFloor = tonumber(bg and bg:GetAttribute("TowerSavedFloor")) or 0
 	local remaining = math.max(0, bestFloor - savedFloor)
-	if savedFloor > 0 and remaining < 250 then
+	if remaining < 250 then
 		return {}
 	end
 	local plan = {}
 	local totalUsed = 0
-	-- Tier 1: Big round tickets first (ignores small fractions when big tickets fit!)
+	-- Greedy descending: stack any ticket sizes that fit (e.g. 1000x3 + 500x1)
 	for _, e in ipairs({
 		{ id = "floor_key_10000", val = 10000 },
 		{ id = "floor_key_5000",  val = 5000 },
 		{ id = "floor_key_1000",  val = 1000 },
+		{ id = "floor_key_500",   val = 500 },
+		{ id = "floor_key_250",   val = 250 },
 	}) do
 		local have = tonumber(OwnedItemsCache[e.id]) or 0
 		if have > 0 and remaining >= e.val and totalUsed < 25 then
@@ -3024,25 +3112,6 @@ Window._planSmartTickets = function()
 				table.insert(plan, { id = e.id, count = take, val = e.val })
 				remaining -= take * e.val
 				totalUsed += take
-			end
-		end
-	end
-	-- Tier 2: Only fallback to 500/250 if no big tickets could be used (e.g., floor < 1000 or out of 1k+ tickets)
-	if totalUsed == 0 then
-		local fallRem = math.max(0, bestFloor - savedFloor)
-		for _, e in ipairs({
-			{ id = "floor_key_500", val = 500 },
-			{ id = "floor_key_250", val = 250 },
-		}) do
-			local have = tonumber(OwnedItemsCache[e.id]) or 0
-			if have > 0 and fallRem >= e.val and totalUsed < 25 then
-				local need = math.floor(fallRem / e.val)
-				local take = math.min(need, have, 25 - totalUsed)
-				if take > 0 then
-					table.insert(plan, { id = e.id, count = take, val = e.val })
-					fallRem -= take * e.val
-					totalUsed += take
-				end
 			end
 		end
 	end
@@ -3109,6 +3178,8 @@ Window._cleanGiveUpTower = function()
 	end)
 end
 
+local TowerRunActive = false
+
 Window._stopTowerIfRunning = function()
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	local bg = pg and pg:FindFirstChild("BattleGui")
@@ -3147,8 +3218,22 @@ local function runTicketMacroOnce()
 				totalFloors += entry.count * (entry.val or 0)
 			end
 		end
-		local summary = #summaryParts > 0 and table.concat(summaryParts, "+") or "already queued"
+		local summary = #summaryParts > 0 and table.concat(summaryParts, "+") or "nothing to use"
 		TowerStatus:UpdateName("1/4 Tickets: " .. summary .. (totalFloors > 0 and (" (" .. totalFloors .. ")") or ""))
+		if #plan == 0 then
+			local bestFloor = Window._getBestTowerFloor()
+			local bg2 = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
+			local savedFloor = tonumber(bg2 and bg2:GetAttribute("TowerSavedFloor")) or 0
+			local remaining = math.max(0, bestFloor - savedFloor)
+			if bestFloor <= 0 then
+				TowerStatus:UpdateName("Macro: best floor unknown - open Tower History once")
+			elseif remaining < 250 then
+				TowerStatus:UpdateName("Macro: already at max (" .. tostring(savedFloor) .. "/" .. tostring(bestFloor) .. ")")
+			else
+				TowerStatus:UpdateName("Macro: no usable tickets for " .. tostring(remaining) .. " floors left")
+			end
+			return
+		end
 		for _, entry in ipairs(plan) do
 			for i = 1, entry.count do
 				fireRemote("UseItem", entry.id, 1, true)
@@ -3203,7 +3288,10 @@ TowerTicketsSec:Dropdown({
 TowerTicketsSec:Button({
 	Name = "Use Ticket",
 	Callback = function()
+		if Window._macroRunning then return end
+		Window._macroRunning = true
 		task.spawn(function()
+			local ok, err = pcall(function()
 			Window._stopTowerIfRunning()
 			local plan = Window._planSmartTickets()
 			local parts = {}
@@ -3214,7 +3302,39 @@ TowerTicketsSec:Button({
 				end
 				table.insert(parts, entry.count .. "x" .. (entry.val > 0 and tostring(entry.val) or entry.id))
 			end
-			TowerStatus:UpdateName(#parts > 0 and ("Used: " .. table.concat(parts, "+")) or "Tickets already queued")
+			local noPlanReason = nil
+			if #parts == 0 then
+				local bestFloor = Window._getBestTowerFloor()
+				local bg2 = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
+				local savedFloor = tonumber(bg2 and bg2:GetAttribute("TowerSavedFloor")) or 0
+				local remaining = math.max(0, bestFloor - savedFloor)
+				if bestFloor <= 0 then
+					noPlanReason = "Best floor unknown - open Tower History once"
+				elseif remaining < 250 then
+					noPlanReason = "Already at max floor (" .. tostring(savedFloor) .. "/" .. tostring(bestFloor) .. ")"
+				else
+					local sel = SelectedTicket
+					if sel ~= "smart" then
+						local have = tonumber(OwnedItemsCache[sel]) or 0
+						if have <= 0 then
+							noPlanReason = "No ticket owned: " .. tostring(sel)
+						else
+							noPlanReason = "Ticket overshoots (reached " .. tostring(bestFloor) .. ", saved " .. tostring(savedFloor) .. ", rem " .. tostring(remaining) .. ")"
+							local ov = Window._lastTicketOvershoot
+							if type(ov) == "table" and tonumber(ov.best) and (os.clock() - (tonumber(ov.at) or 0)) < 120 then
+								noPlanReason = "Blocked overshoot: best " .. tostring(ov.best) .. " (saved " .. tostring(savedFloor) .. ", rem " .. tostring(remaining) .. ")"
+							end
+						end
+					else
+						noPlanReason = "No usable tickets for " .. tostring(remaining) .. " floors left"
+					end
+				end
+			end
+			TowerStatus:UpdateName(#parts > 0 and ("Used: " .. table.concat(parts, "+")) or (noPlanReason or "No tickets used"))
+			task.wait(0.8) -- let a confirm prompt appear while the guard is active
+			end)
+			Window._macroRunning = false
+			if not ok then TowerStatus:UpdateName("Ticket Err: " .. tostring(err)) end
 		end)
 	end,
 })
@@ -3327,7 +3447,6 @@ do
 end
 
 TowerCastleSec:Header({ Name = "Castle" })
-local TowerRunActive = false
 local LastTowerActivity = 0
 
 do
