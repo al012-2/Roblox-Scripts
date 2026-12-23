@@ -3104,6 +3104,9 @@ Window._planSmartTickets = function()
 		if id ~= "instant_ticket" and val > 0 and remaining < val then
 			return {}
 		end
+		fireRemote("RequestItemSync")
+		task.wait(0.2)
+		if (tonumber(OwnedItemsCache[id]) or 0) <= 0 then return {} end
 		return { { id = id, count = 1, val = val } }
 	end
 	fireRemote("RequestItemSync")
