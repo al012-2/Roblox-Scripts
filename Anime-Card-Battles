@@ -2978,7 +2978,28 @@ local TICKET_MAP = {
 }
 local SelectedTicket = (type(SavedSelections.ticket) == "string" and SavedSelections.ticket) or "smart"
 
+-- Highest floor straight from the server (same data the game's Profile window shows)
+do
+	local rSync = getRemote("SyncProfile")
+	if rSync and rSync:IsA("RemoteEvent") then
+		table.insert(Connections, rSync.OnClientEvent:Connect(function(d)
+			if type(d) == "table" and d.userId == LocalPlayer.UserId and type(d.highestTowerFloor) == "number" then
+				Window._serverBestFloor = math.floor(d.highestTowerFloor)
+				Window._serverBestAt = os.clock()
+			end
+		end))
+	end
+end
+
 Window._getBestTowerFloor = function()
+	if os.clock() - (Window._serverBestAt or -100) > 10 then
+		local before = Window._serverBestAt
+		fireRemote("RequestProfile", LocalPlayer.UserId)
+		local t0 = os.clock()
+		while Window._serverBestAt == before and os.clock() - t0 < 2 do task.wait(0.05) end
+	end
+	if (Window._serverBestFloor or 0) > 0 then return Window._serverBestFloor end
+	-- Fallback if the server does not answer
 	local best = tonumber(Window._bestFloorSeen) or 0
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	local prof = pg and pg:FindFirstChild("ProfileGui")
