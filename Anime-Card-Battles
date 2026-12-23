@@ -1171,7 +1171,13 @@ do
 						lbl.AutomaticSize = Enum.AutomaticSize.Y
 						lbl.BackgroundTransparency = 1
 						lbl.Size = UDim2.fromScale(1, 0)
-						function lf:UpdateName(New) lbl.Text = New end
+						function lf:UpdateName(New, Color)
+							lbl.Text = New
+							if typeof(Color) == "Color3" then
+								lbl.TextColor3 = Color
+								lbl.TextTransparency = 0.05
+							end
+						end
 						return lf
 					end
 
@@ -1768,6 +1774,10 @@ local Flags = {
 	AutoEquipBestPetMine = false,
 	AutoUsePotionLuck = true,
 	AutoUsePetLuck = true,
+	AutoFarmPortal = false,
+	AutoFishQuests = false,
+	AutoDailyWeekly = false,
+	AutoChristmasQuests = false,
 }
 
 -- Gamepass & Battle Slot Detection
@@ -1892,7 +1902,7 @@ end
 
 local PRIORITY_MODES = {
 	"Mutation Macro", "Auto Raid", "Auto Sea Boss", "Auto World Boss",
-	"Auto Infinity Castle", "Auto Dungeon", "Story Farm",
+	"AutoFarmPortal", "Auto Infinity Castle", "Auto Dungeon", "Story Farm",
 	"Auto Fishing", "Auto Mine", "Auto Dig", "None",
 }
 local PriorityOrder = {
@@ -1911,6 +1921,8 @@ local SavedSelections = {
 	raids = nil,
 	potions = nil,
 	ores = nil,
+	portals = nil,
+	portalDiff = "impossible",
 }
 
 local CurrentWeatherId = "none"
@@ -1938,6 +1950,8 @@ local function isPriorityModeDemanding(modeName)
 		return Flags.AutoDig == true
 	elseif modeName == "Auto Infinity Castle" then
 		return Flags.AutoTower == true
+	elseif modeName == "AutoFarmPortal" then
+		return Flags.AutoFarmPortal == true and (Window and Window._portalDemanding == true)
 	elseif modeName == "Story Farm" then
 		return Flags.AutoFarmOrder == true
 	end
@@ -2033,7 +2047,7 @@ local function loadConfig()
 		end
 	end
 	if type(data.selections) == "table" then
-		for _, k in ipairs({ "fishZone", "storyMode", "startWorld", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores" }) do
+		for _, k in ipairs({ "fishZone", "storyMode", "startWorld", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff" }) do
 			if data.selections[k] ~= nil then
 				SavedSelections[k] = data.selections[k]
 			end
@@ -2250,6 +2264,7 @@ local WORLDS_ORDER = {
 	{ worldId = "MakimaWorld",      name = "6. Train to Kyoto", npcs = { "power", "denji", "boss_makima" } },
 	{ worldId = "NewWorld",         name = "7. Isekai",         npcs = { "ise_tanya_npc", "ise_smith_npc", "boss_rimuru" } },
 	{ worldId = "BlackCloverWorld", name = "8. Clover Kingdom", npcs = { "bc_magna_npc", "bc_nacht_npc", "boss_yami" } },
+	{ worldId = "HellsingWorld",    name = "9. Hellsing Mansion", npcs = { "hw_walter", "hw_seras_integra", "hw_alucard_anderson" } },
 }
 local MODES = { "normal", "medium", "hard", "extreme", "impossible" }
 local SelectedMode = (type(SavedSelections.storyMode) == "string" and SavedSelections.storyMode) or "normal"
@@ -2374,6 +2389,133 @@ regLang(tgBossOnly, "Boss Only Rush", "البوسات فقط")
 regLang(tgSkipCd, "Smart Cooldown Skip", "تخطي الكولداون")
 regLang(tgLoopFarm, "Loop Worlds", "تكرار العوالم")
 
+-- ==================== AutoFarmPortal Section (Story Tab) ====================
+do
+	local PortalSec = StoryTab:Section({ Side = "Right" })
+	PortalSec:Header({ Name = "AutoFarmPortal" })
+	local PortalStatus = PortalSec:Label({ Text = "Status: Idle" })
+	Window._portalDemanding = false
+
+	local PORTAL_DEFS = {
+		{ id = "namek",    label = "Namek Portal",            worldId = "FriezaWorld",      npcs = { "goku", "vegeta", "boss_frieza" } },
+		{ id = "leaf",     label = "Leaf Village Portal",     worldId = "PainWorld",        npcs = { "naruto", "kakashi", "boss_pain" } },
+		{ id = "dressrosa",label = "Dressrosa Portal",        worldId = "DoffyWorld",       npcs = { "usopp", "sanji", "boss_doflamingo" } },
+		{ id = "shibuya",  label = "Shibuya Portal",          worldId = "SukunaWorld",      npcs = { "itadori", "toji", "boss_sukuna" } },
+		{ id = "soul",     label = "Soul Society Portal",     worldId = "AizenWorld",       npcs = { "rukia", "ichigo", "boss_aizen" } },
+		{ id = "kyoto",    label = "Train to Kyoto Portal",   worldId = "MakimaWorld",      npcs = { "power", "denji", "boss_makima" } },
+		{ id = "isekai",   label = "Isekai Portal",           worldId = "NewWorld",         npcs = { "ise_tanya_npc", "ise_smith_npc", "boss_rimuru" } },
+		{ id = "clover",   label = "Clover Kingdom Portal",   worldId = "BlackCloverWorld", npcs = { "bc_magna_npc", "bc_nacht_npc", "boss_yami" } },
+		{ id = "hellsing", label = "Hellsing Mansion Portal", worldId = "HellsingWorld",    npcs = { "hw_walter", "hw_seras_integra", "hw_alucard_anderson" } },
+	}
+	local PORTAL_LABELS = {}
+	local PORTAL_LABEL_TO_ID = {}
+	for _, p in ipairs(PORTAL_DEFS) do
+		table.insert(PORTAL_LABELS, p.label)
+		PORTAL_LABEL_TO_ID[p.label] = p.id
+	end
+	local SelectedPortals = (type(SavedSelections.portals) == "table" and SavedSelections.portals) or { clover = true, isekai = true }
+	SavedSelections.portals = SelectedPortals
+	local portalDefaults = {}
+	for _, p in ipairs(PORTAL_DEFS) do
+		if SelectedPortals[p.id] then table.insert(portalDefaults, p.label) end
+	end
+	local portalDiff = (type(SavedSelections.portalDiff) == "string" and SavedSelections.portalDiff) or "impossible"
+	SavedSelections.portalDiff = portalDiff
+
+	PortalSec:Dropdown({
+		Name = "Select Portals",
+		Options = PORTAL_LABELS,
+		Multi = true,
+		Default = portalDefaults,
+		Callback = function(selMap)
+			SelectedPortals = {}
+			for lbl, on in pairs(selMap) do
+				if on and PORTAL_LABEL_TO_ID[lbl] then
+					SelectedPortals[PORTAL_LABEL_TO_ID[lbl]] = true
+				end
+			end
+			SavedSelections.portals = SelectedPortals
+		end,
+	})
+
+	PortalSec:Dropdown({
+		Name = "Portal Difficulty (Best = All Rewards)",
+		Options = { "Normal", "Medium", "Hard", "Extreme", "Impossible" },
+		Default = table.find(MODES, portalDiff) or 5,
+		Required = true,
+		Callback = function(val)
+			portalDiff = string.lower(val)
+			SavedSelections.portalDiff = portalDiff
+		end,
+	})
+
+	ToggleRefs.AutoFarmPortal = PortalSec:Toggle({
+		Name = "AutoFarmPortal",
+		Default = false,
+		Callback = function(on)
+			Flags.AutoFarmPortal = on
+			if not on then
+				Window._portalDemanding = false
+				PortalStatus:UpdateName("Status: Stopped")
+				return
+			end
+			yieldSlotFor("AutoFarmPortal")
+			task.spawn(function()
+				while Flags.AutoFarmPortal do
+					local readyWorlds = {}
+					for _, p in ipairs(PORTAL_DEFS) do
+						if SelectedPortals[p.id] then
+							local readyNpcs = {}
+							for _, npcId in ipairs(p.npcs) do
+								if not isNpcOnCooldown(npcId) then
+									table.insert(readyNpcs, npcId)
+								end
+							end
+							if #readyNpcs > 0 then
+								table.insert(readyWorlds, { def = p, npcs = readyNpcs })
+							end
+						end
+					end
+					Window._portalDemanding = (#readyWorlds > 0)
+					if not Window._portalDemanding then
+						PortalStatus:UpdateName("Cooldown: Waiting (other modes free)")
+						task.wait(2.5)
+					else
+						local blocker = getHigherPriorityBlocker("AutoFarmPortal")
+						if blocker then
+							PortalStatus:UpdateName("Paused for " .. blocker)
+							task.wait(1.0)
+						else
+							for _, entry in ipairs(readyWorlds) do
+								if not Flags.AutoFarmPortal or getHigherPriorityBlocker("AutoFarmPortal") then break end
+								PortalStatus:UpdateName("Portal: " .. entry.def.label)
+								fireRemote("TeleportToWorld", entry.def.worldId)
+								task.wait(1.5)
+								for _, npcId in ipairs(entry.npcs) do
+									if not Flags.AutoFarmPortal or getHigherPriorityBlocker("AutoFarmPortal") then break end
+									if not isNpcOnCooldown(npcId) then
+										PortalStatus:UpdateName(entry.def.label .. " • " .. npcId .. " (" .. portalDiff .. ")")
+										LastBattleResult = nil
+										local seqBefore = BattleSeq
+										teleportNearNpc(npcId)
+										task.wait(0.25)
+										fireRemote("SetNPCDifficulty", npcId, portalDiff)
+										task.wait(0.12)
+										fireRemote("StartNPCBattle", npcId)
+										waitBattleFinish("AutoFarmPortal", seqBefore, 50)
+										task.wait(0.4)
+									end
+								end
+							end
+						end
+					end
+				end
+				Window._portalDemanding = false
+			end)
+		end,
+	})
+end
+
 -- ==================== 2. INFINITY CASTLE TAB ====================
 local SelectedPotions = (type(SavedSelections.potions) == "table" and SavedSelections.potions) or { star_potion = true, luck_potion_3 = true, roll_speed_3 = true }
 SavedSelections.potions = SelectedPotions
@@ -2463,6 +2605,106 @@ Window._equipBestPet = function(category, force)
 	return okEq
 end
 
+-- Authoritative Potion Detection (SyncPotion + WeatherGui Icon + u438 overrides + 30s safety cooldown)
+Window._syncPotionData = nil
+Window._lastPotionUsedAt = {}
+Window._potionIconOverrides = {
+	luck_potion_1 = "rbxassetid://96607862527407",
+	luck_potion_2 = "rbxassetid://114272981681130",
+	luck_potion_3 = "rbxassetid://109474220785981",
+	roll_speed_1 = "rbxassetid://136776416136990",
+	roll_speed_2 = "rbxassetid://79459289355707",
+	roll_speed_3 = "rbxassetid://127961848154692",
+	corrupted_potion = "rbxassetid://92026700384702",
+	star_potion = "rbxassetid://83577538449717",
+	boss_potion = "rbxassetid://129499790469959",
+}
+do
+	local rSyncPot = getRemote("SyncPotion")
+	if rSyncPot and rSyncPot:IsA("RemoteEvent") then
+		table.insert(Connections, rSyncPot.OnClientEvent:Connect(function(data)
+			if type(data) == "table" then Window._syncPotionData = data end
+		end))
+	end
+end
+
+Window._getActivePotionIcons = function()
+	local activeImgs = {}
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local grid = pg and pg:FindFirstChild("WeatherGui") and pg.WeatherGui:FindFirstChild("PotionIndicator") and pg.WeatherGui.PotionIndicator:FindFirstChild("PotionGrid")
+	if not grid then return activeImgs end
+	for _, child in ipairs(grid:GetChildren()) do
+		if child:IsA("Frame") and string.sub(child.Name, 1, 10) == "PotionSlot" and child.Visible then
+			local icon = child:FindFirstChild("Icon")
+			if icon and icon:IsA("ImageLabel") and icon.Image ~= "" then
+				activeImgs[icon.Image] = true
+			end
+		end
+	end
+	return activeImgs
+end
+
+Window._isPotionActive = function(pid, byId, activeImgs)
+	-- Layer 1: Server SyncPotion data (most accurate)
+	local sp = Window._syncPotionData
+	if type(sp) == "table" then
+		local nowT = os.time()
+		local slotKey = nil
+		if pid:find("luck") then slotKey = "luck"
+		elseif pid:find("roll_speed") then slotKey = "rollSpeed"
+		elseif pid == "corrupted_potion" then slotKey = "corrupted"
+		elseif pid == "star_potion" then slotKey = "star"
+		elseif pid == "boss_potion" then slotKey = "boss"
+		elseif pid == "evolution_potion" then slotKey = "evo"
+		elseif pid == "climber_potion" then slotKey = "climber"
+		elseif pid == "neptune_potion" then slotKey = "neptune"
+		elseif pid == "event_potion" then slotKey = "event" end
+		local slot = slotKey and sp[slotKey]
+		if type(slot) == "table" then
+			if slot.paused == true or slot.userPaused == true then return true end
+			if (tonumber(slot.expiresAt) or 0) > nowT then return true end
+		end
+		if type(sp.xmas) == "table" then
+			for _, x in ipairs(sp.xmas) do
+				if type(x) == "table" and x.id == pid and (tonumber(x.expiresAt) or 0) > nowT then
+					return true
+				end
+			end
+		end
+	end
+	-- Layer 2: WeatherGui PotionSlot.Icon (with u438 overrides + ItemData image)
+	activeImgs = activeImgs or Window._getActivePotionIcons()
+	local ov = Window._potionIconOverrides[pid]
+	if ov and activeImgs[ov] then return true end
+	local info = byId and byId[pid]
+	if info and info.image and activeImgs[info.image] then return true end
+	-- Cross-check shared luck & roll_speed slots so higher tier doesn't overwrite active potion before SyncPotion arrives
+	if pid:find("luck") then
+		for _, lid in ipairs({ "xmas_luck_potion", "hw_luck_potion", "luck_potion_3", "luck_potion_2", "luck_potion_1" }) do
+			local lov = Window._potionIconOverrides[lid]
+			local li = byId and byId[lid]
+			if (lov and activeImgs[lov]) or (li and li.image and activeImgs[li.image]) then return true end
+		end
+	elseif pid:find("roll_speed") then
+		for _, rid in ipairs({ "hw_roll_speed_potion", "roll_speed_3", "roll_speed_2", "roll_speed_1" }) do
+			local rov = Window._potionIconOverrides[rid]
+			local ri = byId and byId[rid]
+			if (rov and activeImgs[rov]) or (ri and ri.image and activeImgs[ri.image]) then return true end
+		end
+	end
+	-- Layer 3: 30s safety cooldown to prevent spamming while server syncs
+	local lastAt = Window._lastPotionUsedAt[pid]
+	if lastAt and (os.clock() - lastAt) < 30 then return true end
+	return false
+end
+
+Window._usePotionOnce = function(pid, byId, activeImgs)
+	if Window._isPotionActive(pid, byId, activeImgs) then return false end
+	Window._lastPotionUsedAt[pid] = os.clock()
+	fireRemote("UseItem", pid, 1)
+	return true
+end
+
 Window._popBestLuckPotions = function()
 	local popped = {}
 	local okI, ItemData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ItemData")) end)
@@ -2471,38 +2713,26 @@ Window._popBestLuckPotions = function()
 		fireRemote("RequestItemSync")
 		task.wait(0.2)
 	end
-	local pg = LocalPlayer:FindFirstChild("PlayerGui")
-	local grid = pg and pg:FindFirstChild("WeatherGui") and pg.WeatherGui:FindFirstChild("PotionIndicator") and pg.WeatherGui.PotionIndicator:FindFirstChild("PotionGrid")
-	local activeImgs = {}
-	if grid then
-		for _, child in ipairs(grid:GetChildren()) do
-			if child:IsA("Frame") and string.sub(child.Name, 1, 10) == "PotionSlot" and child.Visible then
-				local img = child:FindFirstChildOfClass("ImageLabel")
-				if img and img.Image ~= "" then activeImgs[img.Image] = true end
-			end
-		end
-	end
-	-- 1. Best owned base-luck potion (higher overrides lower)
-	for _, pid in ipairs({ "xmas_luck_potion", "hw_luck_potion", "luck_potion_3", "luck_potion_2", "luck_potion_1" }) do
-		local info = byId[pid]
+	local activeImgs = Window._getActivePotionIcons()
+	-- 1. Best owned non-Christmas base-luck potion (strictly 1; NEVER overwrites active xmas_luck_potion!)
+	for _, pid in ipairs({ "hw_luck_potion", "luck_potion_3", "luck_potion_2", "luck_potion_1" }) do
 		local cnt = tonumber(OwnedItemsCache[pid]) or 0
-		if cnt > 0 and info then
-			if not (info.image and activeImgs[info.image]) then
-				fireRemote("UseItem", pid, 1)
+		if cnt > 0 and byId[pid] then
+			if Window._usePotionOnce(pid, byId, activeImgs) then
 				popped[pid] = true
 				task.wait(0.2)
 			end
 			break
 		end
 	end
-	-- 2. Stackable luck & border multipliers
+	-- 2. All stackable luck & border multipliers (strictly 1 each; only re-pops after expiry; skips Christmas/Global potions)
 	for _, pid in ipairs({ "corrupted_potion", "star_potion" }) do
-		local info = byId[pid]
 		local cnt = tonumber(OwnedItemsCache[pid]) or 0
-		if cnt > 0 and info and not (info.image and activeImgs[info.image]) then
-			fireRemote("UseItem", pid, 1)
-			popped[pid] = true
-			task.wait(0.2)
+		if cnt > 0 and byId[pid] then
+			if Window._usePotionOnce(pid, byId, activeImgs) then
+				popped[pid] = true
+				task.wait(0.2)
+			end
 		end
 	end
 	return popped
@@ -2547,8 +2777,9 @@ task.spawn(function()
 		local pg = LocalPlayer:FindFirstChild("PlayerGui")
 		local bg = pg and pg:FindFirstChild("BattleGui")
 		local fl = bg and bg:GetAttribute("TowerSavedFloor")
-		if fl then
-			SavedFloorLabel:UpdateName("Saved Floor: " .. tostring(fl))
+		local bf = Window._getBestTowerFloor and Window._getBestTowerFloor() or nil
+		if fl or bf then
+			SavedFloorLabel:UpdateName("Saved: " .. tostring(fl or 0) .. " | Best: " .. tostring(bf or "?"))
 		end
 		local qt = readActiveTowerQuest()
 		TowerQuestLabel:UpdateName(qt and ("Quest: " .. qt) or "Quest: None / Completed")
@@ -2567,22 +2798,83 @@ local TICKET_MAP = {
 }
 local SelectedTicket = (type(SavedSelections.ticket) == "string" and SavedSelections.ticket) or "smart"
 
-local function pickSmartTicket()
-	if SelectedTicket ~= "smart" then return SelectedTicket end
+Window._getBestTowerFloor = function()
+	local best = tonumber(Window._bestFloorSeen) or 0
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local prof = pg and pg:FindFirstChild("ProfileGui")
+	local row = prof and prof:FindFirstChild("ProfileFrame")
+		and prof.ProfileFrame:FindFirstChild("RightPanel")
+		and prof.ProfileFrame.RightPanel:FindFirstChild("StatsFrame")
+		and prof.ProfileFrame.RightPanel.StatsFrame:FindFirstChild("HighestFloorRow")
+	local vt = row and row:FindFirstChild("ValueText")
+	if vt and vt:IsA("TextLabel") then
+		local num = tonumber((vt.Text:gsub(",", ""):match("%d+")))
+		if num and num > best then best = num end
+	end
+	local bg = pg and pg:FindFirstChild("BattleGui")
+	local saved = tonumber(bg and bg:GetAttribute("TowerSavedFloor")) or 0
+	if saved > best then best = saved end
+	if best > 0 then Window._bestFloorSeen = best end
+	return best > 0 and best or 250
+end
+
+Window._planSmartTickets = function()
+	if SelectedTicket ~= "smart" then
+		return { { id = SelectedTicket, count = 1, val = 0 } }
+	end
 	fireRemote("RequestItemSync")
 	task.wait(0.2)
-	local owned = getOwnedItemIds()
+	local bestFloor = Window._getBestTowerFloor()
 	local bg = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
-	local bestFloor = tonumber(bg and bg:GetAttribute("TowerSavedFloor")) or 250
-	for _, e in ipairs({
-		{ id = "floor_key_10000", minF = 10000 },
-		{ id = "floor_key_5000",  minF = 5000 },
-		{ id = "floor_key_1000",  minF = 1000 },
-		{ id = "floor_key_500",   minF = 500 },
-		{ id = "floor_key_250",   minF = 0 },
-	}) do
-		if owned[e.id] and bestFloor >= e.minF then return e.id end
+	local savedFloor = tonumber(bg and bg:GetAttribute("TowerSavedFloor")) or 0
+	local remaining = math.max(0, bestFloor - savedFloor)
+	if savedFloor > 0 and remaining < 250 then
+		return {}
 	end
+	local plan = {}
+	local totalUsed = 0
+	-- Tier 1: Big round tickets first (ignores small fractions when big tickets fit!)
+	for _, e in ipairs({
+		{ id = "floor_key_10000", val = 10000 },
+		{ id = "floor_key_5000",  val = 5000 },
+		{ id = "floor_key_1000",  val = 1000 },
+	}) do
+		local have = tonumber(OwnedItemsCache[e.id]) or 0
+		if have > 0 and remaining >= e.val and totalUsed < 25 then
+			local need = math.floor(remaining / e.val)
+			local take = math.min(need, have, 25 - totalUsed)
+			if take > 0 then
+				table.insert(plan, { id = e.id, count = take, val = e.val })
+				remaining -= take * e.val
+				totalUsed += take
+			end
+		end
+	end
+	-- Tier 2: Only fallback to 500/250 if no big tickets could be used (e.g., floor < 1000 or out of 1k+ tickets)
+	if totalUsed == 0 then
+		local fallRem = math.max(0, bestFloor - savedFloor)
+		for _, e in ipairs({
+			{ id = "floor_key_500", val = 500 },
+			{ id = "floor_key_250", val = 250 },
+		}) do
+			local have = tonumber(OwnedItemsCache[e.id]) or 0
+			if have > 0 and fallRem >= e.val and totalUsed < 25 then
+				local need = math.floor(fallRem / e.val)
+				local take = math.min(need, have, 25 - totalUsed)
+				if take > 0 then
+					table.insert(plan, { id = e.id, count = take, val = e.val })
+					fallRem -= take * e.val
+					totalUsed += take
+				end
+			end
+		end
+	end
+	return plan
+end
+
+local function pickSmartTicket()
+	local plan = Window._planSmartTickets()
+	if plan and plan[1] then return plan[1].id end
 	return "floor_key_250"
 end
 
@@ -2646,10 +2938,28 @@ local function runTicketMacroOnce()
 		local tw = os.clock()
 		while InBattle and (os.clock() - tw) < 4.0 do task.wait(0.15) end
 	end
-	local tk = pickSmartTicket()
-	TowerStatus:UpdateName("1/4 Using Ticket: " .. tk)
-	fireRemote("UseItem", tk, 1, true)
-	if tk == "instant_ticket" then
+	local plan = Window._planSmartTickets()
+	local summaryParts = {}
+	local totalFloors = 0
+	local isInstant = false
+	for _, entry in ipairs(plan) do
+		if entry.id == "instant_ticket" then
+			isInstant = true
+			table.insert(summaryParts, "Instant")
+		else
+			table.insert(summaryParts, entry.count .. "x" .. (entry.val > 0 and tostring(entry.val) or entry.id))
+			totalFloors += entry.count * (entry.val or 0)
+		end
+	end
+	local summary = #summaryParts > 0 and table.concat(summaryParts, "+") or "already queued"
+	TowerStatus:UpdateName("1/4 Tickets: " .. summary .. (totalFloors > 0 and (" (" .. totalFloors .. ")") or ""))
+	for _, entry in ipairs(plan) do
+		for i = 1, entry.count do
+			fireRemote("UseItem", entry.id, 1, true)
+			if i < entry.count or #plan > 1 then task.wait(0.15) end
+		end
+	end
+	if isInstant then
 		task.wait(0.8)
 		TowerStatus:UpdateName("Instant Ticket used!")
 		fireRemote("ClaimQuest")
@@ -2669,7 +2979,7 @@ local function runTicketMacroOnce()
 	task.wait(1.0)
 	TowerStatus:UpdateName("4/4 Claiming Quests...")
 	fireRemote("ClaimQuest")
-	TowerStatus:UpdateName("Done Macro (" .. tk .. ")")
+	TowerStatus:UpdateName("Done Macro (" .. summary .. ")")
 end
 
 TowerTicketsSec:Header({ Name = "Tickets" })
@@ -2692,9 +3002,16 @@ TowerTicketsSec:Dropdown({
 TowerTicketsSec:Button({
 	Name = "Use Ticket",
 	Callback = function()
-		local tk = pickSmartTicket()
-		fireRemote("UseItem", tk, 1, true)
-		TowerStatus:UpdateName("Used: " .. tk)
+		local plan = Window._planSmartTickets()
+		local parts = {}
+		for _, entry in ipairs(plan) do
+			for i = 1, entry.count do
+				fireRemote("UseItem", entry.id, 1, true)
+				if i < entry.count or #plan > 1 then task.wait(0.15) end
+			end
+			table.insert(parts, entry.count .. "x" .. (entry.val > 0 and tostring(entry.val) or entry.id))
+		end
+		TowerStatus:UpdateName(#parts > 0 and ("Used: " .. table.concat(parts, "+")) or "Tickets already queued")
 	end,
 })
 
@@ -2982,30 +3299,11 @@ ToggleRefs.AutoMutationMacro = TowerMutationSec:Toggle({
 					TowerStatus:UpdateName("Mutation: Paused for " .. blocker)
 					task.wait(1.0)
 				elseif trig then
-					local poppedLuck = {}
 					if Flags.AutoUsePetLuck then
 						Window._equipBestPet("luck")
 					end
 					if Flags.AutoUsePotionLuck then
-						poppedLuck = Window._popBestLuckPotions() or {}
-					end
-					-- Pop 1 of each selected potion if not active
-					local pg = LocalPlayer:FindFirstChild("PlayerGui")
-					local grid = pg and pg:FindFirstChild("WeatherGui") and pg.WeatherGui:FindFirstChild("PotionIndicator") and pg.WeatherGui.PotionIndicator:FindFirstChild("PotionGrid")
-					local activeImgs = {}
-					if grid then
-						for _, child in ipairs(grid:GetChildren()) do
-							if child:IsA("Frame") and string.sub(child.Name, 1, 10) == "PotionSlot" and child.Visible then
-								local img = child:FindFirstChildOfClass("ImageLabel")
-								if img and img.Image ~= "" then activeImgs[img.Image] = true end
-							end
-						end
-					end
-					for id, isSel in pairs(SelectedPotions or {}) do
-						if isSel and not poppedLuck[id] and byId[id] and not activeImgs[byId[id].image] then
-							fireRemote("UseItem", id, 1)
-							task.wait(0.25)
-						end
+						Window._popBestLuckPotions()
 					end
 					TowerStatus:UpdateName("Mutation (" .. tostring(why) .. ") -> Macro!")
 					runTicketMacroOnce()
@@ -3695,6 +3993,34 @@ local function tpToSeaBoss()
 	return false
 end
 
+-- Finds Dagon's hidden spawn spot WITH OR WITHOUT Abyssal Compass!
+Window._getSeaBossFishSpot = function()
+	if SeaBossState and typeof(SeaBossState.compassTarget) == "Vector3" then
+		return SeaBossState.compassTarget
+	end
+	local sbz = workspace:FindFirstChild("SeaBossZone")
+	if sbz then
+		local vortex = sbz:FindFirstChild("Vortex", true)
+		if vortex and vortex:IsA("BasePart") then
+			return vortex.Position
+		end
+		local sum = Vector3.zero
+		local count = 0
+		for _, ch in ipairs(sbz:GetChildren()) do
+			local ok, p = pcall(function() return ch:GetPivot().Position end)
+			if ok and typeof(p) == "Vector3" then
+				sum += Vector3.new(p.X, 0, p.Z)
+				count += 1
+			end
+		end
+		if count > 0 then
+			local avg = sum / count
+			return Vector3.new(avg.X, 6.27, avg.Z)
+		end
+	end
+	return nil
+end
+
 ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 	Name = "Auto Sea Boss (Dagon)",
 	Default = false,
@@ -3704,9 +4030,15 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 			if LocalPlayer:GetAttribute("SeaBossAuto") == true then
 				fireRemote("SeaBossAction", "auto")
 			end
+			if not Flags.AutoFish then
+				pcall(function() fireRemote("FishingSetAuto", false) end)
+				pcall(function() fireRemote("FishingStop") end)
+			end
 			return
 		end
 		task.spawn(function()
+			local lastSync = 0
+			local fishingForBoss = false
 			fireRemote("SeaBossAction", "sync")
 			task.wait(0.3)
 			while Flags.AutoSeaBoss do
@@ -3715,8 +4047,18 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 					if LocalPlayer:GetAttribute("SeaBossAuto") == true then
 						fireRemote("SeaBossAction", "auto")
 					end
+					if fishingForBoss and not Flags.AutoFish then
+						fishingForBoss = false
+						pcall(function() fireRemote("FishingSetAuto", false) end)
+						pcall(function() fireRemote("FishingStop") end)
+					end
 					task.wait(1.0)
 				elseif SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3" then
+					if fishingForBoss and not Flags.AutoFish then
+						fishingForBoss = false
+						pcall(function() fireRemote("FishingSetAuto", false) end)
+						pcall(function() fireRemote("FishingStop") end)
+					end
 					tpToSeaBoss()
 					if LocalPlayer:GetAttribute("SeaBossAuto") ~= true then
 						fireRemote("SeaBossAction", "auto")
@@ -3726,9 +4068,26 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 					end
 					task.wait(2.0)
 				else
-					fireRemote("SeaBossAction", "sync")
-					task.wait(4.0)
+					if LocalPlayer:GetAttribute("SeaBossAuto") == true then
+						fireRemote("SeaBossAction", "auto")
+					end
+					if (os.clock() - lastSync) >= 4.0 then
+						lastSync = os.clock()
+						fireRemote("SeaBossAction", "sync")
+					end
+					-- Fish right at Dagon's hidden SeaBossZone/Compass spot (with OR without compass!), fallback Crystal Reach
+					if not Flags.AutoFish and Window._fishOneTick then
+						fishingForBoss = true
+						local hiddenSpot = Window._getSeaBossFishSpot and Window._getSeaBossFishSpot() or nil
+						Window._fishOneTick("Crystal Reach (+0.35 Luck)", hiddenSpot)
+					else
+						task.wait(0.8)
+					end
 				end
+			end
+			if fishingForBoss and not Flags.AutoFish then
+				pcall(function() fireRemote("FishingSetAuto", false) end)
+				pcall(function() fireRemote("FishingStop") end)
 			end
 		end)
 	end,
@@ -3822,6 +4181,206 @@ local PRight = PotionsTab:Section({ Side = "Right" })
 
 QLeft:Header({ Name = "Quests & Rewards" })
 local OpStatus = QLeft:Label({ Text = "Ready" })
+
+-- Clean Daily & Weekly Quests Card (kid-friendly + red warnings)
+do
+	local DWSec = QuestsTab:Section({ Side = "Left" })
+	DWSec:Header({ Name = "Daily & Weekly Quests" })
+	local DWListLbl = DWSec:Label({ Text = "Loading quests..." })
+	local DWWarnLbl = DWSec:Label({ Text = "" })
+
+	local dailyCache, weeklyCache = nil, nil
+	local function niceQuestName(t)
+		local s = tostring(t or "quest"):gsub("_", " ")
+		return (s:gsub("(%a)([%w_']*)", function(a, b) return a:upper() .. b end))
+	end
+	local function renderDW()
+		local lines = {}
+		local warns = {}
+		local function addList(tag, list)
+			if type(list) ~= "table" then return end
+			for _, q in ipairs(list) do
+				if type(q) == "table" then
+					local cur = tonumber(q.progress) or 0
+					local tgt = tonumber(q.target) or 1
+					local nm = niceQuestName(q.type)
+					if q.claimed then
+						table.insert(lines, string.format("• [%s] %s: Done ✓", tag, nm))
+					elseif cur >= tgt then
+						table.insert(lines, string.format("• [%s] %s: READY! (%d/%d)", tag, nm, cur, tgt))
+					else
+						table.insert(lines, string.format("• [%s] %s: %d / %d", tag, nm, cur, tgt))
+						local need = tgt - cur
+						local tl = tostring(q.type or ""):lower()
+						if tl:find("card") then
+							table.insert(warns, string.format("⚠ %s: Need %d more card(s) — open packs/rolls!", nm, need))
+						elseif tl:find("roll") then
+							table.insert(warns, string.format("⚠ %s: Need %d more rolls!", nm, need))
+						elseif tl:find("fish") then
+							table.insert(warns, string.format("⚠ %s: Need %d more casts — turn on Auto Fishing!", nm, need))
+						elseif tl:find("floor") then
+							table.insert(warns, string.format("⚠ %s: Need %d more floors — run Infinity Castle!", nm, need))
+						elseif tl:find("complete") then
+							table.insert(warns, string.format("⚠ Finish %d more %s quest(s)!", need, tag))
+						else
+							table.insert(warns, string.format("⚠ %s: Need %d more!", nm, need))
+						end
+					end
+				end
+			end
+		end
+		addList("Daily", dailyCache)
+		addList("Weekly", weeklyCache)
+		if #lines == 0 then
+			DWListLbl:UpdateName("No quests loaded yet. Press refresh or toggle ON.", Color3.fromRGB(220, 238, 255))
+		else
+			DWListLbl:UpdateName(table.concat(lines, "\n"), Color3.fromRGB(220, 238, 255))
+		end
+		if #warns > 0 then
+			DWWarnLbl:UpdateName(table.concat(warns, "\n"), Color3.fromRGB(248, 113, 113))
+		else
+			DWWarnLbl:UpdateName("All quests done! ✓", Color3.fromRGB(74, 222, 128))
+		end
+	end
+
+	local rSQ = getRemote("SyncQuests")
+	if rSQ and rSQ:IsA("RemoteEvent") then
+		table.insert(Connections, rSQ.OnClientEvent:Connect(function(d)
+			if type(d) == "table" and type(d.list) == "table" then
+				dailyCache = d.list
+				renderDW()
+			end
+		end))
+	end
+	local rSPQ = getRemote("SyncPeriodicQuests")
+	if rSPQ and rSPQ:IsA("RemoteEvent") then
+		table.insert(Connections, rSPQ.OnClientEvent:Connect(function(_, d)
+			if type(d) == "table" and type(d.list) == "table" then
+				weeklyCache = d.list
+				renderDW()
+			end
+		end))
+	end
+	task.delay(1.8, function()
+		fireRemote("RequestQuests")
+		fireRemote("RequestPeriodicQuests")
+	end)
+
+	ToggleRefs.AutoDailyWeekly = DWSec:Toggle({
+		Name = "Auto Daily & Weekly Quests",
+		Default = Flags.AutoDailyWeekly,
+		Callback = function(on)
+			Flags.AutoDailyWeekly = on
+			if not on then return end
+			task.spawn(function()
+				while Flags.AutoDailyWeekly do
+					fireRemote("RequestQuests")
+					fireRemote("RequestPeriodicQuests")
+					task.wait(0.8)
+					if type(dailyCache) == "table" then
+						for _, q in ipairs(dailyCache) do
+							if type(q) == "table" and not q.claimed and (tonumber(q.progress) or 0) >= (tonumber(q.target) or 1) then
+								fireRemote("ClaimQuest")
+								break
+							end
+						end
+					end
+					if type(weeklyCache) == "table" then
+						for _, q in ipairs(weeklyCache) do
+							if type(q) == "table" and not q.claimed and (tonumber(q.progress) or 0) >= (tonumber(q.target) or 1) then
+								fireRemote("ClaimPeriodicQuest")
+								break
+							end
+						end
+					end
+					task.wait(15)
+				end
+			end)
+		end,
+	})
+end
+
+-- Clean Christmas Quests Card (kid-friendly + red warnings)
+do
+	local XQSec = QuestsTab:Section({ Side = "Right" })
+	XQSec:Header({ Name = "Christmas Quests" })
+	local XQListLbl = XQSec:Label({ Text = "Loading Christmas quests..." })
+	local XQWarnLbl = XQSec:Label({ Text = "" })
+
+	local function refreshChristmasQuests(autoClaim)
+		local r = getRemote("ChristmasBakeryAction")
+		if not (r and r:IsA("RemoteFunction")) then
+			XQWarnLbl:UpdateName("⚠ Christmas Bakery not found in this server.", Color3.fromRGB(248, 113, 113))
+			return
+		end
+		local okC, okS, st = pcall(function() return r:InvokeServer("state") end)
+		if not (okC and okS and type(st) == "table") then
+			XQWarnLbl:UpdateName("⚠ Could not read Christmas quests (try again).", Color3.fromRGB(248, 113, 113))
+			return
+		end
+		local lines = { string.format("Oven Level: %d  |  Queued: %d", tonumber(st.ovenLevel) or 1, tonumber(st.queued) or 0) }
+		local warns = {}
+		local quests = st.quests or {}
+		if #quests == 0 then
+			table.insert(lines, "• No active bakery quests right now.")
+		end
+		for i, q in ipairs(quests) do
+			if type(q) == "table" then
+				local p = tonumber(q.progress) or 0
+				local g = tonumber(q.goal) or 1
+				local nm = tostring(q.title or q.desc or q.type or ("Quest " .. i))
+				if p >= g then
+					table.insert(lines, string.format("• %s: READY! (%d/%d)", nm, p, g))
+					if autoClaim and q.slot then
+						invokeRemote("ChristmasBakeryAction", "quest", q.slot)
+						task.wait(0.2)
+					end
+				else
+					table.insert(lines, string.format("• %s: %d / %d", nm, p, g))
+					table.insert(warns, string.format("⚠ %s: Need %d more (bake/give cookies!)", nm, g - p))
+				end
+			end
+		end
+		if type(st.upgrade) == "table" and st.upgrade.ready == true then
+			table.insert(lines, "• Oven Upgrade: READY! ✓")
+			if autoClaim then
+				invokeRemote("ChristmasBakeryAction", "upgrade")
+			end
+		end
+		XQListLbl:UpdateName(table.concat(lines, "\n"), Color3.fromRGB(220, 238, 255))
+		if #warns > 0 then
+			XQWarnLbl:UpdateName(table.concat(warns, "\n"), Color3.fromRGB(248, 113, 113))
+		else
+			XQWarnLbl:UpdateName("Christmas quests ready! ✓", Color3.fromRGB(74, 222, 128))
+		end
+	end
+
+	task.delay(2.5, function() refreshChristmasQuests(false) end)
+
+	ToggleRefs.AutoChristmasQuests = XQSec:Toggle({
+		Name = "Auto Christmas Quests",
+		Default = Flags.AutoChristmasQuests,
+		Callback = function(on)
+			Flags.AutoChristmasQuests = on
+			if not on then return end
+			task.spawn(function()
+				local claimedCal = false
+				while Flags.AutoChristmasQuests do
+					if not claimedCal then
+						claimedCal = true
+						for day = 1, 25 do
+							if not Flags.AutoChristmasQuests then break end
+							invokeRemote("ClaimChristmasDay", day)
+							task.wait(0.08)
+						end
+					end
+					refreshChristmasQuests(true)
+					task.wait(8)
+				end
+			end)
+		end,
+	})
+end
 
 ToggleRefs.AutoClaimLoop = QLeft:Toggle({
 	Name = "Auto Claim Quests",
@@ -4065,19 +4624,7 @@ do
 end
 
 local function getActivePotionImages()
-	local activeImgs = {}
-	local pg = LocalPlayer:FindFirstChild("PlayerGui")
-	local grid = pg and pg:FindFirstChild("WeatherGui") and pg.WeatherGui:FindFirstChild("PotionIndicator") and pg.WeatherGui.PotionIndicator:FindFirstChild("PotionGrid")
-	if not grid then return activeImgs end
-	for _, child in ipairs(grid:GetChildren()) do
-		if child:IsA("Frame") and string.sub(child.Name, 1, 10) == "PotionSlot" and child.Visible then
-			local img = child:FindFirstChildOfClass("ImageLabel")
-			if img and img.Image ~= "" then
-				activeImgs[img.Image] = true
-			end
-		end
-	end
-	return activeImgs
+	return Window._getActivePotionIcons()
 end
 
 ToggleRefs.AutoPopPotions = PLeft:Toggle({
@@ -4095,17 +4642,14 @@ ToggleRefs.AutoPopPotions = PLeft:Toggle({
 				for _, id in ipairs(POTION_IDS) do
 					if not Flags.AutoPopPotions then break end
 					if SelectedPotions[id] then
-						local info = byId[id]
-						local img = info and info.image
-						if not (img and activeImgs[img]) then
-							fireRemote("UseItem", id, 1)
+						if Window._usePotionOnce(id, byId, activeImgs) then
 							OpStatus:UpdateName("Popped 1x: " .. id)
 							usedAny = true
 							task.wait(0.35)
 						end
 					end
 				end
-				task.wait(usedAny and 2.5 or 1.5)
+				task.wait(usedAny and 3.0 or 2.0)
 			end
 		end)
 	end,
@@ -4314,6 +4858,22 @@ local function fishGetSpot()
 	end)
 	local center = (okF and FD and FD.ZoneCenter) or Vector3.new(-330, 0, -40350)
 	local waterY = (okF and FD and FD.WaterY) or 6.27
+	if typeof(Window._fishCustomPos) == "Vector3" then
+		local cp = Window._fishCustomPos
+		local plat = workspace:FindFirstChild("SkyBlueFishPlat")
+		if not plat then
+			plat = Instance.new("Part")
+			plat.Name = "SkyBlueFishPlat"
+			plat.Size = Vector3.new(18, 1, 18)
+			plat.Anchored = true
+			plat.CanCollide = true
+			plat.Transparency = 1
+			plat.Parent = workspace
+		end
+		plat.Position = Vector3.new(cp.X, waterY + 2.2, cp.Z)
+		local standPos = plat.Position + Vector3.new(0, 3.2, 0)
+		return { pos = standPos, castDir = Vector3.new(-1, 0, 0) }
+	end
 	local dist = FISH_ZONE_DIST[SelectedFishZone]
 
 	if dist then
@@ -4370,6 +4930,70 @@ local function fishDoCast()
 	FishState = "throwing"
 	fireRemote("FishingThrow", 0.95, castDir)
 	return true
+end
+
+-- Reusable single-tick fisher used by Auto Sea Boss while waiting for Dagon to spawn
+Window._fishOneTick = function(zoneOverride, customPos)
+	local prevZone = SelectedFishZone
+	local prevCustom = Window._fishCustomPos
+	if typeof(customPos) == "Vector3" then
+		Window._fishCustomPos = customPos
+	elseif type(zoneOverride) == "string" and FISH_ZONE_DIST[zoneOverride] then
+		SelectedFishZone = zoneOverride
+	end
+	if not isInLobby() then
+		pcall(function() fireRemote("TeleportToWorld", "lobby") end)
+		SelectedFishZone = prevZone
+		Window._fishCustomPos = prevCustom
+		task.wait(2.0)
+		return
+	end
+	if Flags.AutoEquipBestPetFish then
+		Window._equipBestPet("fish")
+	end
+	local now = os.clock()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local reelBar = pg and pg:FindFirstChild("FishingBar") and pg.FishingBar:FindFirstChild("Reel")
+	if reelBar and reelBar.Visible then
+		FishState = "bite"
+		FishLastBiteAt = now
+		if not FishReelSent then
+			FishReelSent = true
+			task.delay(0.85, function()
+				if (Flags.AutoSeaBoss or Flags.AutoFish) and reelBar and reelBar.Visible then
+					fireRemote("FishingReel", true, 14)
+				end
+			end)
+		end
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+			task.wait(0.02)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+		end)
+		task.wait(0.1)
+	else
+		local sinceThrow = now - FishLastThrowAt
+		local sinceResult = now - FishLastResultAt
+		local stuck = (FishState == "throwing" and sinceThrow > 4)
+			or (FishState == "waiting" and sinceThrow > 22)
+			or (FishState == "bite" and (now - FishLastBiteAt) > 6)
+			or (FishState == "resolving" and sinceResult > 5)
+		local canCast = (FishState == "idle") or stuck
+		if canCast and sinceThrow > 2.0 and sinceResult > 1.8 then
+			local st = fishGetState()
+			if type(st) == "table" and st.fishing == true then
+				FishState = "waiting"
+			else
+				fishMoveToSpot()
+				fishEnsureRod()
+				pcall(function() fireRemote("FishingSetAuto", true) end)
+				fishDoCast()
+			end
+		end
+		task.wait(0.5)
+	end
+	SelectedFishZone = prevZone
+	Window._fishCustomPos = prevCustom
 end
 
 local function fishDoReel()
@@ -4719,6 +5343,90 @@ do
 	})
 end
 
+-- ==================== Fishing Quests Panel (Below Mining) ====================
+do
+	local FQSec = ActTab:Section({ Side = "Left" })
+	FQSec:Header({ Name = "Fishing Quests" })
+	local FQListLbl = FQSec:Label({ Text = "Loading fishing quests..." })
+	local FQWarnLbl = FQSec:Label({ Text = "" })
+
+	local function checkAndDoFishingQuests(autoBuy)
+		local fRem = getRemote("FishingGetState")
+		if not (fRem and fRem:IsA("RemoteFunction")) then return end
+		local okS, fst = pcall(function() return fRem:InvokeServer() end)
+		if not (okS and type(fst) == "table") then return end
+		local okQ, FQD = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("FishingQuestData")) end)
+		if not (okQ and type(FQD) == "table" and FQD.evaluate) then return end
+		local okE, evals = pcall(FQD.evaluate, fst)
+		if not (okE and type(evals) == "table") then return end
+
+		local lines = { string.format("Casts: %d  |  Rebirths: %d", tonumber(fst.casts) or 0, tonumber(fst.rebirths) or 0) }
+		local warns = {}
+		local shown = 0
+		for i, q in ipairs(FQD.Quests or {}) do
+			local ev = evals[i]
+			if type(ev) == "table" and not ev.done then
+				shown += 1
+				local cur = tonumber(ev.current) or 0
+				local req = tonumber(ev.required) or 1
+				local unit = tostring(ev.unit or "")
+				table.insert(lines, string.format("• %s (%d/%d %s)", tostring(q.title), cur, req, unit))
+				if shown == 1 then
+					if q.id == "fishing_cards" then
+						table.insert(warns, "⚠ Need Aqua, Gon & Kisame cards! Keep fishing / opening rolls.")
+					elseif q.id == "secret_mats" or q.id == "rod_secret" then
+						table.insert(warns, "⚠ Need 7x Sea Shell, 7x Big Sea Shell & 7x Pearl!")
+					elseif q.id == "boot" then
+						table.insert(warns, "⚠ Need 1000x Old Boot + 7x of each shell/pearl!")
+					elseif q.id == "rebirth" then
+						table.insert(warns, "⚠ Go to Magical Book in Lobby to Rebirth!")
+					elseif cur < req then
+						table.insert(warns, string.format("⚠ Need %d more %s for: %s", req - cur, unit, tostring(q.title)))
+					end
+				end
+				if autoBuy and cur >= req then
+					if q.id:sub(1, 4) == "rod_" and q.id ~= "rod_secret" then
+						invokeRemote("FishingShop", "BuyRod", q.id)
+						invokeRemote("FishingShop", "EquipRod", q.id)
+					elseif q.id:sub(1, 5) == "bait_" then
+						invokeRemote("FishingShop", "BuyBait", q.id)
+						invokeRemote("FishingShop", "EquipBait", q.id)
+					elseif q.id:sub(1, 5) == "boat_" then
+						invokeRemote("FishingShop", "BuyBoat", q.id)
+					end
+				end
+				if shown >= 3 then break end
+			end
+		end
+		if shown == 0 then
+			table.insert(lines, "• All Fishing Quests completed! ✓")
+		end
+		FQListLbl:UpdateName(table.concat(lines, "\n"), Color3.fromRGB(220, 238, 255))
+		if #warns > 0 then
+			FQWarnLbl:UpdateName(table.concat(warns, "\n"), Color3.fromRGB(248, 113, 113))
+		else
+			FQWarnLbl:UpdateName("Ready! Keep going ✓", Color3.fromRGB(74, 222, 128))
+		end
+	end
+
+	task.delay(2.2, function() checkAndDoFishingQuests(false) end)
+
+	ToggleRefs.AutoFishQuests = FQSec:Toggle({
+		Name = "Auto Fishing Quests",
+		Default = Flags.AutoFishQuests,
+		Callback = function(on)
+			Flags.AutoFishQuests = on
+			if not on then return end
+			task.spawn(function()
+				while Flags.AutoFishQuests do
+					checkAndDoFishingQuests(true)
+					task.wait(6)
+				end
+			end)
+		end,
+	})
+end
+
 GearSec:Header({ Name = "Gear Upgrades" })
 GearSec:Button({
 	Name = "Buy & Equip Best Rod",
@@ -4817,6 +5525,49 @@ do
 			end
 		end,
 	})
+
+	local IslandSec = ActTab:Section({ Side = "Right" })
+	IslandSec:Header({ Name = "Islands & Fishing Rebirth" })
+	local ISLAND_MAP = {
+		["Abandoned Island (Sacrifice)"] = "abandoned_island",
+		["Twin Beaches (Shovel/Detector)"] = "twin_beaches",
+		["Windmill Isle (Dig/Craft)"] = "windmill_isle",
+		["Sky Quarry (Mining)"] = "sky_quarry",
+	}
+	IslandSec:Dropdown({
+		Name = "Teleport to Island",
+		Options = {
+			"Abandoned Island (Sacrifice)",
+			"Twin Beaches (Shovel/Detector)",
+			"Windmill Isle (Dig/Craft)",
+			"Sky Quarry (Mining)",
+		},
+		Default = 1,
+		Callback = function(v)
+			local id = ISLAND_MAP[v]
+			if id then fireRemote("FishingIslandTeleport", id) end
+		end,
+	})
+	IslandSec:Button({
+		Name = "TP to Magical Book (Fishing Rebirth)",
+		Callback = function()
+			if not isInLobby() then
+				fireRemote("TeleportToWorld", "lobby")
+				task.wait(1.8)
+			end
+			local maps = workspace:FindFirstChild("Maps")
+			local cl = maps and maps:FindFirstChild("CoastalLobby")
+			local mi = cl and cl:FindFirstChild("Main Island")
+			local book = mi and mi:FindFirstChild("Magical Book")
+			local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			if book and hrp then
+				local bp = book:IsA("BasePart") and book.Position or book:GetPivot().Position
+				hrp.CFrame = CFrame.new(bp + Vector3.new(0, 3, 5), bp)
+			else
+				Window:Notify({ Title = "Fishing Rebirth", Description = "Magical Book not found in Lobby.", Lifetime = 2.5 })
+			end
+		end,
+	})
 end
 
 -- ==================== 6. TELEPORTS TAB ====================
@@ -4829,6 +5580,7 @@ local WORLD_TP_MAP = {
 	["Lobby"] = "lobby", ["1. Namek"] = "FriezaWorld", ["2. Leaf Village"] = "PainWorld",
 	["3. Dressrosa"] = "DoffyWorld", ["4. Shibuya"] = "SukunaWorld", ["5. Soul Society"] = "AizenWorld",
 	["6. Train to Kyoto"] = "MakimaWorld", ["7. Isekai"] = "NewWorld", ["8. Clover Kingdom"] = "BlackCloverWorld",
+	["9. Hellsing Mansion"] = "HellsingWorld",
 	["Infinity Castle"] = "InfinityWorld",
 }
 TpLeft:Dropdown({
@@ -5268,6 +6020,7 @@ task.spawn(function()
 			end
 		end
 		if Flags.AutoFarmOrder then table.insert(active, "Story") end
+		if Flags.AutoFarmPortal then table.insert(active, "Portals") end
 		if Flags.AutoRaid then table.insert(active, "Raid") end
 		if Flags.AutoWorldBoss then table.insert(active, "World Boss") end
 		if Flags.AutoSeaBoss then table.insert(active, "Sea Boss") end
