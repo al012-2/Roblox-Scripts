@@ -1764,6 +1764,10 @@ local Flags = {
 	MultiAccountConfig = true,
 	AutoReconnect = false,
 	StartupAnimation = true,
+	AutoEquipBestPetFish = false,
+	AutoEquipBestPetMine = false,
+	AutoUsePotionLuck = true,
+	AutoUsePetLuck = true,
 }
 
 -- Gamepass & Battle Slot Detection
@@ -2396,6 +2400,114 @@ do
 	end
 end
 
+-- Smart Pet Auto-Equip & Best Luck Potions helpers (attached to Window to save local registers)
+Window._petStateCache = { lastCheck = 0, lastEquipCat = nil, lastEquipAt = 0 }
+Window._equipBestPet = function(category, force)
+	local now = os.clock()
+	local cache = Window._petStateCache
+	if not force and cache.lastEquipCat == category and (now - cache.lastEquipAt) < 4.0 then
+		return false
+	end
+	local petRem = getRemote("PetAction")
+	if not (petRem and petRem:IsA("RemoteFunction")) then return false end
+	local okS, sOk, _, st = pcall(function() return petRem:InvokeServer("state") end)
+	if not (okS and sOk and type(st) == "table" and type(st.owned) == "table") then return false end
+
+	local rankMap = {}
+	if category == "fish" then
+		rankMap = { pet_dagon = 3, pet_fish = 2 }
+	elseif category == "mine" then
+		rankMap = { pet_mine = 3, pet_dig = 1 }
+	elseif category == "dig" then
+		rankMap = { pet_dig = 3, pet_mine = 1 }
+	elseif category == "luck" then
+		rankMap = { pet_luck = 3, pet_dagon = 2 }
+	end
+
+	local bestPet, bestScore = nil, -1
+	for _, p in ipairs(st.owned) do
+		if type(p) == "table" and p.uid and p.id then
+			local r = rankMap[p.id] or 0
+			if r > 0 then
+				local score = r * 100 + (tonumber(p.stage) or 1) * 10
+				if score > bestScore then
+					bestScore = score
+					bestPet = p
+				end
+			end
+		end
+	end
+	if not bestPet then return false end
+
+	cache.lastEquipCat = category
+	cache.lastEquipAt = now
+
+	local eqList = type(st.equipped) == "table" and st.equipped or {}
+	for _, uid in ipairs(eqList) do
+		if uid == bestPet.uid then
+			return true -- already equipped
+		end
+	end
+
+	local maxSlots = tonumber(st.slots) or 1
+	if #eqList >= maxSlots then
+		for _, uid in ipairs(eqList) do
+			if uid ~= bestPet.uid then
+				pcall(function() return petRem:InvokeServer("unequip", uid) end)
+				task.wait(0.12)
+				break
+			end
+		end
+	end
+	local okEq = pcall(function() return petRem:InvokeServer("equip", bestPet.uid) end)
+	return okEq
+end
+
+Window._popBestLuckPotions = function()
+	local popped = {}
+	local okI, ItemData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ItemData")) end)
+	local byId = (okI and type(ItemData) == "table" and ItemData.ById) or {}
+	if not next(OwnedItemsCache) then
+		fireRemote("RequestItemSync")
+		task.wait(0.2)
+	end
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local grid = pg and pg:FindFirstChild("WeatherGui") and pg.WeatherGui:FindFirstChild("PotionIndicator") and pg.WeatherGui.PotionIndicator:FindFirstChild("PotionGrid")
+	local activeImgs = {}
+	if grid then
+		for _, child in ipairs(grid:GetChildren()) do
+			if child:IsA("Frame") and string.sub(child.Name, 1, 10) == "PotionSlot" and child.Visible then
+				local img = child:FindFirstChildOfClass("ImageLabel")
+				if img and img.Image ~= "" then activeImgs[img.Image] = true end
+			end
+		end
+	end
+	-- 1. Best owned base-luck potion (higher overrides lower)
+	for _, pid in ipairs({ "xmas_luck_potion", "hw_luck_potion", "luck_potion_3", "luck_potion_2", "luck_potion_1" }) do
+		local info = byId[pid]
+		local cnt = tonumber(OwnedItemsCache[pid]) or 0
+		if cnt > 0 and info then
+			if not (info.image and activeImgs[info.image]) then
+				fireRemote("UseItem", pid, 1)
+				popped[pid] = true
+				task.wait(0.2)
+			end
+			break
+		end
+	end
+	-- 2. Stackable luck & border multipliers
+	for _, pid in ipairs({ "corrupted_potion", "star_potion" }) do
+		local info = byId[pid]
+		local cnt = tonumber(OwnedItemsCache[pid]) or 0
+		if cnt > 0 and info and not (info.image and activeImgs[info.image]) then
+			fireRemote("UseItem", pid, 1)
+			popped[pid] = true
+			task.wait(0.2)
+		end
+	end
+	return popped
+end
+
 local function getOwnedItemIds()
 	local owned = {}
 	for k, v in pairs(OwnedItemsCache) do
@@ -2475,52 +2587,86 @@ local function pickSmartTicket()
 end
 
 local function enterInfinityCastle(hardMode, restorePos)
-	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-	local savedCF = (restorePos and hrp) and hrp.CFrame or nil
-	local et = workspace:FindFirstChild("NPCs") and workspace.NPCs:FindFirstChild("EasyTouches")
-	if not et then
-		fireRemote("TeleportToWorld", "InfinityWorld")
-		task.wait(1.4)
-		et = workspace:FindFirstChild("NPCs") and workspace.NPCs:FindFirstChild("EasyTouches")
-		savedCF = nil
-	end
-	if et then
-		hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-		local root = et:FindFirstChild("HumanoidRootPart") or et.PrimaryPart
-		if hrp and root and (hrp.Position - root.Position).Magnitude > 12 then
-			local frontPos = (root.CFrame * CFrame.new(0, 0, -5)).Position
-			hrp.CFrame = CFrame.lookAt(frontPos, root.Position)
-			task.wait(0.2)
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local bg = pg and pg:FindFirstChild("BattleGui")
+	-- Start Infinity Castle 100% remotely (no teleport needed)
+	fireRemote("EndTowerRemote", 1)
+	task.wait(0.2)
+	fireRemote("StartBattle", "tower", { hard = (hardMode == true) })
+	task.delay(0.25, function()
+		if bg then
+			local hb = bg:FindFirstChild("HideBattleButton")
+			if hb then hb.Visible = true end
+			if Flags.HideTowerScreen or Flags.GameAutoHideFight then
+				local sbh = bg:FindFirstChild("SetBattleHidden")
+				if sbh and sbh:IsA("BindableFunction") then
+					pcall(function() sbh:Invoke(true) end)
+				end
+			end
+		end
+	end)
+end
+
+Window._cleanGiveUpTower = function()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local bg = pg and pg:FindFirstChild("BattleGui")
+	local firedBtn = false
+	if bg and firesignal then
+		local qg = bg:FindFirstChild("QuickGiveUpButton", true)
+		local gb = bg:FindFirstChild("GiveUpButton", true)
+		local targetBtn = qg or gb
+		if targetBtn and targetBtn:IsA("TextButton") then
+			pcall(firesignal, targetBtn.MouseButton1Click)
+			firedBtn = true
 		end
 	end
-	fireRemote("StartBattle", "tower", { hard = (hardMode == true) })
-	if savedCF then
-		task.wait(0.25)
-		hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-		if hrp then hrp.CFrame = savedCF end
+	if not firedBtn then
+		fireRemote("GiveUpTower")
+		fireRemote("EndTowerRemote", 1)
 	end
+	task.delay(0.25, function()
+		if bg then
+			local bs = bg:FindFirstChild("BattleScreen")
+			local fs = bg:FindFirstChild("FloorScreen")
+			local hb = bg:FindFirstChild("HideBattleButton")
+			if bs then bs.Visible = false end
+			if fs then fs.Visible = false end
+			if hb then hb.Visible = false end
+		end
+		local inB = pg and pg:FindFirstChild("InBattle")
+		if inB and inB:IsA("BoolValue") then inB.Value = false end
+		local sg = pg and pg:FindFirstChild("ScreenGui")
+		if sg then sg.Enabled = true end
+	end)
 end
 
 local function runTicketMacroOnce()
+	-- Wait briefly if another Slot-1 battle is still closing (prevents colliding with Raid/WB/Story)
+	if getMaxBattleSlots() == 1 and InBattle then
+		local tw = os.clock()
+		while InBattle and (os.clock() - tw) < 4.0 do task.wait(0.15) end
+	end
 	local tk = pickSmartTicket()
 	TowerStatus:UpdateName("1/4 Using Ticket: " .. tk)
 	fireRemote("UseItem", tk, 1, true)
 	if tk == "instant_ticket" then
-		task.wait(0.35)
+		task.wait(0.8)
 		TowerStatus:UpdateName("Instant Ticket used!")
 		fireRemote("ClaimQuest")
 		return
 	end
-	task.wait(0.4)
+	task.wait(0.6)
 	TowerStatus:UpdateName("2/4 Entering Castle...")
 	local seqBefore = BattleSeq
 	enterInfinityCastle(Flags.TowerHard)
 	local t0 = os.clock()
-	while not InBattle and BattleSeq == seqBefore and (os.clock() - t0) < 2.2 do task.wait(0.1) end
-	task.wait(0.3)
+	while not InBattle and BattleSeq == seqBefore and (os.clock() - t0) < 3.5 do task.wait(0.1) end
+	task.wait(0.8)
 	TowerStatus:UpdateName("3/4 Give Up...")
-	fireRemote("GiveUpTower")
-	task.wait(0.45)
+	Window._cleanGiveUpTower()
+	local tg = os.clock()
+	while InBattle and (os.clock() - tg) < 2.5 do task.wait(0.1) end
+	task.wait(1.0)
 	TowerStatus:UpdateName("4/4 Claiming Quests...")
 	fireRemote("ClaimQuest")
 	TowerStatus:UpdateName("Done Macro (" .. tk .. ")")
@@ -2563,7 +2709,7 @@ ToggleRefs.AutoTicketMacro = TowerTicketsSec:Toggle({
 		task.spawn(function()
 			while Flags.AutoTicketMacro do
 				runTicketMacroOnce()
-				task.wait(0.5)
+				task.wait(4.2)
 			end
 		end)
 	end,
@@ -2694,8 +2840,17 @@ do
 					local f = g:FindFirstChild(fName)
 					if f then
 						table.insert(Connections, f:GetPropertyChangedSignal("Visible"):Connect(function()
-							if (Flags.HideTowerScreen or Flags.GameAutoHideFight) and f.Visible then
-								f.Visible = false
+							if f.Visible then
+								local hb = g:FindFirstChild("HideBattleButton")
+								if hb and not hb.Visible then hb.Visible = true end
+								if Flags.HideTowerScreen or Flags.GameAutoHideFight then
+									local sbh = g:FindFirstChild("SetBattleHidden")
+									if sbh and sbh:IsA("BindableFunction") then
+										pcall(function() sbh:Invoke(true) end)
+									else
+										f.Visible = false
+									end
+								end
 							end
 						end))
 					end
@@ -2759,12 +2914,22 @@ ToggleRefs.HideTowerScreen = TowerCastleSec:Toggle({
 		local pg = LocalPlayer:FindFirstChild("PlayerGui")
 		for _, gName in ipairs({ "BattleGui", "BattleGui2" }) do
 			local g = pg and pg:FindFirstChild(gName)
-			local bs = g and g:FindFirstChild("BattleScreen")
-			if bs then
+			if g then
+				local sbh = g:FindFirstChild("SetBattleHidden")
+				local bs = g:FindFirstChild("BattleScreen")
+				local hb = g:FindFirstChild("HideBattleButton")
 				if on then
-					bs.Visible = false
-				elseif InBattle then
-					bs.Visible = true
+					if sbh and sbh:IsA("BindableFunction") then
+						pcall(function() sbh:Invoke(true) end)
+					elseif bs then
+						bs.Visible = false
+					end
+				elseif InBattle or (hb and hb.Visible) then
+					if sbh and sbh:IsA("BindableFunction") then
+						pcall(function() sbh:Invoke(false) end)
+					elseif bs then
+						bs.Visible = true
+					end
 				end
 			end
 		end
@@ -2778,7 +2943,7 @@ TowerCastleSec:Button({
 		TowerStatus:UpdateName("Castle: Paused on wave")
 	end,
 })
-TowerCastleSec:Button({ Name = "Give Up Run", Callback = function() fireRemote("GiveUpTower") end })
+TowerCastleSec:Button({ Name = "Give Up Run", Callback = function() Window._cleanGiveUpTower() end })
 
 TowerMutationSec:Header({ Name = "Mutation Macro" })
 TowerMutationSec:Dropdown({
@@ -2817,6 +2982,13 @@ ToggleRefs.AutoMutationMacro = TowerMutationSec:Toggle({
 					TowerStatus:UpdateName("Mutation: Paused for " .. blocker)
 					task.wait(1.0)
 				elseif trig then
+					local poppedLuck = {}
+					if Flags.AutoUsePetLuck then
+						Window._equipBestPet("luck")
+					end
+					if Flags.AutoUsePotionLuck then
+						poppedLuck = Window._popBestLuckPotions() or {}
+					end
 					-- Pop 1 of each selected potion if not active
 					local pg = LocalPlayer:FindFirstChild("PlayerGui")
 					local grid = pg and pg:FindFirstChild("WeatherGui") and pg.WeatherGui:FindFirstChild("PotionIndicator") and pg.WeatherGui.PotionIndicator:FindFirstChild("PotionGrid")
@@ -2830,20 +3002,38 @@ ToggleRefs.AutoMutationMacro = TowerMutationSec:Toggle({
 						end
 					end
 					for id, isSel in pairs(SelectedPotions or {}) do
-						if isSel and byId[id] and not activeImgs[byId[id].image] then
+						if isSel and not poppedLuck[id] and byId[id] and not activeImgs[byId[id].image] then
 							fireRemote("UseItem", id, 1)
 							task.wait(0.25)
 						end
 					end
 					TowerStatus:UpdateName("Mutation (" .. tostring(why) .. ") -> Macro!")
 					runTicketMacroOnce()
-					task.wait(0.4)
+					task.wait(4.2)
 				else
 					TowerStatus:UpdateName("Waiting Mutation (" .. CurrentWeatherId .. ")")
 					task.wait(2.0)
 				end
 			end
 		end)
+	end,
+})
+
+ToggleRefs.AutoUsePotionLuck = TowerMutationSec:Toggle({
+	Name = "Auto Use Potion Luck",
+	Default = Flags.AutoUsePotionLuck,
+	Callback = function(on)
+		Flags.AutoUsePotionLuck = on
+		saveConfig()
+	end,
+})
+
+ToggleRefs.AutoUsePetLuck = TowerMutationSec:Toggle({
+	Name = "Auto Use Pet Luck",
+	Default = Flags.AutoUsePetLuck,
+	Callback = function(on)
+		Flags.AutoUsePetLuck = on
+		saveConfig()
 	end,
 })
 
@@ -2895,9 +3085,11 @@ local RelicMissingLbl = RelRight:Label({ Text = "Missing: ..." })
 local ALL_RELICS = {}
 local RELIC_NAMES = { "★ Smart: Best Craftable" }
 local RELIC_BY_NAME = {}
+local RAID_SHOP_BY_ACC = {}
 do
 	local ok1, ad1 = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("AccessoryData")) end)
 	local ok2, ad2 = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("AccessoryData2")) end)
+	local okR, rsd = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("RaidShopData")) end)
 	if ok1 and ad1 and ad1.Accessories then
 		for _, r in ipairs(ad1.Accessories) do
 			table.insert(ALL_RELICS, { data = r, tier = 1 })
@@ -2906,6 +3098,24 @@ do
 	if ok2 and ad2 and ad2.Accessories then
 		for _, r in ipairs(ad2.Accessories) do
 			table.insert(ALL_RELICS, { data = r, tier = 2 })
+		end
+	end
+	if okR and type(rsd) == "table" and type(rsd.Shops) == "table" then
+		for _, shop in pairs(rsd.Shops) do
+			if type(shop) == "table" then
+				local sId = shop.id
+				local sName = shop.name or tostring(sId or "Raid")
+				for _, it in ipairs(shop.items or shop.Items or {}) do
+					if type(it) == "table" and it.accessoryId then
+						RAID_SHOP_BY_ACC[it.accessoryId] = {
+							shopId = sId,
+							shopName = sName,
+							itemId = it.id,
+							price = it.price or {},
+						}
+					end
+				end
+			end
 		end
 	end
 	for _, entry in ipairs(ALL_RELICS) do
@@ -2929,31 +3139,55 @@ end
 local function checkRelicReqs(entry)
 	local r = entry.data
 	local reqs = r.requirements or {}
-	if #reqs == 0 then return false, 999999, {} end
+	local shopInfo = RAID_SHOP_BY_ACC[r.id]
 	local okC, CardData = pcall(function() return require(ReplicatedStorage.ModuleScripts.CardData) end)
+	local okI, ItemData = pcall(function() return require(ReplicatedStorage.ModuleScripts.ItemData) end)
 	local lines = {}
 	local totalMissing = 0
-	for _, req in ipairs(reqs) do
-		local need = tonumber(req.amount) or 1
-		local have = 0
-		local itemLabel = tostring(req.cardId or req.itemId or "?")
-		if req.cardId then
-			local cInfo = okC and CardData and CardData.ById and CardData.ById[req.cardId]
-			itemLabel = cInfo and cInfo.name or req.cardId
-			local okCnt, cnt = invokeRemote("RequestCardCount", req.cardId, req.borderLevel or 1)
-			if okCnt and type(cnt) == "number" then have = cnt end
-		elseif req.itemId then
-			have = tonumber(OwnedItemsCache[req.itemId]) or 0
+
+	if #reqs > 0 then
+		for _, req in ipairs(reqs) do
+			local need = tonumber(req.amount) or 1
+			local have = 0
+			local itemLabel = tostring(req.cardId or req.itemId or "?")
+			if req.cardId then
+				local cInfo = okC and CardData and CardData.ById and CardData.ById[req.cardId]
+				itemLabel = cInfo and cInfo.name or req.cardId
+				local okCnt, cnt = invokeRemote("RequestCardCount", req.cardId, req.borderLevel or 1)
+				if okCnt and type(cnt) == "number" then have = cnt end
+			elseif req.itemId then
+				local iInfo = okI and ItemData and ItemData.ById and ItemData.ById[req.itemId]
+				itemLabel = (iInfo and iInfo.name) or req.itemId
+				have = tonumber(OwnedItemsCache[req.itemId]) or 0
+			end
+			local miss = math.max(0, need - have)
+			totalMissing += miss
+			if miss > 0 then
+				table.insert(lines, string.format("• %s: %d / %d (Need %d)", itemLabel, have, need, miss))
+			else
+				table.insert(lines, string.format("• %s: %d / %d ✓", itemLabel, have, need))
+			end
 		end
-		local miss = math.max(0, need - have)
-		totalMissing += miss
-		if miss > 0 then
-			table.insert(lines, string.format("• %s: %d/%d (Need %d)", itemLabel, have, need, miss))
-		else
-			table.insert(lines, string.format("• %s: %d/%d ✓", itemLabel, have, need))
+		return (totalMissing == 0), totalMissing, lines
+	elseif shopInfo and type(shopInfo.price) == "table" then
+		table.insert(lines, string.format("Raid Shop: %s", tostring(shopInfo.shopName)))
+		for itemId, needAmt in pairs(shopInfo.price) do
+			local need = tonumber(needAmt) or 1
+			local iInfo = okI and ItemData and ItemData.ById and ItemData.ById[itemId]
+			local itemLabel = (iInfo and iInfo.name) or tostring(itemId)
+			local have = tonumber(OwnedItemsCache[itemId]) or 0
+			local miss = math.max(0, need - have)
+			totalMissing += miss
+			if miss > 0 then
+				table.insert(lines, string.format("• %s: %d / %d (Need %d)", itemLabel, have, need, miss))
+			else
+				table.insert(lines, string.format("• %s: %d / %d ✓", itemLabel, have, need))
+			end
 		end
+		return (totalMissing == 0), totalMissing, lines
 	end
-	return (totalMissing == 0), totalMissing, lines
+
+	return false, 999999, {}
 end
 
 local function pickBestCraftableRelic()
@@ -2962,8 +3196,8 @@ local function pickBestCraftableRelic()
 	local bestReady, bestReadyScore = nil, -1
 	local bestAny, bestAnyScore = ALL_RELICS[1], -1
 	for _, entry in ipairs(ALL_RELICS) do
-		local reqs = entry.data.requirements or {}
-		if #reqs > 0 then
+		local isCraftable = (entry.data.requirements and #entry.data.requirements > 0) or (RAID_SHOP_BY_ACC[entry.data.id] ~= nil)
+		if isCraftable then
 			local sc = scoreRelic(entry)
 			local ready = checkRelicReqs(entry)
 			if ready and sc > bestReadyScore then
@@ -2979,6 +3213,20 @@ local function pickBestCraftableRelic()
 	return bestReady or bestAny, (bestReady ~= nil)
 end
 
+local function craftOrBuyRelic(entry)
+	if not entry or not entry.data then return false end
+	local shopInfo = RAID_SHOP_BY_ACC[entry.data.id]
+	if shopInfo then
+		fireRemote("BuyRaidItem", shopInfo.itemId, shopInfo.shopId)
+		return true
+	elseif entry.data.requirements and #entry.data.requirements > 0 then
+		local rem = (entry.tier == 2) and "BuyAccessory2" or "BuyAccessory"
+		fireRemote(rem, entry.data.id)
+		return true
+	end
+	return false
+end
+
 local function inspectRelic(entry)
 	local isReadyPick = false
 	if SmartRelicMode then
@@ -2992,24 +3240,25 @@ local function inspectRelic(entry)
 		if SmartRelicMode then
 			RelicNameLbl:UpdateName((isReadyPick and "★ Best Ready: " or "★ Best Target: ") .. displayTitle)
 		else
-			RelicNameLbl:UpdateName("Relic: " .. displayTitle)
+			RelicNameLbl:UpdateName("Selected: " .. displayTitle)
 		end
 	end
 	if RelicIcon and RelicIcon.SetImage then
 		RelicIcon:SetImage(r.image or "")
 	end
 	local eff = r.effects or {}
-	local statsStr = string.format("Luck: +%s | Border: %sx | Roll CD: %sx",
+	local statsStr = string.format("Luck: +%s  |  Border: %sx  |  Roll CD: %sx",
 		tostring(eff.luckBonus or 0), tostring(eff.borderLuckMult or 1), tostring(eff.rollCdMult or 1))
 	RelicStatsLbl:UpdateName(statsStr)
 
-	local reqs = r.requirements or {}
-	if #reqs == 0 then
-		RelicMissingLbl:UpdateName(r.raidShopOnly and "Source: Raid Shop Only" or "No crafting requirements")
+	local ready, _, lines = checkRelicReqs(entry)
+	if #lines == 0 then
+		RelicMissingLbl:UpdateName(r.raidShopOnly and "Source: Raid Shop (Check Raid NPC)" or "No crafting requirements")
 		return
 	end
-
-	local _, _, lines = checkRelicReqs(entry)
+	if ready then
+		table.insert(lines, "Status: Ready to Craft / Buy! ✓")
+	end
 	RelicMissingLbl:UpdateName(table.concat(lines, "\n"))
 end
 
@@ -3041,19 +3290,24 @@ RelLeft:Button({
 })
 
 RelLeft:Button({
-	Name = "Craft & Equip Relic",
+	Name = "Craft & Equip Best",
 	Callback = function()
 		task.spawn(function()
-			if SmartRelicMode then
-				SelectedRelicEntry = pickBestCraftableRelic()
+			local targetEntry, isReady = pickBestCraftableRelic()
+			if not SmartRelicMode and SelectedRelicEntry then
+				targetEntry = SelectedRelicEntry
+				isReady = checkRelicReqs(targetEntry)
 			end
-			if not SelectedRelicEntry then return end
-			local rem = (SelectedRelicEntry.tier == 2) and "BuyAccessory2" or "BuyAccessory"
-			fireRemote(rem, SelectedRelicEntry.data.id)
-			task.wait(0.35)
-			fireRemote("EquipAccessory", SelectedRelicEntry.data.id)
+			if not targetEntry then return end
+			if isReady then
+				craftOrBuyRelic(targetEntry)
+				task.wait(0.35)
+			else
+				Window:Notify({ Title = "Relics", Description = "Missing materials for " .. tostring(targetEntry.data.name), Lifetime = 2.5 })
+			end
+			fireRemote("EquipAccessory", targetEntry.data.id)
 			task.wait(0.2)
-			inspectRelic(SelectedRelicEntry)
+			inspectRelic(targetEntry)
 		end)
 	end,
 })
@@ -3068,16 +3322,21 @@ RelLeft:Button({
 })
 
 RelRight:Button({
-	Name = "Auto Craft All Ready Relics",
+	Name = "Auto Craft All Ready",
 	Callback = function()
-		for _, entry in ipairs(ALL_RELICS) do
-			if entry.data.requirements and #entry.data.requirements > 0 then
-				local rem = (entry.tier == 2) and "BuyAccessory2" or "BuyAccessory"
-				fireRemote(rem, entry.data.id)
-				task.wait(0.15)
+		task.spawn(function()
+			fireRemote("RequestItemSync")
+			task.wait(0.2)
+			local crafted = 0
+			for _, entry in ipairs(ALL_RELICS) do
+				if checkRelicReqs(entry) and craftOrBuyRelic(entry) then
+					crafted += 1
+					task.wait(0.2)
+				end
 			end
-		end
-		inspectRelic(SelectedRelicEntry)
+			Window:Notify({ Title = "Relics", Description = string.format("Crafted/Bought %d ready relic(s)!", crafted), Lifetime = 2.5 })
+			inspectRelic(SelectedRelicEntry)
+		end)
 	end,
 })
 
@@ -3164,7 +3423,7 @@ ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 						TowerPaused = false
 					end
 					local changesAt = tonumber(rs:GetAttribute("ChangesAt"))
-					local rem = changesAt and math.max(0, math.floor(changesAt - os.time())) or 5
+					local rem = changesAt and math.max(0, math.floor(changesAt - workspace:GetServerTimeNow())) or 5
 					RaidStatusLabel:UpdateName("Raid Closed • Opens in " .. rem .. "s")
 					task.wait(1)
 				else
@@ -3856,8 +4115,8 @@ RelRight:Header({ Name = "Skill Tree & Sacrifice" })
 local SkillAvailLbl = RelRight:Label({ Text = "Available Skills: Checking..." })
 local SKILL_EFFECTS = {
 	"Luck", "RollSpeed", "BorderChance", "BattleSpeed",
-	"CastleBattleSpeed", "CastleFloorLuck", "RaidDropChance",
-	"RaidStock", "PotionDuration", "KingFragments", "SoulFragments",
+	"CastleBattleSpeed", "CastleFloorLuck", "CastleFloorBorder", "CastleGeneration",
+	"RaidDropChance", "RaidStock", "PotionDuration", "KingFragments", "SoulFragments",
 }
 local SelectedSkillEffects = {
 	Luck = true, RollSpeed = true, BorderChance = true,
@@ -3876,18 +4135,22 @@ local function refreshAvailableSkills(stState)
 	if not (okS and type(SkillTreeData) == "table" and stState and type(stState.owned) == "table") then return end
 	local ptsMain = tonumber(stState.skillPoints) or 0
 	local ptsRaid = tonumber(stState.raidSkillPoints) or 0
-	local names = {}
+	local lines = {}
 	for _, tree in ipairs(SkillTreeData.Trees or {}) do
+		local treeLabel = (tree.id == "main" and "Main") or (tree.id == "raid" and "Raid") or "Castle"
 		for _, node in ipairs(SkillTreeData.getNodes(tree.id) or {}) do
 			if not node.isCenter and not SkillTreeData.isOwned(stState.owned, tree.id, node.id)
 				and SkillTreeData.isAvailable(stState.owned, tree.id, node.id) then
-				table.insert(names, string.format("%s (%s, %dpt)", tostring(node.effect or node.name), tree.id, tonumber(node.cost) or 1))
-				if #names >= 6 then break end
+				local title = tostring(node.name or node.effect or node.id)
+				local cost = tonumber(node.cost) or 1
+				table.insert(lines, string.format("• %s (%s • %d pt)", title, treeLabel, cost))
+				if #lines >= 6 then break end
 			end
 		end
+		if #lines >= 6 then break end
 	end
-	local listTxt = (#names > 0) and table.concat(names, ", ") or "None"
-	SkillAvailLbl:UpdateName(string.format("Pts: %d | RaidPts: %d\nNext: %s", ptsMain, ptsRaid, listTxt))
+	local body = (#lines > 0) and table.concat(lines, "\n") or "• All unlocked!"
+	SkillAvailLbl:UpdateName(string.format("Points: %d Main  |  %d Raid\n%s", ptsMain, ptsRaid, body))
 end
 
 do
@@ -4182,6 +4445,9 @@ ToggleRefs.AutoFish = FishSec:Toggle({
 						FishState = "idle"
 						FishReelSent = false
 					end
+					if Flags.AutoEquipBestPetFish then
+						Window._equipBestPet("fish")
+					end
 					if not isInLobby() then
 						pcall(function() fireRemote("TeleportToWorld", "lobby") end)
 						task.wait(2)
@@ -4287,6 +4553,9 @@ ToggleRefs.AutoDig = DigSec:Toggle({
 					if digPausedPrio then
 						digPausedPrio = false
 						fireRemote("DigAction", "Auto", true)
+					end
+					if Flags.AutoEquipBestPetMine then
+						Window._equipBestPet("dig")
 					end
 					local char = LocalPlayer.Character
 					local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -4397,6 +4666,9 @@ ToggleRefs.AutoMine = MineSec:Toggle({
 					if minePausedPrio then
 						minePausedPrio = false
 						fireRemote("MiningAction", "Auto", true)
+					end
+					if Flags.AutoEquipBestPetMine then
+						Window._equipBestPet("mine")
 					end
 					ensurePickaxeEquipped()
 					local node, nodePos, veinId = findMiningNode()
@@ -4520,7 +4792,35 @@ GearSec:Button({
 	end,
 })
 
+do
+	local PetSec = ActTab:Section({ Side = "Right" })
+	PetSec:Header({ Name = "Pet Auto-Equip" })
+	ToggleRefs.AutoEquipBestPetFish = PetSec:Toggle({
+		Name = "Auto Equip Best Pet",
+		Default = Flags.AutoEquipBestPetFish,
+		Callback = function(on)
+			Flags.AutoEquipBestPetFish = on
+			saveConfig()
+			if on then
+				task.spawn(function() Window._equipBestPet("fish", true) end)
+			end
+		end,
+	})
+	ToggleRefs.AutoEquipBestPetMine = PetSec:Toggle({
+		Name = "Auto Equip Best Pet For Mining",
+		Default = Flags.AutoEquipBestPetMine,
+		Callback = function(on)
+			Flags.AutoEquipBestPetMine = on
+			saveConfig()
+			if on then
+				task.spawn(function() Window._equipBestPet("mine", true) end)
+			end
+		end,
+	})
+end
+
 -- ==================== 6. TELEPORTS TAB ====================
+do
 local TpLeft  = TpTab:Section({ Side = "Left" })
 local TpRight = TpTab:Section({ Side = "Right" })
 
@@ -4614,8 +4914,10 @@ TpRight:Dropdown({
 	Default = 1,
 	Callback = function(v) task.spawn(function() teleportNearNpc(v, 2.0) end) end,
 })
+end
 
 -- ==================== 7. PLAYER & SETTINGS TAB ====================
+do
 local SetLeft  = SettingsTab:Section({ Side = "Left" })
 local SetRight = SettingsTab:Section({ Side = "Right" })
 
@@ -4737,9 +5039,16 @@ ToggleRefs.GameAutoHideFight = SetRight:Toggle({
 		for _, gName in ipairs({ "BattleGui", "BattleGui2" }) do
 			local g = pg and pg:FindFirstChild(gName)
 			if g then
-				for _, fName in ipairs({ "BattleScreen", "FloorScreen" }) do
-					local f = g:FindFirstChild(fName)
-					if f and on then f.Visible = false end
+				local sbh = g:FindFirstChild("SetBattleHidden")
+				if on then
+					if sbh and sbh:IsA("BindableFunction") then
+						pcall(function() sbh:Invoke(true) end)
+					else
+						for _, fName in ipairs({ "BattleScreen", "FloorScreen" }) do
+							local f = g:FindFirstChild(fName)
+							if f then f.Visible = false end
+						end
+					end
 				end
 			end
 		end
@@ -4866,6 +5175,7 @@ SetRight:Button({
 	end,
 })
 SetRight:Button({ Name = "Unload UI", Callback = function() Window:Unload() end })
+end
 
 -- ==================== 8. MIC TAB ====================
 do
