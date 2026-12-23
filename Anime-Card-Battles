@@ -1932,6 +1932,7 @@ local RaidDemanding = false
 local isMutationTriggerActive = function() return false end
 local isSeaBossActiveFn = function() return false end
 
+local Window
 local function isPriorityModeDemanding(modeName)
 	if modeName == "Mutation Macro" then
 		return Flags.AutoMutationMacro == true and (isMutationTriggerActive() == true)
@@ -2195,7 +2196,7 @@ do
 end
 
 -- ==================== Build Organized MacLib Window ====================
-local Window = MacLib:Window({
+Window = MacLib:Window({
 	Title = "SkyBlue Hub",
 	Subtitle = "Anime Card Battles: Rebirth",
 	Size = UDim2.fromOffset(780, 576),
@@ -6089,7 +6090,7 @@ local WORLD_TP_MAP = {
 }
 TpLeft:Dropdown({
 	Name = "Worlds",
-	Options = { "Lobby", "1. Namek", "2. Leaf Village", "3. Dressrosa", "4. Shibuya", "5. Soul Society", "6. Train to Kyoto", "7. Isekai", "8. Clover Kingdom", "Infinity Castle" },
+	Options = { "Lobby", "1. Namek", "2. Leaf Village", "3. Dressrosa", "4. Shibuya", "5. Soul Society", "6. Train to Kyoto", "7. Isekai", "8. Clover Kingdom", "9. Hellsing Mansion", "Infinity Castle" },
 	Default = 1,
 	Callback = function(v) fireRemote("TeleportToWorld", WORLD_TP_MAP[v] or "lobby") end,
 })
@@ -6420,7 +6421,7 @@ SetRight:Button({
 	Callback = function()
 		PriorityOrder = { "Mutation Macro", "Auto Raid", "Auto Fishing", "None", "None", "None", "None", "None", "None", "None" }
 		for k in pairs(Flags) do
-			if k == "AutoSaveConfig" or k == "MultiAccountConfig" or k == "EnablePriority" or k == "SkipCooldown" or k == "LoopFarm" or k == "AutoPauseCastleForRaid" or k == "StartupAnimation" then
+			if k == "AutoSaveConfig" or k == "MultiAccountConfig" or k == "EnablePriority" or k == "SkipCooldown" or k == "LoopFarm" or k == "AutoPauseCastleForRaid" or k == "StartupAnimation" or k == "AutoUsePotionLuck" or k == "AutoUsePetLuck" then
 				Flags[k] = true
 			else
 				Flags[k] = false
