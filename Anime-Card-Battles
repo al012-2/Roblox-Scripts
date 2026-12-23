@@ -526,10 +526,111 @@ do
 		local searchResultsFrame = Instance.new("Frame")
 		searchResultsFrame.Name = "SearchResults"
 		searchResultsFrame.BackgroundTransparency = 1
-		searchResultsFrame.Position = UDim2.fromOffset(0, 52)
-		searchResultsFrame.Size = UDim2.new(1, 0, 1, -52)
+		searchResultsFrame.Position = UDim2.fromOffset(0, 108)
+		searchResultsFrame.Size = UDim2.new(1, 0, 1, -108)
 		searchResultsFrame.Visible = false
 		searchResultsFrame.Parent = content
+
+		-- Live Timers Bar (Raid, World Boss, Lone Reader, Sea Boss, Weather, Events)
+		local timersBar = Instance.new("Frame")
+		timersBar.Name = "TimersBar"
+		timersBar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		timersBar.BackgroundTransparency = 0.96
+		timersBar.BorderSizePixel = 0
+		timersBar.Position = UDim2.fromOffset(0, 52)
+		timersBar.Size = UDim2.new(1, 0, 0, 56)
+		timersBar.Parent = content
+
+		local timersDivider = Instance.new("Frame", timersBar)
+		timersDivider.AnchorPoint = Vector2.new(0, 1)
+		timersDivider.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		timersDivider.BackgroundTransparency = 0.9
+		timersDivider.BorderSizePixel = 0
+		timersDivider.Position = UDim2.fromScale(0, 1)
+		timersDivider.Size = UDim2.new(1, 0, 0, 1)
+
+		local timersGridHolder = Instance.new("Frame", timersBar)
+		timersGridHolder.BackgroundTransparency = 1
+		timersGridHolder.Size = UDim2.fromScale(1, 1)
+		local timersPad = Instance.new("UIPadding", timersGridHolder)
+		timersPad.PaddingLeft = UDim.new(0, 14)
+		timersPad.PaddingRight = UDim.new(0, 14)
+		timersPad.PaddingTop = UDim.new(0, 6)
+		timersPad.PaddingBottom = UDim.new(0, 6)
+
+		local timersGrid = Instance.new("UIGridLayout", timersGridHolder)
+		timersGrid.CellSize = UDim2.new(1/3, -5, 0, 19)
+		timersGrid.CellPadding = UDim2.fromOffset(7, 5)
+		timersGrid.SortOrder = Enum.SortOrder.LayoutOrder
+		timersGrid.FillDirection = Enum.FillDirection.Horizontal
+
+		local timerPills = {}
+		local TIMER_DEFS = {
+			{ key = "raid",    text = "Raid: ..." },
+			{ key = "wb",      text = "World Boss: ..." },
+			{ key = "reader",  text = "Lone Reader: ..." },
+			{ key = "sea",     text = "Sea Boss: Random" },
+			{ key = "weather", text = "Weather: ..." },
+			{ key = "events",  text = "Events: ..." },
+		}
+		for idx, def in ipairs(TIMER_DEFS) do
+			local pill = Instance.new("Frame", timersGridHolder)
+			pill.Name = "Timer_" .. def.key
+			pill.LayoutOrder = idx
+			pill.BackgroundColor3 = Color3.fromRGB(16, 24, 36)
+			pill.BackgroundTransparency = 0.35
+			pill.BorderSizePixel = 0
+			Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 6)
+			local pStroke = Instance.new("UIStroke", pill)
+			pStroke.Color = Color3.fromRGB(125, 211, 252)
+			pStroke.Transparency = 0.82
+			pStroke.Thickness = 1
+
+			local dot = Instance.new("Frame", pill)
+			dot.AnchorPoint = Vector2.new(0, 0.5)
+			dot.Position = UDim2.new(0, 7, 0.5, 0)
+			dot.Size = UDim2.fromOffset(6, 6)
+			dot.BackgroundColor3 = Color3.fromRGB(125, 211, 252)
+			dot.BorderSizePixel = 0
+			Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+			local lbl = Instance.new("TextLabel", pill)
+			lbl.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+			lbl.Text = def.text
+			lbl.TextColor3 = Color3.fromRGB(220, 235, 250)
+			lbl.TextSize = 10
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.BackgroundTransparency = 1
+			lbl.Position = UDim2.fromOffset(17, 0)
+			lbl.Size = UDim2.new(1, -22, 1, 0)
+
+			timerPills[def.key] = { pill = pill, stroke = pStroke, dot = dot, lbl = lbl }
+		end
+
+		WindowFunctions._alive = true
+		WindowFunctions._timerState = { weatherEndsAt = 0, wbOpen = nil, seaBoss = { active = false, endsAt = 0 } }
+		function WindowFunctions:UpdateTimer(key, text, mode)
+			local entry = timerPills[key]
+			if not entry then return end
+			entry.lbl.Text = text
+			if mode == "open" then
+				entry.dot.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
+				entry.stroke.Color = Color3.fromRGB(74, 222, 128)
+				entry.stroke.Transparency = 0.45
+				entry.lbl.TextColor3 = Color3.fromRGB(187, 247, 208)
+			elseif mode == "soon" then
+				entry.dot.BackgroundColor3 = Color3.fromRGB(251, 191, 36)
+				entry.stroke.Color = Color3.fromRGB(251, 191, 36)
+				entry.stroke.Transparency = 0.52
+				entry.lbl.TextColor3 = Color3.fromRGB(254, 243, 199)
+			else
+				entry.dot.BackgroundColor3 = Color3.fromRGB(125, 211, 252)
+				entry.stroke.Color = Color3.fromRGB(125, 211, 252)
+				entry.stroke.Transparency = 0.82
+				entry.lbl.TextColor3 = Color3.fromRGB(210, 228, 245)
+			end
+		end
 
 		local searchResultsScroll = Instance.new("ScrollingFrame", searchResultsFrame)
 		searchResultsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -916,8 +1017,8 @@ do
 				local elements1 = Instance.new("Frame")
 				elements1.Name = "Elements"
 				elements1.BackgroundTransparency = 1
-				elements1.Position = UDim2.fromOffset(0, 52)
-				elements1.Size = UDim2.new(1, 0, 1, -52)
+				elements1.Position = UDim2.fromOffset(0, 108)
+				elements1.Size = UDim2.new(1, 0, 1, -108)
 
 				local elementsScrolling = Instance.new("ScrollingFrame")
 				elementsScrolling.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -1577,6 +1678,12 @@ local Flags = {
 	AutoPauseCastleForRaid = true,
 	AutoWorldBoss = false,
 	AutoSeaBoss = false,
+	SeaBossStopAt5 = false,
+	EnablePriority = true,
+	HideTowerScreen = false,
+	GameAutoHideFight = false,
+	RaidScaled = false,
+	AutoClaimWBQuests = false,
 	AutoDungeon = false,
 	AutoClaimLoop = false,
 	AutoClaimAch = false,
@@ -1716,8 +1823,74 @@ local function getConfigPath()
 	return "SkyBlueMacLib_Shared.json"
 end
 
-local function saveConfig()
-	if not (writefile and Flags.AutoSaveConfig) then return end
+local PRIORITY_MODES = {
+	"Mutation Macro", "Auto Raid", "Auto Fishing", "Auto Sea Boss",
+	"Auto Infinity Castle", "Auto Mine", "Auto Dig", "Story Farm", "None",
+}
+local PriorityOrder = { "Mutation Macro", "Auto Raid", "Auto Fishing" }
+local SavedSelections = {
+	fishZone = "Dock (Lobby)",
+	storyMode = "normal",
+	startWorld = 1,
+	raidDiff = "nightmare",
+	ticket = "smart",
+	dungeon = "marine",
+	slotMode = "auto",
+	mutations = nil,
+	raids = nil,
+	potions = nil,
+	ores = nil,
+}
+
+local CurrentWeatherId = "none"
+local GlobalBuffEnds = {}
+local RaidDemanding = false
+local isMutationTriggerActive = function() return false end
+local isSeaBossActiveFn = function() return false end
+
+local function isPriorityModeDemanding(modeName)
+	if modeName == "Mutation Macro" then
+		return Flags.AutoMutationMacro == true and (isMutationTriggerActive() == true)
+	elseif modeName == "Auto Raid" then
+		return Flags.AutoRaid == true and RaidDemanding == true
+	elseif modeName == "Auto Sea Boss" then
+		return Flags.AutoSeaBoss == true and (isSeaBossActiveFn() == true)
+	elseif modeName == "Auto Fishing" then
+		return Flags.AutoFish == true
+	elseif modeName == "Auto Mine" then
+		return Flags.AutoMine == true
+	elseif modeName == "Auto Dig" then
+		return Flags.AutoDig == true
+	elseif modeName == "Auto Infinity Castle" then
+		return Flags.AutoTower == true
+	elseif modeName == "Story Farm" then
+		return Flags.AutoFarmOrder == true
+	end
+	return false
+end
+
+local function getPriorityRank(modeName)
+	for i, m in ipairs(PriorityOrder) do
+		if m == modeName then return i end
+	end
+	return 99
+end
+
+local function getHigherPriorityBlocker(myModeName)
+	if not Flags.EnablePriority then return nil end
+	local myRank = getPriorityRank(myModeName)
+	local limit = math.min(myRank - 1, #PriorityOrder)
+	for r = 1, limit do
+		local m = PriorityOrder[r]
+		if m and m ~= "None" and m ~= myModeName and isPriorityModeDemanding(m) then
+			return m
+		end
+	end
+	return nil
+end
+
+local function saveConfig(force)
+	if not (writefile and (force or Flags.AutoSaveConfig)) then return end
 	local flagsCopy = {}
 	for k, v in pairs(Flags) do
 		if type(v) == "boolean" or type(v) == "number" or type(v) == "string" then
@@ -1733,6 +1906,8 @@ local function saveConfig()
 		multiAccount = Flags.MultiAccountConfig,
 		autoSave = Flags.AutoSaveConfig,
 		flags = flagsCopy,
+		priorityOrder = PriorityOrder,
+		selections = SavedSelections,
 	}
 	pcall(function()
 		writefile(getConfigPath(), HttpService:JSONEncode(payload))
@@ -1772,6 +1947,24 @@ local function loadConfig()
 			if Flags[k] ~= nil and type(v) == type(Flags[k]) then
 				Flags[k] = v
 			end
+		end
+	end
+	if type(data.priorityOrder) == "table" and #data.priorityOrder >= 3 then
+		for i = 1, 3 do
+			local v = data.priorityOrder[i]
+			if type(v) == "string" and table.find(PRIORITY_MODES, v) then
+				PriorityOrder[i] = v
+			end
+		end
+	end
+	if type(data.selections) == "table" then
+		for _, k in ipairs({ "fishZone", "storyMode", "startWorld", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores" }) do
+			if data.selections[k] ~= nil then
+				SavedSelections[k] = data.selections[k]
+			end
+		end
+		if type(SavedSelections.slotMode) == "string" then
+			BattleSlotMode = SavedSelections.slotMode
 		end
 	end
 end
@@ -1915,7 +2108,7 @@ end
 local Window = MacLib:Window({
 	Title = "SkyBlue Hub",
 	Subtitle = "Anime Card Battles: Rebirth",
-	Size = UDim2.fromOffset(780, 520),
+	Size = UDim2.fromOffset(780, 576),
 	ShowUserInfo = true,
 	Keybind = Enum.KeyCode.RightControl,
 	AcrylicBlur = false,
@@ -1925,6 +2118,7 @@ local Window = MacLib:Window({
 Window:SetScale(SavedState.uiScale)
 
 Window.onUnloaded(function()
+	Window._alive = false
 	for k in pairs(Flags) do Flags[k] = false end
 	for _, c in ipairs(Connections) do
 		if c and c.Connected then c:Disconnect() end
@@ -1976,8 +2170,8 @@ local WORLDS_ORDER = {
 	{ worldId = "BlackCloverWorld", name = "8. Clover Kingdom", npcs = { "bc_magna_npc", "bc_nacht_npc", "boss_yami" } },
 }
 local MODES = { "normal", "medium", "hard", "extreme", "impossible" }
-local SelectedMode = "normal"
-local StartWorldIndex = 1
+local SelectedMode = (type(SavedSelections.storyMode) == "string" and SavedSelections.storyMode) or "normal"
+local StartWorldIndex = (type(SavedSelections.startWorld) == "number" and math.clamp(SavedSelections.startWorld, 1, #WORLDS_ORDER)) or 1
 
 local worldNames = {}
 for _, w in ipairs(WORLDS_ORDER) do table.insert(worldNames, w.name) end
@@ -1991,8 +2185,13 @@ local tgAutoStory = StoryAutoSec:Toggle({
 		yieldSlotFor("AutoFarmOrder")
 		task.spawn(function()
 			while Flags.AutoFarmOrder do
+				local blocker = getHigherPriorityBlocker("Story Farm")
+				if blocker then
+					StoryStatus:UpdateName("Story: Paused for " .. blocker)
+					task.wait(1.0)
+				else
 				for wIdx = StartWorldIndex, #WORLDS_ORDER do
-					if not Flags.AutoFarmOrder then break end
+					if not Flags.AutoFarmOrder or getHigherPriorityBlocker("Story Farm") then break end
 					local world = WORLDS_ORDER[wIdx]
 					local targetList = {}
 					for _, npcId in ipairs(world.npcs) do
@@ -2027,6 +2226,7 @@ local tgAutoStory = StoryAutoSec:Toggle({
 				end
 				StartWorldIndex = 1
 				task.wait(1)
+				end
 			end
 		end)
 	end,
@@ -2037,19 +2237,26 @@ ToggleRefs.AutoFarmOrder = tgAutoStory
 StoryAutoSec:Dropdown({
 	Name = "Difficulty",
 	Options = { "Normal", "Medium", "Hard", "Extreme", "Impossible" },
-	Default = 1,
+	Default = table.find(MODES, SelectedMode) or 1,
 	Required = true,
-	Callback = function(val) SelectedMode = string.lower(val) end,
+	Callback = function(val)
+		SelectedMode = string.lower(val)
+		SavedSelections.storyMode = SelectedMode
+	end,
 })
 
 StoryAutoSec:Dropdown({
 	Name = "Start World",
 	Options = worldNames,
-	Default = 1,
+	Default = StartWorldIndex,
 	Required = true,
 	Callback = function(val)
 		for i, w in ipairs(WORLDS_ORDER) do
-			if w.name == val then StartWorldIndex = i break end
+			if w.name == val then
+				StartWorldIndex = i
+				SavedSelections.startWorld = i
+				break
+			end
 		end
 	end,
 })
@@ -2065,7 +2272,8 @@ regLang(tgSkipCd, "Smart Cooldown Skip", "تخطي الكولداون")
 regLang(tgLoopFarm, "Loop Worlds", "تكرار العوالم")
 
 -- ==================== 2. INFINITY CASTLE TAB ====================
-local SelectedPotions = { star_potion = true, luck_potion_3 = true, roll_speed_3 = true }
+local SelectedPotions = (type(SavedSelections.potions) == "table" and SavedSelections.potions) or { star_potion = true, luck_potion_3 = true, roll_speed_3 = true }
+SavedSelections.potions = SelectedPotions
 
 local TowerStatusSec    = TowerTab:Section({ Side = "Left" })
 local TowerTicketsSec   = TowerTab:Section({ Side = "Left" })
@@ -2146,7 +2354,7 @@ local TICKET_MAP = {
 	["Floor Ticket (250)"]    = "floor_key_250",
 	["Instant Ticket"]        = "instant_ticket",
 }
-local SelectedTicket = "smart"
+local SelectedTicket = (type(SavedSelections.ticket) == "string" and SavedSelections.ticket) or "smart"
 
 local function pickSmartTicket()
 	if SelectedTicket ~= "smart" then return SelectedTicket end
@@ -2198,6 +2406,12 @@ local function runTicketMacroOnce()
 	local tk = pickSmartTicket()
 	TowerStatus:UpdateName("1/4 Using Ticket: " .. tk)
 	fireRemote("UseItem", tk, 1, true)
+	if tk == "instant_ticket" then
+		task.wait(0.35)
+		TowerStatus:UpdateName("Instant Ticket used!")
+		fireRemote("ClaimQuest")
+		return
+	end
 	task.wait(0.4)
 	TowerStatus:UpdateName("2/4 Entering Castle...")
 	local seqBefore = BattleSeq
@@ -2214,12 +2428,20 @@ local function runTicketMacroOnce()
 end
 
 TowerTicketsSec:Header({ Name = "Tickets" })
+local TICKET_LABELS = { "Smart (Best Owned)", "Floor Ticket (10000)", "Floor Ticket (5000)", "Floor Ticket (1000)", "Floor Ticket (500)", "Floor Ticket (250)", "Instant Ticket" }
+local ticketDefaultIdx = 1
+for idx, lbl in ipairs(TICKET_LABELS) do
+	if TICKET_MAP[lbl] == SelectedTicket then ticketDefaultIdx = idx; break end
+end
 TowerTicketsSec:Dropdown({
 	Name = "Floor Ticket",
-	Options = { "Smart (Best Owned)", "Floor Ticket (10000)", "Floor Ticket (5000)", "Floor Ticket (1000)", "Floor Ticket (500)", "Floor Ticket (250)", "Instant Ticket" },
-	Default = 1,
+	Options = TICKET_LABELS,
+	Default = ticketDefaultIdx,
 	Required = true,
-	Callback = function(val) SelectedTicket = TICKET_MAP[val] or "smart" end,
+	Callback = function(val)
+		SelectedTicket = TICKET_MAP[val] or "smart"
+		SavedSelections.ticket = SelectedTicket
+	end,
 })
 
 TowerTicketsSec:Button({
@@ -2233,7 +2455,7 @@ TowerTicketsSec:Button({
 
 TowerTicketsSec:Button({ Name = "Run Macro Once", Callback = runTicketMacroOnce })
 
-TowerTicketsSec:Toggle({
+ToggleRefs.AutoTicketMacro = TowerTicketsSec:Toggle({
 	Name = "Auto Macro Loop",
 	Default = false,
 	Callback = function(on)
@@ -2249,12 +2471,18 @@ TowerTicketsSec:Toggle({
 })
 
 local MUTATION_OPTS = {
+	"Event: Global Luck (+5)",
+	"Event: Admin 2x Luck",
+	"Event: Admin 1.5x Border",
 	"Galactic (+10 Luck)", "Abyss (+6.5 Luck)", "Manga (+4.5 Luck)",
 	"Made in Heaven (+4 Luck)", "Void (+3 Luck)", "Monarch Domain (+2 Luck)",
 	"Lightning (+1.75 Luck)", "Singularity (+1.5 Luck)", "Sharingan (+1.2 Luck)",
 	"Typhoon (+1 Luck)", "Blizzard (+1 Luck)", "Windstorm (+1 Luck)",
 }
 local MUTATION_ID_MAP = {
+	["Event: Global Luck (+5)"] = "event_global_luck",
+	["Event: Admin 2x Luck"] = "event_admin_luck2",
+	["Event: Admin 1.5x Border"] = "event_admin_border15",
 	["Galactic (+10 Luck)"] = "galactic", ["Abyss (+6.5 Luck)"] = "abyss",
 	["Manga (+4.5 Luck)"] = "manga", ["Made in Heaven (+4 Luck)"] = "made_in_heaven",
 	["Void (+3 Luck)"] = "void", ["Monarch Domain (+2 Luck)"] = "monarch_domain",
@@ -2262,27 +2490,74 @@ local MUTATION_ID_MAP = {
 	["Sharingan (+1.2 Luck)"] = "sharingan", ["Typhoon (+1 Luck)"] = "typhoon",
 	["Blizzard (+1 Luck)"] = "blizzard", ["Windstorm (+1 Luck)"] = "windstorm",
 }
-local SelectedMutations = {
+local SelectedMutations = (type(SavedSelections.mutations) == "table" and SavedSelections.mutations) or {
 	galactic = true, abyss = true, manga = true,
 	made_in_heaven = true, void = true, monarch_domain = true,
 }
-local CurrentWeatherId = "unknown"
+SavedSelections.mutations = SelectedMutations
+
+local mutationDefaultLabels = {}
+for _, lbl in ipairs(MUTATION_OPTS) do
+	local id = MUTATION_ID_MAP[lbl]
+	if id and SelectedMutations[id] then
+		table.insert(mutationDefaultLabels, lbl)
+	end
+end
+
+local function updateWeatherState(w, rem)
+	CurrentWeatherId = (type(w) == "string" and w ~= "") and string.lower(w) or "none"
+	WeatherLabel:UpdateName("Weather: " .. CurrentWeatherId)
+	if type(rem) == "number" and rem > 0 and CurrentWeatherId ~= "none" then
+		Window._timerState.weatherEndsAt = workspace:GetServerTimeNow() + rem
+	elseif CurrentWeatherId == "none" then
+		Window._timerState.weatherEndsAt = 0
+	end
+end
+
+isMutationTriggerActive = function()
+	if SelectedMutations[CurrentWeatherId] == true then
+		return true, CurrentWeatherId
+	end
+	if SelectedMutations.event_global_luck == true and (tonumber(GlobalBuffEnds.luck) or 0) > os.time() then
+		return true, "Global Luck"
+	end
+	if SelectedMutations.event_admin_luck2 == true and (tonumber(ReplicatedStorage:GetAttribute("AdminWheelEnd_Luck2")) or 0) > os.time() then
+		return true, "Admin 2x Luck"
+	end
+	if SelectedMutations.event_admin_border15 == true and (tonumber(ReplicatedStorage:GetAttribute("AdminWheelEnd_Border15")) or 0) > os.time() then
+		return true, "Admin 1.5x Border"
+	end
+	return false, nil
+end
 
 do
-	local okW, w = invokeRemote("RequestWeatherState")
-	if okW and type(w) == "string" then
-		CurrentWeatherId = string.lower(w)
-		WeatherLabel:UpdateName("Weather: " .. CurrentWeatherId)
+	local okW, w, wRem = invokeRemote("RequestWeatherState")
+	if okW then
+		updateWeatherState(w, wRem)
 	end
 	local rWc = getRemote("WeatherChanged")
 	if rWc and rWc:IsA("RemoteEvent") then
-		table.insert(Connections, rWc.OnClientEvent:Connect(function(wNew)
-			if type(wNew) == "string" then
-				CurrentWeatherId = string.lower(wNew)
-				WeatherLabel:UpdateName("Weather: " .. CurrentWeatherId)
+		table.insert(Connections, rWc.OnClientEvent:Connect(function(wNew, remNew)
+			updateWeatherState(wNew, remNew)
+		end))
+	end
+	local rGb = getRemote("GlobalBuffUpdated")
+	if rGb and rGb:IsA("RemoteEvent") then
+		table.insert(Connections, rGb.OnClientEvent:Connect(function(data)
+			if type(data) == "table" then
+				GlobalBuffEnds = data
 			end
 		end))
 	end
+	task.spawn(function()
+		while Window._alive do
+			task.wait(5.0)
+			local okR, wR, remR = invokeRemote("RequestWeatherState")
+			if okR then
+				updateWeatherState(wR, remR)
+			end
+		end
+	end)
 end
 
 TowerCastleSec:Header({ Name = "Castle" })
@@ -2345,7 +2620,11 @@ ToggleRefs.AutoTower = TowerCastleSec:Toggle({
 		yieldSlotFor("AutoTower")
 		task.spawn(function()
 			while Flags.AutoTower do
-				if TowerPaused or TowerPausedByRaid then
+				local blocker = getHigherPriorityBlocker("Auto Infinity Castle")
+				if blocker then
+					TowerStatus:UpdateName("Castle: Paused for " .. blocker)
+					task.wait(1)
+				elseif TowerPaused or TowerPausedByRaid then
 					TowerStatus:UpdateName("Castle: Paused (Waiting for Raid/Other)")
 					task.wait(1)
 				else
@@ -2354,6 +2633,10 @@ ToggleRefs.AutoTower = TowerCastleSec:Toggle({
 					LastTowerActivity = os.clock()
 					enterInfinityCastle(Flags.TowerHard, true)
 					while Flags.AutoTower and TowerRunActive and not TowerPaused and not TowerPausedByRaid do
+						if getHigherPriorityBlocker("Auto Infinity Castle") then
+							TowerRunActive = false
+							break
+						end
 						if (os.clock() - LastTowerActivity) > 120 then
 							TowerRunActive = false
 							break
@@ -2369,7 +2652,7 @@ ToggleRefs.AutoTower = TowerCastleSec:Toggle({
 		end)
 	end,
 })
-TowerCastleSec:Toggle({
+ToggleRefs.HideTowerScreen = TowerCastleSec:Toggle({
 	Name = "Hide Fight Screen",
 	Default = false,
 	Callback = function(on)
@@ -2397,7 +2680,7 @@ TowerMutationSec:Dropdown({
 	Name = "Weather Filter",
 	Options = MUTATION_OPTS,
 	Multi = true,
-	Default = { "Galactic (+10 Luck)", "Abyss (+6.5 Luck)", "Manga (+4.5 Luck)", "Made in Heaven (+4 Luck)", "Void (+3 Luck)", "Monarch Domain (+2 Luck)" },
+	Default = mutationDefaultLabels,
 	Callback = function(selMap)
 		SelectedMutations = {}
 		for lbl, on in pairs(selMap) do
@@ -2405,10 +2688,11 @@ TowerMutationSec:Dropdown({
 				SelectedMutations[MUTATION_ID_MAP[lbl]] = true
 			end
 		end
+		SavedSelections.mutations = SelectedMutations
 	end,
 })
 
-TowerMutationSec:Toggle({
+ToggleRefs.AutoMutationMacro = TowerMutationSec:Toggle({
 	Name = "Auto on Mutation",
 	Default = false,
 	Callback = function(on)
@@ -2419,11 +2703,15 @@ TowerMutationSec:Toggle({
 			local byId = (okI and type(ItemData) == "table" and ItemData.ById) or {}
 			while Flags.AutoMutationMacro do
 				local okW, w = invokeRemote("RequestWeatherState")
-				if okW and type(w) == "string" then
-					CurrentWeatherId = string.lower(w)
-					WeatherLabel:UpdateName("Weather: " .. CurrentWeatherId)
+				if okW then
+					updateWeatherState(w)
 				end
-				if SelectedMutations[CurrentWeatherId] then
+				local trig, why = isMutationTriggerActive()
+				local blocker = getHigherPriorityBlocker("Mutation Macro")
+				if blocker then
+					TowerStatus:UpdateName("Mutation: Paused for " .. blocker)
+					task.wait(1.0)
+				elseif trig then
 					-- Pop 1 of each selected potion if not active
 					local pg = LocalPlayer:FindFirstChild("PlayerGui")
 					local grid = pg and pg:FindFirstChild("WeatherGui") and pg.WeatherGui:FindFirstChild("PotionIndicator") and pg.WeatherGui.PotionIndicator:FindFirstChild("PotionGrid")
@@ -2442,12 +2730,12 @@ TowerMutationSec:Toggle({
 							task.wait(0.25)
 						end
 					end
-					TowerStatus:UpdateName("Mutation Match (" .. CurrentWeatherId .. ") -> Macro!")
+					TowerStatus:UpdateName("Mutation (" .. tostring(why) .. ") -> Macro!")
 					runTicketMacroOnce()
 					task.wait(0.4)
 				else
 					TowerStatus:UpdateName("Waiting Mutation (" .. CurrentWeatherId .. ")")
-					task.wait(2.5)
+					task.wait(2.0)
 				end
 			end
 		end)
@@ -2706,11 +2994,16 @@ local RAIDS_LIST = {
 	{ id = "meliodas",  worldId = "RaidWorld_Meliodas", label = "Wrath Sin (Meliodas)" },
 	{ id = "guts",      worldId = "RaidWorld_Guts",     label = "Hundred Man Army (Guts)" },
 }
-local SelectedRaids = { soul_king = true, beerus = true, reid = true, meliodas = true, guts = true }
-local SelectedRaidDiff = "nightmare"
+local SelectedRaids = (type(SavedSelections.raids) == "table" and SavedSelections.raids) or { soul_king = true, beerus = true, reid = true, meliodas = true, guts = true }
+SavedSelections.raids = SelectedRaids
+local SelectedRaidDiff = (type(SavedSelections.raidDiff) == "string" and SavedSelections.raidDiff) or "nightmare"
 
 local raidLabels = {}
-for _, r in ipairs(RAIDS_LIST) do table.insert(raidLabels, r.label) end
+local raidDefaultLabels = {}
+for _, r in ipairs(RAIDS_LIST) do
+	table.insert(raidLabels, r.label)
+	if SelectedRaids[r.id] then table.insert(raidDefaultLabels, r.label) end
+end
 
 ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 	Name = "Auto Raid",
@@ -2718,6 +3011,7 @@ ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 	Callback = function(on)
 		Flags.AutoRaid = on
 		if not on then
+			RaidDemanding = false
 			if TowerPausedByRaid then
 				TowerPausedByRaid = false
 				TowerPaused = false
@@ -2756,6 +3050,7 @@ ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 				local rs = ReplicatedStorage:FindFirstChild("RaidStatus")
 				local isOpen = rs and rs:GetAttribute("IsOpen") == true
 				if rs and not isOpen then
+					RaidDemanding = false
 					if TowerPausedByRaid then
 						TowerPausedByRaid = false
 						TowerPaused = false
@@ -2765,64 +3060,86 @@ ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 					RaidStatusLabel:UpdateName("Raid Closed • Opens in " .. rem .. "s")
 					task.wait(1)
 				else
-					local didAny = false
+					-- Scan selected open raids without teleporting to set RaidDemanding accurately
+					local pendingRaids = {}
 					for _, raid in ipairs(RAIDS_LIST) do
 						if not Flags.AutoRaid then break end
 						if SelectedRaids[raid.id] and ((not rs) or rs:GetAttribute("Ready_" .. raid.id) ~= false) then
 							local info = getRaidInfo(raid.id)
 							if not isRaidDone(info, raid.id) then
-								didAny = true
-								if Flags.AutoPauseCastleForRaid and Flags.AutoTower and not TowerPausedByRaid then
-									TowerPausedByRaid = true
-									pauseInfinityCastle()
-									task.wait(1.0)
-								end
-								RaidStatusLabel:UpdateName("Entering: " .. raid.label)
-								fireRemote("TeleportToWorld", raid.worldId)
-								task.wait(1.6)
-								if not teleportNearNpc("raid_" .. raid.id, 3.5) then teleportNearNpc(raid.id, 2.0) end
-								task.wait(0.2)
-
-								info = getRaidInfo(raid.id)
-								local diff = pickBestUnlockedDiff(info, SelectedRaidDiff)
-								if not (info and info.locked) then
-									if not info or info.difficulty ~= diff then
-										fireRemote("SetRaidDifficulty", diff, raid.id)
-									end
-									if info and info.canScale == true and info.scaled ~= (Flags.RaidScaled == true) then
-										fireRemote("SetRaidScaled", Flags.RaidScaled == true, raid.id)
-									end
-									task.wait(0.15)
-								else
-									diff = (info and info.difficulty) or diff
-								end
-
-								local attempts = 0
-								while Flags.AutoRaid and attempts < 12 do
-									attempts += 1
-									info = getRaidInfo(raid.id)
-									if isRaidDone(info, raid.id) then break end
-									local curPhase = tonumber(info and (info.phase or info.phaseIndex)) or 1
-									local isScaled = info and info.scaled == true
-									RaidStatusLabel:UpdateName(string.format("%s • Phase %d/4 (%s%s)", raid.label, curPhase, tostring((info and info.difficulty) or diff), isScaled and " • 2x" or ""))
-									local seqBefore = BattleSeq
-									fireRemote("StartRaidBattle", raid.id)
-									waitBattleFinish("AutoRaid", seqBefore, 60)
-									task.wait(0.6)
-								end
+								table.insert(pendingRaids, raid)
 							end
 						end
 					end
-					if not didAny then
+					RaidDemanding = (#pendingRaids > 0)
+					if not RaidDemanding then
 						if TowerPausedByRaid then
 							TowerPausedByRaid = false
 							TowerPaused = false
 						end
 						RaidStatusLabel:UpdateName("All selected raids cleared!")
 						task.wait(3)
+					else
+						local blocker = getHigherPriorityBlocker("Auto Raid")
+						if blocker then
+							if TowerPausedByRaid then
+								TowerPausedByRaid = false
+								TowerPaused = false
+							end
+							RaidStatusLabel:UpdateName("Raid: Paused for " .. blocker)
+							task.wait(1.0)
+						else
+							for _, raid in ipairs(pendingRaids) do
+								if not Flags.AutoRaid then break end
+								if getHigherPriorityBlocker("Auto Raid") then break end
+								local info = getRaidInfo(raid.id)
+								if not isRaidDone(info, raid.id) then
+									if Flags.AutoPauseCastleForRaid and Flags.AutoTower and not TowerPausedByRaid then
+										TowerPausedByRaid = true
+										pauseInfinityCastle()
+										task.wait(1.0)
+									end
+									RaidStatusLabel:UpdateName("Entering: " .. raid.label)
+									fireRemote("TeleportToWorld", raid.worldId)
+									task.wait(1.6)
+									if not teleportNearNpc("raid_" .. raid.id, 3.5) then teleportNearNpc(raid.id, 2.0) end
+									task.wait(0.2)
+
+									info = getRaidInfo(raid.id)
+									local diff = pickBestUnlockedDiff(info, SelectedRaidDiff)
+									if not (info and info.locked) then
+										if not info or info.difficulty ~= diff then
+											fireRemote("SetRaidDifficulty", diff, raid.id)
+										end
+										if info and info.canScale == true and info.scaled ~= (Flags.RaidScaled == true) then
+											fireRemote("SetRaidScaled", Flags.RaidScaled == true, raid.id)
+										end
+										task.wait(0.15)
+									else
+										diff = (info and info.difficulty) or diff
+									end
+
+									local attempts = 0
+									while Flags.AutoRaid and attempts < 12 do
+										if getHigherPriorityBlocker("Auto Raid") then break end
+										attempts += 1
+										info = getRaidInfo(raid.id)
+										if isRaidDone(info, raid.id) then break end
+										local curPhase = tonumber(info and (info.phase or info.phaseIndex)) or 1
+										local isScaled = info and info.scaled == true
+										RaidStatusLabel:UpdateName(string.format("%s • Phase %d/4 (%s%s)", raid.label, curPhase, tostring((info and info.difficulty) or diff), isScaled and " • 2x" or ""))
+										local seqBefore = BattleSeq
+										fireRemote("StartRaidBattle", raid.id)
+										waitBattleFinish("AutoRaid", seqBefore, 60)
+										task.wait(0.6)
+									end
+								end
+							end
+						end
 					end
 				end
 			end
+			RaidDemanding = false
 			if TowerPausedByRaid then
 				TowerPausedByRaid = false
 				TowerPaused = false
@@ -2832,9 +3149,9 @@ ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 	end,
 })
 
-RaidAutoSec:Toggle({
+ToggleRefs.AutoPauseCastleForRaid = RaidAutoSec:Toggle({
 	Name = "Pause Castle",
-	Default = true,
+	Default = Flags.AutoPauseCastleForRaid,
 	Callback = function(on) Flags.AutoPauseCastleForRaid = on end,
 })
 
@@ -2843,21 +3160,30 @@ RaidSetupSec:Dropdown({
 	Name = "Select Raids",
 	Options = raidLabels,
 	Multi = true,
-	Default = raidLabels,
+	Default = raidDefaultLabels,
 	Callback = function(selMap)
 		for _, r in ipairs(RAIDS_LIST) do
 			SelectedRaids[r.id] = (selMap[r.label] == true)
 		end
+		SavedSelections.raids = SelectedRaids
 	end,
 })
+local RAID_DIFF_OPTS = { "Normal", "Hard", "Nightmare" }
+local raidDiffIdx = 3
+for i, d in ipairs(RAID_DIFF_OPTS) do
+	if string.lower(d) == SelectedRaidDiff then raidDiffIdx = i; break end
+end
 RaidSetupSec:Dropdown({
 	Name = "Difficulty",
-	Options = { "Normal", "Hard", "Nightmare" },
-	Default = 3,
+	Options = RAID_DIFF_OPTS,
+	Default = raidDiffIdx,
 	Required = true,
-	Callback = function(v) SelectedRaidDiff = string.lower(v) end,
+	Callback = function(v)
+		SelectedRaidDiff = string.lower(v)
+		SavedSelections.raidDiff = SelectedRaidDiff
+	end,
 })
-RaidSetupSec:Toggle({
+ToggleRefs.RaidScaled = RaidSetupSec:Toggle({
 	Name = "Scaled Mode (2x Rewards)",
 	Default = false,
 	Callback = function(on) Flags.RaidScaled = on end,
@@ -2884,6 +3210,9 @@ do
 	local rWbSync = getRemote("WorldBossSync")
 	if rWbSync and rWbSync:IsA("RemoteEvent") then
 		table.insert(Connections, rWbSync.OnClientEvent:Connect(function(data)
+			if type(data) == "table" and data.open ~= nil then
+				Window._timerState.wbOpen = (data.open == true)
+			end
 			if not Flags.AutoClaimWBQuests or type(data) ~= "table" then return end
 			local function scanTbl(t)
 				for _, v in pairs(t) do
@@ -2900,7 +3229,7 @@ do
 		end))
 	end
 end
-WorldBossSec:Toggle({
+ToggleRefs.AutoWorldBoss = WorldBossSec:Toggle({
 	Name = "Auto Fight World Boss",
 	Default = false,
 	Callback = function(on)
@@ -2919,7 +3248,7 @@ WorldBossSec:Toggle({
 		end)
 	end,
 })
-WorldBossSec:Toggle({
+ToggleRefs.AutoClaimWBQuests = WorldBossSec:Toggle({
 	Name = "Auto Claim WB Quests",
 	Default = false,
 	Callback = function(on)
@@ -2933,33 +3262,125 @@ WorldBossSec:Toggle({
 		end)
 	end,
 })
-WorldBossSec:Toggle({
-	Name = "Auto Fight Sea Boss",
+local SeaBossState = { active = false }
+isSeaBossActiveFn = function()
+	return SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3"
+end
+do
+	local rSbSync = getRemote("SeaBossSync")
+	if rSbSync and rSbSync:IsA("RemoteEvent") then
+		table.insert(Connections, rSbSync.OnClientEvent:Connect(function(data)
+			if type(data) == "table" then
+				SeaBossState = data
+				Window._timerState.seaBoss = data
+			end
+		end))
+	end
+	task.delay(1.0, function() fireRemote("SeaBossAction", "sync") end)
+end
+
+local function tpToSeaBoss()
+	if not (SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3") then
+		fireRemote("SeaBossAction", "sync")
+		task.wait(0.4)
+	end
+	if not (SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3") then
+		return false
+	end
+	local npcs = workspace:FindFirstChild("NPCs")
+	if not (npcs and (npcs:FindFirstChild("FishermanNPC") or npcs:FindFirstChild("FishingGuideNPC"))) then
+		fireRemote("TeleportToWorld", "lobby")
+		task.wait(1.8)
+	end
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum and hum.SeatPart then hum.Sit = false; task.wait(0.1) end
+	if hrp then
+		local okS, SBD = pcall(function() return require(ReplicatedStorage.ModuleScripts.SeaBossData) end)
+		local rng = (okS and SBD and tonumber(SBD.FightRange)) or 30
+		if (hrp.Position - SeaBossState.dockPosition).Magnitude > (rng - 4) then
+			hrp.CFrame = CFrame.new(SeaBossState.dockPosition + Vector3.new(0, 4, 0))
+			task.wait(0.25)
+		end
+		return true
+	end
+	return false
+end
+
+ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
+	Name = "Auto Fight Sea Boss (Dagon)",
 	Default = false,
 	Callback = function(on)
 		Flags.AutoSeaBoss = on
-		if not on then return end
+		if not on then
+			if LocalPlayer:GetAttribute("SeaBossAuto") == true then
+				fireRemote("SeaBossAction", "auto")
+			end
+			return
+		end
 		task.spawn(function()
+			fireRemote("SeaBossAction", "sync")
+			task.wait(0.3)
 			while Flags.AutoSeaBoss do
-				local seqBefore = BattleSeq
-				fireRemote("SeaBossAction", "fight")
-				waitBattleFinish("AutoSeaBoss", seqBefore, 60)
-				task.wait(1)
+				local blocker = getHigherPriorityBlocker("Auto Sea Boss")
+				if blocker then
+					if LocalPlayer:GetAttribute("SeaBossAuto") == true then
+						fireRemote("SeaBossAction", "auto")
+					end
+					task.wait(1.0)
+				elseif SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3" then
+					tpToSeaBoss()
+					if LocalPlayer:GetAttribute("SeaBossAuto") ~= true then
+						fireRemote("SeaBossAction", "auto")
+					end
+					if Flags.SeaBossStopAt5 ~= nil and (LocalPlayer:GetAttribute("SeaBossStopAtShare") == true) ~= (Flags.SeaBossStopAt5 == true) then
+						fireRemote("SeaBossAction", "stopAtShare")
+					end
+					task.wait(2.0)
+				else
+					fireRemote("SeaBossAction", "sync")
+					task.wait(4.0)
+				end
+			end
+		end)
+	end,
+})
+
+ToggleRefs.SeaBossStopAt5 = WorldBossSec:Toggle({
+	Name = "Sea Boss: Stop at 5%",
+	Default = LocalPlayer:GetAttribute("SeaBossStopAtShare") == true,
+	Callback = function(on)
+		Flags.SeaBossStopAt5 = on
+		if (LocalPlayer:GetAttribute("SeaBossStopAtShare") == true) ~= on then
+			fireRemote("SeaBossAction", "stopAtShare")
+		end
+	end,
+})
+
+WorldBossSec:Button({
+	Name = "TP to Sea Boss",
+	Callback = function()
+		task.spawn(function()
+			if not tpToSeaBoss() then
+				Window:Notify({ Title = "Sea Boss", Description = "Sea Boss is not active right now.", Lifetime = 3 })
 			end
 		end)
 	end,
 })
 
 DungeonSec:Header({ Name = "Dungeon" })
-local SelectedDungeon = "marine"
+local SelectedDungeon = (SavedSelections.dungeon == "ragnarok") and "ragnarok" or "marine"
 DungeonSec:Dropdown({
 	Name = "Dungeon",
 	Options = { "Marine Dungeon", "Humans & Gods Dungeon" },
-	Default = 1,
+	Default = (SelectedDungeon == "marine") and 1 or 2,
 	Required = true,
-	Callback = function(val) SelectedDungeon = (val == "Marine Dungeon") and "marine" or "ragnarok" end,
+	Callback = function(val)
+		SelectedDungeon = (val == "Marine Dungeon") and "marine" or "ragnarok"
+		SavedSelections.dungeon = SelectedDungeon
+	end,
 })
-DungeonSec:Toggle({
+ToggleRefs.AutoDungeon = DungeonSec:Toggle({
 	Name = "Auto Dungeon",
 	Default = false,
 	Callback = function(on)
@@ -2994,7 +3415,7 @@ local PRight = PotionsTab:Section({ Side = "Right" })
 QLeft:Header({ Name = "Quests & Rewards" })
 local OpStatus = QLeft:Label({ Text = "Ready" })
 
-QLeft:Toggle({
+ToggleRefs.AutoClaimLoop = QLeft:Toggle({
 	Name = "Auto Claim Quests (Smart No-Spam)",
 	Default = false,
 	Callback = function(on)
@@ -3048,7 +3469,7 @@ QLeft:Toggle({
 	end,
 })
 
-QLeft:Toggle({
+ToggleRefs.AutoClaimAch = QLeft:Toggle({
 	Name = "Auto Claim Achievements (On Finish)",
 	Default = false,
 	Callback = function(on)
@@ -3216,13 +3637,24 @@ local POTION_IDS = {
 	"evolution_potion", "event_potion", "hw_luck_potion", "hw_roll_speed_potion",
 }
 
-PLeft:Dropdown({
-	Name = "Select Potions (1 Each)",
-	Options = POTION_IDS,
-	Multi = true,
-	Default = { "star_potion", "luck_potion_3", "roll_speed_3" },
-	Callback = function(selMap) SelectedPotions = selMap end,
-})
+do
+	local potionDefaultList = {}
+	for _, id in ipairs(POTION_IDS) do
+		if SelectedPotions[id] then
+			table.insert(potionDefaultList, id)
+		end
+	end
+	PLeft:Dropdown({
+		Name = "Select Potions (1 Each)",
+		Options = POTION_IDS,
+		Multi = true,
+		Default = potionDefaultList,
+		Callback = function(selMap)
+			SelectedPotions = selMap
+			SavedSelections.potions = selMap
+		end,
+	})
+end
 
 local function getActivePotionImages()
 	local activeImgs = {}
@@ -3240,7 +3672,7 @@ local function getActivePotionImages()
 	return activeImgs
 end
 
-PLeft:Toggle({
+ToggleRefs.AutoPopPotions = PLeft:Toggle({
 	Name = "Auto Potions (1 Each, Auto Re-Pop)",
 	Default = false,
 	Callback = function(on)
@@ -3457,7 +3889,7 @@ local FISH_ZONE_DIST = {
 	["Windward Waters (+0.30 Luck)"] = 7100,
 	["Crystal Reach (+0.35 Luck)"] = 8600,
 }
-local SelectedFishZone = "Dock (Lobby)"
+local SelectedFishZone = (type(SavedSelections.fishZone) == "string" and table.find(FISH_ZONE_OPTS, SavedSelections.fishZone) and SavedSelections.fishZone) or "Dock (Lobby)"
 
 local function fishGetSpot()
 	local char = LocalPlayer.Character
@@ -3582,55 +4014,73 @@ ToggleRefs.AutoFish = FishSec:Toggle({
 		end
 
 		task.spawn(function()
+			local fishPausedPrio = false
 			pcall(function() fireRemote("FishingSetAuto", true) end)
 			while Flags.AutoFish do
-				if not isInLobby() then
-					pcall(function() fireRemote("TeleportToWorld", "lobby") end)
-					task.wait(2)
+				local blocker = getHigherPriorityBlocker("Auto Fishing")
+				if blocker then
+					if not fishPausedPrio then
+						fishPausedPrio = true
+						FishState = "paused_prio"
+						FishReelSent = false
+						pcall(function() fireRemote("FishingSetAuto", false) end)
+						pcall(function() fireRemote("FishingStop") end)
+					end
+					task.wait(1.0)
 				else
-					local now = os.clock()
-					local pg = LocalPlayer:FindFirstChild("PlayerGui")
-					local reelBar = pg and pg:FindFirstChild("FishingBar") and pg.FishingBar:FindFirstChild("Reel")
-					local reelVisible = reelBar and reelBar.Visible
-
-					if reelVisible then
-						FishState = "bite"
-						FishLastBiteAt = now
-						if not FishReelSent then
-							FishReelSent = true
-							task.delay(0.85, function()
-								if Flags.AutoFish and reelBar and reelBar.Visible then
-									fireRemote("FishingReel", true, 14)
-								end
-							end)
-						end
-						pcall(function()
-							VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
-							task.wait(0.02)
-							VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
-						end)
-						task.wait(0.1)
+					if fishPausedPrio then
+						fishPausedPrio = false
+						FishState = "idle"
+						FishReelSent = false
+					end
+					if not isInLobby() then
+						pcall(function() fireRemote("TeleportToWorld", "lobby") end)
+						task.wait(2)
 					else
-						local sinceThrow = now - FishLastThrowAt
-						local sinceResult = now - FishLastResultAt
-						local stuck = (FishState == "throwing" and sinceThrow > 4)
-							or (FishState == "waiting" and sinceThrow > 22)
-							or (FishState == "bite" and (now - FishLastBiteAt) > 6)
-							or (FishState == "resolving" and sinceResult > 5)
-						local canCast = (FishState == "idle") or stuck
+						local now = os.clock()
+						local pg = LocalPlayer:FindFirstChild("PlayerGui")
+						local reelBar = pg and pg:FindFirstChild("FishingBar") and pg.FishingBar:FindFirstChild("Reel")
+						local reelVisible = reelBar and reelBar.Visible
 
-						if canCast and sinceThrow > 2.0 and sinceResult > 1.8 then
-							local st = fishGetState()
-							if type(st) == "table" and st.fishing == true then
-								FishState = "waiting"
-							else
-								fishMoveToSpot()
-								fishEnsureRod()
-								pcall(function() fireRemote("FishingSetAuto", true) end)
-								fishDoCast()
+						if reelVisible then
+							FishState = "bite"
+							FishLastBiteAt = now
+							if not FishReelSent then
+								FishReelSent = true
+								task.delay(0.85, function()
+									if Flags.AutoFish and not fishPausedPrio and reelBar and reelBar.Visible then
+										fireRemote("FishingReel", true, 14)
+									end
+								end)
 							end
+							pcall(function()
+								VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+								task.wait(0.02)
+								VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+							end)
+							task.wait(0.1)
+						else
+							local sinceThrow = now - FishLastThrowAt
+							local sinceResult = now - FishLastResultAt
+							local stuck = (FishState == "throwing" and sinceThrow > 4)
+								or (FishState == "waiting" and sinceThrow > 22)
+								or (FishState == "bite" and (now - FishLastBiteAt) > 6)
+								or (FishState == "resolving" and sinceResult > 5)
+							local canCast = (FishState == "idle") or stuck
+
+							if canCast and sinceThrow > 2.0 and sinceResult > 1.8 then
+								local st = fishGetState()
+								if type(st) == "table" and st.fishing == true then
+									FishState = "waiting"
+								else
+									fishMoveToSpot()
+									fishEnsureRod()
+									pcall(function() fireRemote("FishingSetAuto", true) end)
+									fishDoCast()
+								end
+							end
+							task.wait(0.5)
 						end
-						task.wait(0.5)
 					end
 				end
 			end
@@ -3644,10 +4094,11 @@ ToggleRefs.AutoFish = FishSec:Toggle({
 FishSec:Dropdown({
 	Name = "Fishing Location",
 	Options = FISH_ZONE_OPTS,
-	Default = 1,
+	Default = table.find(FISH_ZONE_OPTS, SelectedFishZone) or 1,
 	Required = true,
 	Callback = function(v)
 		SelectedFishZone = v
+		SavedSelections.fishZone = v
 		FishState = "idle"
 		FishReelSent = false
 	end,
@@ -3665,39 +4116,54 @@ FishSec:Button({
 })
 
 DigSec:Header({ Name = "Digging" })
-DigSec:Toggle({
+ToggleRefs.AutoDig = DigSec:Toggle({
 	Name = "Auto Dig",
 	Default = false,
 	Callback = function(on)
 		Flags.AutoDig = on
 		if not on then fireRemote("DigAction", "Auto", false); fireRemote("DigAction", "Cancel"); return end
 		task.spawn(function()
+			local digPausedPrio = false
 			fireRemote("DigAction", "Auto", true)
 			while Flags.AutoDig do
-				local char = LocalPlayer.Character
-				local hum = char and char:FindFirstChildOfClass("Humanoid")
-				local hrp = char and char:FindFirstChild("HumanoidRootPart")
-				if hum and hrp then
-					if not char:FindFirstChild("DigShovel") then
-						local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-						local sh = bp and bp:FindFirstChild("DigShovel")
-						if sh then hum:EquipTool(sh); task.wait(0.2) end
+				local blocker = getHigherPriorityBlocker("Auto Dig")
+				if blocker then
+					if not digPausedPrio then
+						digPausedPrio = true
+						fireRemote("DigAction", "Auto", false)
+						fireRemote("DigAction", "Cancel")
 					end
-					local targetPos = hrp.Position + hrp.CFrame.LookVector * 4 - Vector3.new(0, 3, 0)
-					fireRemote("DigAction", "Start", targetPos)
-					local pg = LocalPlayer:FindFirstChild("PlayerGui")
-					local digProg = pg and pg:FindFirstChild("DigBar") and pg.DigBar:FindFirstChild("DigProgress")
-					if digProg and digProg.Visible then
-						for _ = 1, 8 do
-							if not Flags.AutoDig then break end
-							fireRemote("DigAction")
-							VirtualUser:CaptureController()
-							VirtualUser:ClickButton1(Vector2.new())
-							task.wait(0.05)
+					task.wait(1.0)
+				else
+					if digPausedPrio then
+						digPausedPrio = false
+						fireRemote("DigAction", "Auto", true)
+					end
+					local char = LocalPlayer.Character
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					local hrp = char and char:FindFirstChild("HumanoidRootPart")
+					if hum and hrp then
+						if not char:FindFirstChild("DigShovel") then
+							local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+							local sh = bp and bp:FindFirstChild("DigShovel")
+							if sh then hum:EquipTool(sh); task.wait(0.2) end
+						end
+						local targetPos = hrp.Position + hrp.CFrame.LookVector * 4 - Vector3.new(0, 3, 0)
+						fireRemote("DigAction", "Start", targetPos)
+						local pg = LocalPlayer:FindFirstChild("PlayerGui")
+						local digProg = pg and pg:FindFirstChild("DigBar") and pg.DigBar:FindFirstChild("DigProgress")
+						if digProg and digProg.Visible then
+							for _ = 1, 8 do
+								if not Flags.AutoDig or getHigherPriorityBlocker("Auto Dig") then break end
+								fireRemote("DigAction")
+								VirtualUser:CaptureController()
+								VirtualUser:ClickButton1(Vector2.new())
+								task.wait(0.05)
+							end
 						end
 					end
+					task.wait(0.35)
 				end
-				task.wait(0.35)
 			end
 		end)
 	end,
@@ -3705,9 +4171,10 @@ DigSec:Toggle({
 
 MineSec:Header({ Name = "Mining" })
 local ORE_TYPES = { "coal", "copper", "iron", "sulphur", "titanium", "sky crystal" }
-local SelectedOres = { coal = true, copper = true, iron = true, sulphur = true, titanium = true, ["sky crystal"] = true }
+local SelectedOres = (type(SavedSelections.ores) == "table" and SavedSelections.ores) or { coal = true, copper = true, iron = true, sulphur = true, titanium = true, ["sky crystal"] = true }
+SavedSelections.ores = SelectedOres
 
-MineSec:Toggle({
+ToggleRefs.AutoMine = MineSec:Toggle({
 	Name = "Auto Mine",
 	Default = false,
 	Callback = function(on)
@@ -3766,44 +4233,70 @@ MineSec:Toggle({
 				task.wait(1.6)
 			end
 			ensurePickaxeEquipped()
+			local minePausedPrio = false
 			fireRemote("MiningAction", "Auto", true)
 			while Flags.AutoMine do
-				ensurePickaxeEquipped()
-				local node, nodePos, veinId = findMiningNode()
-				if node and nodePos and veinId then
-					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-					if hrp then
-						if (hrp.Position - nodePos).Magnitude > 8 then
-							hrp.CFrame = CFrame.new(nodePos + Vector3.new(0, 2, 2), nodePos)
-							task.wait(0.25)
-						end
-						fireRemote("MiningAction", "Start", veinId)
-						local t0 = os.clock()
-						local pg = LocalPlayer:FindFirstChild("PlayerGui")
-						local mProg = pg and pg:FindFirstChild("MiningGui") and pg.MiningGui:FindFirstChild("MineProgress", true)
-						while Flags.AutoMine and (os.clock() - t0) < 8 do
-							if node:GetAttribute("Hidden") == true then break end
-							if mProg and not mProg.Visible and (os.clock() - t0) > 1.2 then break end
-							task.wait(0.2)
-						end
+				local blocker = getHigherPriorityBlocker("Auto Mine")
+				if blocker then
+					if not minePausedPrio then
+						minePausedPrio = true
+						fireRemote("MiningAction", "Auto", false)
+						fireRemote("MiningAction", "Stop")
 					end
+					task.wait(1.0)
 				else
-					fireRemote("MiningTeleport")
-					task.wait(1.5)
+					if minePausedPrio then
+						minePausedPrio = false
+						fireRemote("MiningAction", "Auto", true)
+					end
+					ensurePickaxeEquipped()
+					local node, nodePos, veinId = findMiningNode()
+					if node and nodePos and veinId then
+						local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+						if hrp then
+							if (hrp.Position - nodePos).Magnitude > 8 then
+								hrp.CFrame = CFrame.new(nodePos + Vector3.new(0, 2, 2), nodePos)
+								task.wait(0.25)
+							end
+							fireRemote("MiningAction", "Start", veinId)
+							local t0 = os.clock()
+							local pg = LocalPlayer:FindFirstChild("PlayerGui")
+							local mProg = pg and pg:FindFirstChild("MiningGui") and pg.MiningGui:FindFirstChild("MineProgress", true)
+							while Flags.AutoMine and not getHigherPriorityBlocker("Auto Mine") and (os.clock() - t0) < 8 do
+								if node:GetAttribute("Hidden") == true then break end
+								if mProg and not mProg.Visible and (os.clock() - t0) > 1.2 then break end
+								task.wait(0.2)
+							end
+						end
+					else
+						fireRemote("MiningTeleport")
+						task.wait(1.5)
+					end
+					task.wait(0.15)
 				end
-				task.wait(0.15)
 			end
 		end)
 	end,
 })
 
-MineSec:Dropdown({
-	Name = "Ore Filter",
-	Options = ORE_TYPES,
-	Multi = true,
-	Default = ORE_TYPES,
-	Callback = function(selMap) SelectedOres = selMap end,
-})
+do
+	local oreDefaultList = {}
+	for _, ore in ipairs(ORE_TYPES) do
+		if SelectedOres[ore] then
+			table.insert(oreDefaultList, ore)
+		end
+	end
+	MineSec:Dropdown({
+		Name = "Ore Filter",
+		Options = ORE_TYPES,
+		Multi = true,
+		Default = oreDefaultList,
+		Callback = function(selMap)
+			SelectedOres = selMap
+			SavedSelections.ores = selMap
+		end,
+	})
+end
 
 GearSec:Header({ Name = "Gear Upgrades" })
 GearSec:Button({
@@ -4000,7 +4493,7 @@ SetLeft:Slider({
 		if hum then hum.UseJumpPower = true; hum.JumpPower = math.round(v) end
 	end,
 })
-SetLeft:Toggle({ Name = "Anti-AFK", Default = false, Callback = function(on) Flags.AntiAFK = on end })
+ToggleRefs.AntiAFK = SetLeft:Toggle({ Name = "Anti-AFK", Default = false, Callback = function(on) Flags.AntiAFK = on end })
 table.insert(Connections, LocalPlayer.Idled:Connect(function()
 	if Flags.AntiAFK then VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end
 end))
@@ -4058,19 +4551,26 @@ task.delay(2, function()
 	SlotInfoLabel:UpdateName(string.format("Slots: %d | Passes: %s", getMaxBattleSlots(), gpTxt))
 end)
 
-SetRight:Dropdown({
-	Name = "Battle Slots",
-	Options = { "Auto-Detect", "1 Slot", "2 Slots", "3 Slots" },
-	Default = 1,
-	Required = true,
-	Callback = function(v)
-		if v == "1 Slot" then BattleSlotMode = "1"
-		elseif v == "2 Slots" then BattleSlotMode = "2"
-		elseif v == "3 Slots" then BattleSlotMode = "3"
-		else BattleSlotMode = "auto" end
-		SlotInfoLabel:UpdateName("Active Max Slots: " .. tostring(getMaxBattleSlots()))
-	end,
-})
+do
+	local slotDefaultIdx = 1
+	if SavedSelections.slotMode == "1" then slotDefaultIdx = 2
+	elseif SavedSelections.slotMode == "2" then slotDefaultIdx = 3
+	elseif SavedSelections.slotMode == "3" then slotDefaultIdx = 4 end
+	SetRight:Dropdown({
+		Name = "Battle Slots",
+		Options = { "Auto-Detect", "1 Slot", "2 Slots", "3 Slots" },
+		Default = slotDefaultIdx,
+		Required = true,
+		Callback = function(v)
+			if v == "1 Slot" then BattleSlotMode = "1"
+			elseif v == "2 Slots" then BattleSlotMode = "2"
+			elseif v == "3 Slots" then BattleSlotMode = "3"
+			else BattleSlotMode = "auto" end
+			SavedSelections.slotMode = BattleSlotMode
+			SlotInfoLabel:UpdateName("Active Max Slots: " .. tostring(getMaxBattleSlots()))
+		end,
+	})
+end
 
 local function isGameAutoHideOn()
 	local sg = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("SettingsGui")
@@ -4078,7 +4578,7 @@ local function isGameAutoHideOn()
 	local tickLbl = chk and chk:FindFirstChild("Tick", true)
 	return (tickLbl and tickLbl.Visible == true) or (LocalPlayer:GetAttribute("WorldBossHideBattle") == true)
 end
-SetRight:Toggle({
+ToggleRefs.GameAutoHideFight = SetRight:Toggle({
 	Name = "Game: Auto Hide Fight",
 	Default = isGameAutoHideOn(),
 	Callback = function(on)
@@ -4138,7 +4638,7 @@ do
 	end
 	task.delay(1.0, enforceNoConflicts)
 	task.spawn(function()
-		while ScriptAlive do
+		while Window._alive do
 			enforceNoConflicts()
 			task.wait(2.0)
 		end
@@ -4179,12 +4679,13 @@ do
 	end))
 end
 
-SetRight:Button({ Name = "Save Config Now", Callback = saveConfig })
+SetRight:Button({ Name = "Save Config Now", Callback = function() saveConfig(true); Window:Notify({ Title = "Config", Description = "Saved to " .. getConfigPath(), Lifetime = 2.5 }) end })
 SetRight:Button({ Name = "Unload UI", Callback = function() Window:Unload() end })
 
 -- ==================== 8. MIC TAB ====================
-local MicLeft  = MicTab:Section({ Side = "Left" })
-local MicRight = MicTab:Section({ Side = "Right" })
+do
+	local MicLeft  = MicTab:Section({ Side = "Left" })
+	local MicRight = MicTab:Section({ Side = "Right" })
 
 MicLeft:Header({ Name = "Server" })
 local MicStatus = MicLeft:Label({ Text = "Server: " .. tostring(game.JobId):sub(1, 12) .. "..." })
@@ -4231,9 +4732,35 @@ MicLeft:Button({
 	end,
 })
 
+MicRight:Header({ Name = "Priority Scheduler" })
+local PrioStatusLbl = MicRight:Label({ Text = "Active: Idle" })
+ToggleRefs.EnablePriority = MicRight:Toggle({
+	Name = "Enable Priority System",
+	Default = Flags.EnablePriority,
+	Callback = function(on)
+		Flags.EnablePriority = on
+		saveConfig()
+	end,
+})
+for pIdx = 1, 3 do
+	local pLabel = (pIdx == 1 and "Priority 1 (Highest)") or (pIdx == 2 and "Priority 2") or "Priority 3 (Fallback)"
+	local defIdx = table.find(PRIORITY_MODES, PriorityOrder[pIdx]) or 1
+	MicRight:Dropdown({
+		Name = pLabel,
+		Options = PRIORITY_MODES,
+		Default = defIdx,
+		Required = true,
+		Callback = function(val)
+			PriorityOrder[pIdx] = val
+			saveConfig()
+		end,
+	})
+end
+
 local lastSavedSnap = ""
+local configReady = false
 task.spawn(function()
-	while ScriptAlive do
+	while Window._alive do
 		local active = {}
 		if Flags.AutoTower then
 			if TowerPaused or TowerPausedByRaid then
@@ -4254,7 +4781,7 @@ task.spawn(function()
 		if Flags.AutoHeavensTower then table.insert(active, "Heavens") end
 		if Flags.AutoTicketMacro then table.insert(active, "Ticket Macro") end
 		if Flags.AutoMutationMacro then table.insert(active, "Mutation") end
-		if Flags.AutoPotions then table.insert(active, "Potions") end
+		if Flags.AutoPopPotions then table.insert(active, "Potions") end
 		if Flags.AutoFish then table.insert(active, "Fishing") end
 		if Flags.AutoDig then table.insert(active, "Digging") end
 		if Flags.AutoMine then table.insert(active, "Mining") end
@@ -4263,8 +4790,25 @@ task.spawn(function()
 		else
 			Window:SetStatus("● Idle", false)
 		end
-		if Flags.AutoSaveConfig then
-			local okE, snap = pcall(function() return HttpService:JSONEncode(Flags) end)
+		local prioWinner = nil
+		local prioWinnerRank = nil
+		for r = 1, #PriorityOrder do
+			local m = PriorityOrder[r]
+			if m and m ~= "None" and isPriorityModeDemanding(m) then
+				prioWinner = m
+				prioWinnerRank = r
+				break
+			end
+		end
+		if prioWinner then
+			PrioStatusLbl:UpdateName(string.format("Active: %s (P%d)", prioWinner, prioWinnerRank))
+		else
+			PrioStatusLbl:UpdateName("Active: Idle")
+		end
+		if configReady and Flags.AutoSaveConfig then
+			local okE, snap = pcall(function()
+				return HttpService:JSONEncode({ flags = Flags, selections = SavedSelections, priorityOrder = PriorityOrder })
+			end)
 			if okE and snap ~= lastSavedSnap then
 				lastSavedSnap = snap
 				saveConfig()
@@ -4274,13 +4818,158 @@ task.spawn(function()
 	end
 end)
 
-task.delay(0.6, function()
+task.delay(0.8, function()
 	for key, tg in pairs(ToggleRefs) do
-		if Flags[key] == true and tg and tg.UpdateState then
+		if Flags[key] == true and tg and tg.UpdateState and tg.GetState and tg:GetState() ~= true then
 			pcall(function() tg:UpdateState(true) end)
 		end
 	end
 end)
+	task.delay(1.2, function()
+		local okE, snap = pcall(function()
+			return HttpService:JSONEncode({ flags = Flags, selections = SavedSelections, priorityOrder = PriorityOrder })
+		end)
+		if okE then lastSavedSnap = snap end
+		configReady = true
+	end)
+end
+
+-- ==================== Live Timers Bar Updater ====================
+do
+	local function fmtTimer(sec)
+		sec = math.max(0, math.floor(tonumber(sec) or 0))
+		if sec >= 86400 then
+			return string.format("%dd %02dh", math.floor(sec / 86400), math.floor((sec % 86400) / 3600))
+		elseif sec >= 3600 then
+			return string.format("%dh %02dm", math.floor(sec / 3600), math.floor((sec % 3600) / 60))
+		end
+		return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
+	end
+
+	task.spawn(function()
+		local ms = ReplicatedStorage:FindFirstChild("ModuleScripts")
+		local okRD, RD = pcall(function() return require(ms:WaitForChild("RaidData")) end)
+		local okWB, WBD = pcall(function() return require(ms:WaitForChild("WorldBossData")) end)
+		local okLR, LRD = pcall(function() return require(ms:WaitForChild("LoneReaderEvoData")) end)
+		local okLE, LED = pcall(function() return require(ms:WaitForChild("LaunchEventData")) end)
+		pcall(function() fireRemote("WorldBossAction", "sync") end)
+
+		local lastSync = os.clock()
+		while Window._alive do
+			local now = math.floor(workspace:GetServerTimeNow())
+			local osNow = os.time()
+
+			-- 1. Raids (every 30m, open 15m)
+			local rTxt, rMode = "Raid: --:--", "idle"
+			if okRD and type(RD) == "table" and RD.getCycleState then
+				local okS, st = pcall(RD.getCycleState, now)
+				if okS and type(st) == "table" then
+					if st.isOpen then
+						local rem = (tonumber(st.closesAt) or now) - now
+						rTxt = "Raid OPEN: " .. fmtTimer(rem)
+						rMode = "open"
+					else
+						local rem = (tonumber(st.opensAt) or now) - now
+						rTxt = "Raid: " .. fmtTimer(rem)
+						rMode = (rem <= 300) and "soon" or "idle"
+					end
+				end
+			end
+			Window:UpdateTimer("raid", rTxt, rMode)
+
+			-- 2. World Boss (St.Nick)
+			local wbTxt, wbMode = "World Boss: --:--", "idle"
+			if okWB and type(WBD) == "table" and WBD.getCycleState then
+				local okW, wst = pcall(WBD.getCycleState, now)
+				if okW and type(wst) == "table" then
+					local cyc = tonumber(WBD.CycleSeconds) or 7200
+					local wbOpen = Window._timerState.wbOpen
+					if wst.active and wbOpen ~= false then
+						local rem = (tonumber(wst.endsAt) or now) - now
+						wbTxt = "WB OPEN: " .. fmtTimer(rem)
+						wbMode = "open"
+					else
+						local nxt = tonumber(wst.nextAt) or 0
+						if nxt <= now then
+							nxt = (tonumber(wst.startedAt) or now) + cyc
+						end
+						local rem = nxt - now
+						local prefix = (wst.active and wbOpen == false) and "WB Done: " or "WB: "
+						wbTxt = prefix .. fmtTimer(rem)
+						wbMode = (rem <= 300) and "soon" or "idle"
+					end
+				end
+			end
+			Window:UpdateTimer("wb", wbTxt, wbMode)
+
+			-- 3. Lone Reader Boss (hourly spawn, 10m window)
+			local lrTxt, lrMode = "Reader: --:--", "idle"
+			if okLR and type(LRD) == "table" then
+				local cyc = tonumber(LRD.CYCLE_SECONDS) or 3600
+				local off = tonumber(LRD.CYCLE_OFFSET) or 0
+				local vis = tonumber(LRD.VISIBLE_SECONDS) or 600
+				local pos = (now - off) % cyc
+				if pos < vis then
+					lrTxt = "Reader LIVE: " .. fmtTimer(vis - pos)
+					lrMode = "open"
+				else
+					local rem = cyc - pos
+					lrTxt = "Reader: " .. fmtTimer(rem)
+					lrMode = (rem <= 300) and "soon" or "idle"
+				end
+			end
+			Window:UpdateTimer("reader", lrTxt, lrMode)
+
+			-- 4. Sea Boss (Dagon - random spawn)
+			local sb = Window._timerState.seaBoss
+			if type(sb) == "table" and sb.active == true then
+				local rem = (tonumber(sb.endsAt) or 0) - now
+				Window:UpdateTimer("sea", "Dagon LIVE: " .. fmtTimer(rem), "open")
+			else
+				Window:UpdateTimer("sea", "Sea Boss: Random", "idle")
+			end
+
+			-- 5. Weather
+			local wId = CurrentWeatherId or "none"
+			local wEnd = tonumber(Window._timerState.weatherEndsAt) or 0
+			local wRem = wEnd - now
+			if wId ~= "none" and wRem > 0 then
+				Window:UpdateTimer("weather", wId .. " " .. fmtTimer(wRem), "open")
+			elseif wId ~= "none" then
+				Window:UpdateTimer("weather", "Weather: " .. wId, "open")
+			else
+				Window:UpdateTimer("weather", "Weather: none", "idle")
+			end
+
+			-- 6. Global / Admin Buffs or Seasonal Event
+			local evTxt, evMode = "Events: None", "idle"
+			local glEnd = tonumber(GlobalBuffEnds and GlobalBuffEnds.luck) or 0
+			local aL2End = tonumber(ReplicatedStorage:GetAttribute("AdminWheelEnd_Luck2")) or 0
+			local aBEnd = tonumber(ReplicatedStorage:GetAttribute("AdminWheelEnd_Border15")) or 0
+			if glEnd > osNow then
+				evTxt = "GlobalLuck: " .. fmtTimer(glEnd - osNow)
+				evMode = "open"
+			elseif aL2End > osNow then
+				evTxt = "2xLuck: " .. fmtTimer(aL2End - osNow)
+				evMode = "open"
+			elseif aBEnd > osNow then
+				evTxt = "1.5xBorder: " .. fmtTimer(aBEnd - osNow)
+				evMode = "open"
+			elseif okLE and type(LED) == "table" and tonumber(LED.EndTimestamp) and tonumber(LED.EndTimestamp) > osNow then
+				evTxt = "Xmas: " .. fmtTimer(tonumber(LED.EndTimestamp) - osNow)
+				evMode = "idle"
+			end
+			Window:UpdateTimer("events", evTxt, evMode)
+
+			if os.clock() - lastSync > 30 then
+				lastSync = os.clock()
+				pcall(function() fireRemote("WorldBossAction", "sync") end)
+				pcall(function() fireRemote("SeaBossAction", "sync") end)
+			end
+			task.wait(1.0)
+		end
+	end)
+end
 
 StoryTab:Select()
 applyLanguage()
