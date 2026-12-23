@@ -1321,20 +1321,145 @@ do
 
 					function SectionFunctions:Image(ISettings)
 						local imf = {}
+						local boxSz = ISettings.Size or 60
 						local wrap = Instance.new("Frame", section)
 						wrap.BackgroundTransparency = 1
-						wrap.Size = UDim2.new(1, 0, 0, (ISettings.Size or 60) + 6)
-						local img = Instance.new("ImageLabel", wrap)
-						img.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-						img.BackgroundTransparency = 0.94
-						img.Size = UDim2.fromOffset(ISettings.Size or 60, ISettings.Size or 60)
+						wrap.Size = UDim2.new(1, 0, 0, boxSz + 6)
+						if ISettings.WithInfo then
+							wrap.AutomaticSize = Enum.AutomaticSize.Y
+							local sc = Instance.new("UISizeConstraint", wrap)
+							sc.MinSize = Vector2.new(0, boxSz + 6)
+						end
+
+						local mediaBox = Instance.new("Frame", wrap)
+						mediaBox.BackgroundColor3 = Color3.fromRGB(16, 24, 36)
+						mediaBox.BackgroundTransparency = 0.25
+						mediaBox.Size = UDim2.fromOffset(boxSz, boxSz)
+						Instance.new("UICorner", mediaBox).CornerRadius = UDim.new(0, 8)
+						local st = Instance.new("UIStroke", mediaBox)
+						st.Color = Color3.fromRGB(125, 211, 252)
+						st.Transparency = 0.55
+
+						local img = Instance.new("ImageLabel", mediaBox)
+						img.BackgroundTransparency = 1
+						img.AnchorPoint = Vector2.new(0.5, 0.5)
+						img.Position = UDim2.fromScale(0.5, 0.5)
+						img.Size = UDim2.new(1, -8, 1, -8)
 						img.ScaleType = Enum.ScaleType.Fit
 						img.Image = ISettings.Image or ""
-						Instance.new("UICorner", img).CornerRadius = UDim.new(0, 8)
-						local st = Instance.new("UIStroke", img)
-						st.Color = Color3.fromRGB(125, 211, 252)
-						st.Transparency = 0.65
-						function imf:SetImage(id) img.Image = id or "" end
+
+						local vpf = Instance.new("ViewportFrame", mediaBox)
+						vpf.BackgroundTransparency = 1
+						vpf.Size = UDim2.fromScale(1, 1)
+						vpf.Ambient = Color3.fromRGB(205, 215, 230)
+						vpf.LightColor = Color3.new(1, 1, 1)
+						vpf.LightDirection = Vector3.new(-0.4, -1, -0.6)
+						vpf.Visible = false
+						Instance.new("UICorner", vpf).CornerRadius = UDim.new(0, 8)
+						local cam = Instance.new("Camera", vpf)
+						cam.FieldOfView = 30
+						vpf.CurrentCamera = cam
+
+						local infoLbl = nil
+						if ISettings.WithInfo then
+							infoLbl = Instance.new("TextLabel", wrap)
+							infoLbl.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+							infoLbl.RichText = true
+							infoLbl.Text = ISettings.InfoText or ""
+							infoLbl.TextColor3 = Color3.fromRGB(225, 240, 255)
+							infoLbl.TextSize = 12
+							infoLbl.TextWrapped = true
+							infoLbl.TextXAlignment = Enum.TextXAlignment.Left
+							infoLbl.TextYAlignment = Enum.TextYAlignment.Top
+							infoLbl.AutomaticSize = Enum.AutomaticSize.Y
+							infoLbl.BackgroundTransparency = 1
+							infoLbl.Position = UDim2.fromOffset(boxSz + 10, 1)
+							infoLbl.Size = UDim2.new(1, -(boxSz + 12), 0, 0)
+						end
+
+						local function clearVpf()
+							for _, ch in ipairs(vpf:GetChildren()) do
+								if not ch:IsA("Camera") and not ch:IsA("UICorner") then
+									ch:Destroy()
+								end
+							end
+						end
+
+						function imf:SetImage(id)
+							clearVpf()
+							vpf.Visible = false
+							img.Visible = true
+							img.Image = id or ""
+						end
+
+						function imf:SetModel(srcInst, kindHint)
+							clearVpf()
+							if not srcInst then
+								vpf.Visible = false
+								img.Visible = true
+								img.Image = ""
+								return
+							end
+							local okClone, clone = pcall(function() return srcInst:Clone() end)
+							if not okClone or not clone then
+								vpf.Visible = false
+								img.Visible = true
+								return
+							end
+							for _, d in ipairs(clone:GetDescendants()) do
+								if d:IsA("BaseScript") or d:IsA("Sound") or d:IsA("ProximityPrompt") then
+									d:Destroy()
+								end
+							end
+							clone.Parent = vpf
+							local cf, sz
+							if clone:IsA("Model") then
+								cf, sz = clone:GetBoundingBox()
+							elseif clone:IsA("BasePart") then
+								cf, sz = clone.CFrame, clone.Size
+							end
+							if not (cf and sz) then
+								clone:Destroy()
+								vpf.Visible = false
+								img.Visible = true
+								return
+							end
+							img.Visible = false
+							vpf.Visible = true
+							if kindHint == "boats" then
+								local maxDim = math.max(sz.X, sz.Y, sz.Z, 1)
+								local dist = (maxDim * 0.58) / 0.26795
+								local dir = Vector3.new(0.78, 0.46, 0.82).Unit
+								cam.CFrame = CFrame.lookAt(cf.Position + dir * dist, cf.Position)
+							else
+								-- Pick face normal perpendicular to the thinnest bounding box axis (great for rods, pickaxes, shovels, detectors)
+								local localNormal = Vector3.new(0, 0, 1)
+								if sz.X <= sz.Y and sz.X <= sz.Z then
+									localNormal = Vector3.new(1, 0, 0)
+								elseif sz.Y <= sz.X and sz.Y <= sz.Z then
+									localNormal = Vector3.new(0, 1, 0)
+								end
+								local worldNormal = cf:VectorToWorldSpace(localNormal)
+								local rem = Vector3.new(sz.X, sz.Y, sz.Z) - localNormal * Vector3.new(sz.X, sz.Y, sz.Z)
+								local upLocal = (rem.X >= rem.Y and rem.X >= rem.Z) and Vector3.new(1, 0, 0)
+									or ((rem.Y >= rem.Z) and Vector3.new(0, 1, 0) or Vector3.new(0, 0, 1))
+								local worldUp = cf:VectorToWorldSpace(upLocal)
+								local tiltedUp = CFrame.fromAxisAngle(worldNormal, 0.65):VectorToWorldSpace(worldUp)
+								local maxDim = math.max(sz.X, sz.Y, sz.Z, 0.5)
+								local dist = (maxDim * 0.56) / 0.26795
+								cam.CFrame = CFrame.lookAt(cf.Position + worldNormal * dist, cf.Position, tiltedUp)
+							end
+						end
+
+						function imf:SetInfo(txt, col)
+							if infoLbl then
+								infoLbl.Text = txt or ""
+								if typeof(col) == "Color3" then
+									infoLbl.TextColor3 = col
+								end
+							end
+						end
+
 						return imf
 					end
 
@@ -1667,54 +1792,74 @@ do
 							refreshTitle()
 						end
 
-						for i, opt in ipairs(DSettings.Options) do
-							local b = Instance.new("TextButton", listScroll)
-							b.Text = ""
-							b.AutoButtonColor = false
-							b.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
-							b.BackgroundTransparency = 0.96
-							b.Size = UDim2.new(1, 0, 0, 24)
-							Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
-
-							local l = Instance.new("TextLabel", b)
-							l.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
-							l.Text = opt
-							l.TextColor3 = Color3.fromRGB(240, 249, 255)
-							l.TextSize = 12
-							l.TextTransparency = 0.35
-							l.TextXAlignment = Enum.TextXAlignment.Left
-							l.BackgroundTransparency = 1
-							l.Position = UDim2.fromOffset(8, 0)
-							l.Size = UDim2.new(1, -12, 1, 0)
-
-							OptionObjs[opt] = { Index = i, Btn = b, Lbl = l }
-
-							if DSettings.Default then
-								if DSettings.Multi and table.find(DSettings.Default, opt) then
-									setOpt(opt, true)
-								elseif not DSettings.Multi and DSettings.Default == i then
-									setOpt(opt, true)
+						local open = false
+						local function buildOptions(opts, defVal)
+							for _, ch in ipairs(listScroll:GetChildren()) do
+								if not ch:IsA("UILayout") then
+									ch:Destroy()
 								end
 							end
+							OptionObjs = {}
+							Selected = {}
+							DSettings.Options = opts or {}
+							listScroll.Size = UDim2.new(1, -12, 0, math.min(#DSettings.Options * 26 + 4, 140))
+							if open then
+								dropdown.Size = UDim2.new(1, 0, 0, 40 + math.min(#DSettings.Options * 26 + 4, 140))
+							end
+							for i, opt in ipairs(DSettings.Options) do
+								local b = Instance.new("TextButton", listScroll)
+								b.Text = ""
+								b.AutoButtonColor = false
+								b.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
+								b.BackgroundTransparency = 0.96
+								b.Size = UDim2.new(1, 0, 0, 24)
+								Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
 
-							b.MouseButton1Click:Connect(function()
-								local isSel = table.find(Selected, opt) ~= nil
-								local nextSel = not isSel
-								if DSettings.Required and not nextSel and #Selected <= 1 then return end
-								setOpt(opt, nextSel)
-								if DSettings.Callback then
-									if DSettings.Multi then
-										local ret = {}
-										for _, s in ipairs(Selected) do ret[s] = true end
-										task.spawn(DSettings.Callback, ret)
-									elseif nextSel then
-										task.spawn(DSettings.Callback, opt)
+								local l = Instance.new("TextLabel", b)
+								l.FontFace = Font.new(assets.interFont, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+								l.Text = opt
+								l.TextColor3 = Color3.fromRGB(240, 249, 255)
+								l.TextSize = 12
+								l.TextTransparency = 0.35
+								l.TextTruncate = Enum.TextTruncate.AtEnd
+								l.TextXAlignment = Enum.TextXAlignment.Left
+								l.BackgroundTransparency = 1
+								l.Position = UDim2.fromOffset(8, 0)
+								l.Size = UDim2.new(1, -12, 1, 0)
+
+								OptionObjs[opt] = { Index = i, Btn = b, Lbl = l }
+
+								if defVal ~= nil then
+									if DSettings.Multi and type(defVal) == "table" and table.find(defVal, opt) then
+										setOpt(opt, true)
+									elseif not DSettings.Multi and (defVal == i or defVal == opt) then
+										setOpt(opt, true)
 									end
 								end
-							end)
-						end
 
-						local open = false
+								b.MouseButton1Click:Connect(function()
+									local isSel = table.find(Selected, opt) ~= nil
+									local nextSel = not isSel
+									if DSettings.Required and not nextSel and #Selected <= 1 then return end
+									setOpt(opt, nextSel)
+									if DSettings.Callback then
+										if DSettings.Multi then
+											local ret = {}
+											for _, s in ipairs(Selected) do ret[s] = true end
+											task.spawn(DSettings.Callback, ret)
+										elseif nextSel then
+											task.spawn(DSettings.Callback, opt)
+										end
+									end
+								end)
+							end
+							if not DSettings.Multi and DSettings.Required and #Selected == 0 and #DSettings.Options > 0 then
+								setOpt(DSettings.Options[1], true)
+							end
+							refreshTitle()
+						end
+						buildOptions(DSettings.Options, DSettings.Default)
+
 						interact.MouseButton1Click:Connect(function()
 							open = not open
 							arrow.Text = open and "▲" or "▼"
@@ -1725,6 +1870,12 @@ do
 							}):Play()
 						end)
 
+						function df:SetOptions(newOpts, defVal)
+							buildOptions(newOpts, defVal)
+						end
+						function df:GetSelected()
+							return DSettings.Multi and Selected or Selected[1]
+						end
 						function df:UpdateName(New)
 							DSettings.Name = New
 							refreshTitle()
@@ -1917,6 +2068,7 @@ local Flags = {
 	AutoDailyWeekly = false,
 	AutoChristmasQuests = false,
 	AutoBanCastle = false,
+	AutoUpgradeGear = false,
 }
 
 -- Gamepass & Battle Slot Detection
@@ -2066,6 +2218,8 @@ local SavedSelections = {
 	portalDiff = "impossible",
 	hideMethod = "both",
 	hideKey = "RightControl",
+	gearCat = "All Gear (Cheap -> Expensive)",
+	gearItem = "",
 }
 
 local CurrentWeatherId = "none"
@@ -2286,7 +2440,7 @@ local function loadConfig()
 		end
 	end
 	if type(data.selections) == "table" then
-		for _, k in ipairs({ "fishZone", "storyMode", "startWorld", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey" }) do
+		for _, k in ipairs({ "fishZone", "storyMode", "startWorld", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem" }) do
 			if data.selections[k] ~= nil then
 				SavedSelections[k] = data.selections[k]
 			end
@@ -2846,9 +3000,26 @@ do
 	local rSyncItems = getRemote("SyncItems")
 	if rSyncItems and rSyncItems:IsA("RemoteEvent") then
 		table.insert(Connections, rSyncItems.OnClientEvent:Connect(function(tbl)
-			if type(tbl) == "table" then OwnedItemsCache = tbl end
+			if type(tbl) == "table" then
+				OwnedItemsCache = tbl
+				Window._lastItemSyncAt = os.clock()
+			end
 		end))
 	end
+end
+
+Window._getTicketCount = function(itemId)
+	local n = tonumber(OwnedItemsCache[itemId]) or 0
+	if n > 0 then return n end
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local grid = pg and pg:FindFirstChild("ItemGui") and pg.ItemGui:FindFirstChild("ItemFrame") and pg.ItemGui.ItemFrame:FindFirstChild("ItemGrid")
+	local cell = grid and grid:FindFirstChild("Item_" .. tostring(itemId))
+	local cl = cell and cell:FindFirstChild("CountLabel", true)
+	if cl and cl:IsA("TextLabel") then
+		local parsed = tonumber((cl.Text:gsub("[^%d]", "")))
+		if parsed and parsed > 0 then return parsed end
+	end
+	return 0
 end
 
 -- Smart Pet Auto-Equip & Best Luck Potions helpers (attached to Window to save local registers)
@@ -3229,52 +3400,80 @@ task.spawn(function()
 	end
 end)
 
-Window._planSmartTickets = function()
-	if SelectedTicket ~= "smart" then
-		local id = SelectedTicket
-		local val = 0
-		for _, e in ipairs({
-			{ id = "floor_key_10000", val = 10000 },
-			{ id = "floor_key_5000",  val = 5000 },
-			{ id = "floor_key_1000",  val = 1000 },
-			{ id = "floor_key_500",   val = 500 },
-			{ id = "floor_key_250",   val = 250 },
-		}) do
-			if e.id == id then val = e.val break end
-		end
-		-- Don't waste a ticket that overshoots the player's reached floor
-		local bestFloor = Window._getBestTowerFloor()
-		local bg = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
-		local savedFloor = tonumber(bg and bg:GetAttribute("TowerSavedFloor")) or 0
-		local remaining = math.max(0, bestFloor - savedFloor)
-		if id ~= "instant_ticket" and val > 0 and remaining < val then
-			return {}
-		end
-		fireRemote("RequestItemSync")
-		task.wait(0.2)
-		if (tonumber(OwnedItemsCache[id]) or 0) <= 0 then return {} end
-		return { { id = id, count = 1, val = val } }
+;(function()
+	local rSyncFloor = getRemote("SyncTowerFloor")
+	if rSyncFloor and rSyncFloor:IsA("RemoteEvent") then
+		table.insert(Connections, rSyncFloor.OnClientEvent:Connect(function(fl)
+			Window._liveSavedFloor = (type(fl) == "number" and fl > 1) and math.floor(fl) or 0
+			Window._liveSavedFloorAt = os.clock()
+		end))
 	end
+	local rUseRes = getRemote("UseItemResult")
+	if rUseRes and rUseRes:IsA("RemoteEvent") then
+		table.insert(Connections, rUseRes.OnClientEvent:Connect(function(msg)
+			if type(msg) == "string" then
+				Window._lastUseItemMsg = msg
+				Window._lastUseItemMsgAt = os.clock()
+			end
+		end))
+	end
+end)()
+
+Window._getSavedTowerFloor = function()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local bg = pg and pg:FindFirstChild("BattleGui")
+	local attr = tonumber(bg and bg:GetAttribute("TowerSavedFloor"))
+	if attr and attr > 0 then return math.floor(attr) end
+	if (os.clock() - (Window._liveSavedFloorAt or -100)) < 2.5 and (tonumber(Window._liveSavedFloor) or 0) > 0 then
+		return math.floor(Window._liveSavedFloor)
+	end
+	return 0
+end
+
+Window._syncItemsFresh = function(maxAge)
+	if (os.clock() - (Window._lastItemSyncAt or -100)) <= (maxAge or 3.0) then return end
+	local before = Window._lastItemSyncAt
 	fireRemote("RequestItemSync")
-	task.wait(0.2)
-	local bestFloor = Window._getBestTowerFloor()
-	local bg = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
-	local savedFloor = tonumber(bg and bg:GetAttribute("TowerSavedFloor")) or 0
-	local remaining = math.max(0, bestFloor - savedFloor)
-	if remaining < 250 then
-		return {}
+	local t0 = os.clock()
+	while Window._lastItemSyncAt == before and (os.clock() - t0) < 1.2 do
+		task.wait(0.05)
 	end
-	local plan = {}
-	local totalUsed = 0
-	-- Greedy descending: stack any ticket sizes that fit (e.g. 1000x3 + 500x1)
-	for _, e in ipairs({
+end
+
+Window._planSmartTickets = function()
+	local TICKET_DEFS = {
 		{ id = "floor_key_10000", val = 10000 },
 		{ id = "floor_key_5000",  val = 5000 },
 		{ id = "floor_key_1000",  val = 1000 },
 		{ id = "floor_key_500",   val = 500 },
 		{ id = "floor_key_250",   val = 250 },
-	}) do
-		local have = tonumber(OwnedItemsCache[e.id]) or 0
+	}
+	Window._syncItemsFresh(3.0)
+	local bestFloor = Window._getBestTowerFloor()
+	local savedFloor = Window._getSavedTowerFloor()
+	local remaining = math.max(0, bestFloor - savedFloor)
+
+	if SelectedTicket ~= "smart" then
+		local id = SelectedTicket
+		local val = 0
+		for _, e in ipairs(TICKET_DEFS) do
+			if e.id == id then val = e.val; break end
+		end
+		if id ~= "instant_ticket" and val > 0 and remaining < val then
+			return {}
+		end
+		if Window._getTicketCount(id) <= 0 then return {} end
+		return { { id = id, count = 1, val = val } }
+	end
+
+	if remaining < 250 then
+		return {}
+	end
+	local plan = {}
+	local totalUsed = 0
+	-- Greedy descending: stack any ticket sizes that fit (e.g. 4x1000 + 1x500 + 1x250 = 4750)
+	for _, e in ipairs(TICKET_DEFS) do
+		local have = Window._getTicketCount(e.id)
 		if have > 0 and remaining >= e.val and totalUsed < 25 then
 			local need = math.floor(remaining / e.val)
 			local take = math.min(need, have, 25 - totalUsed)
@@ -3287,6 +3486,170 @@ Window._planSmartTickets = function()
 	end
 	return plan
 end
+
+-- Closed-loop server-confirmed Floor Ticket applier:
+-- Sends 1 ticket at a time, waits for SyncTowerFloor (TowerSavedFloor) confirmation + 0.50s server debounce,
+-- and retries automatically if any packet hits server rate-limiting so 0 tickets get skipped!
+;(function()
+	local TICKET_DEFS = {
+		{ id = "floor_key_10000", val = 10000 },
+		{ id = "floor_key_5000",  val = 5000 },
+		{ id = "floor_key_1000",  val = 1000 },
+		{ id = "floor_key_500",   val = 500 },
+		{ id = "floor_key_250",   val = 250 },
+	}
+
+	local function useOneFloorTicketVerified(ticketId, val, prefix, usedMap, usedOrder)
+		local bestFloor = Window._getBestTowerFloor()
+		local beforeFloor = Window._getSavedTowerFloor()
+		if bestFloor > 0 and (beforeFloor + val) > bestFloor then
+			return false, "overshoot"
+		end
+
+		for attempt = 1, 5 do
+			Window._ticketGuardUntil = os.clock() + 15.0
+			beforeFloor = Window._getSavedTowerFloor()
+			if bestFloor > 0 and (beforeFloor + val) > bestFloor then
+				return false, "overshoot"
+			end
+			local tSend = os.clock()
+			TowerStatus:UpdateName(string.format("%s+%d (%d -> %d)%s", prefix or "Tickets: ", val, beforeFloor, beforeFloor + val, attempt > 1 and (" [retry " .. attempt .. "]") or ""))
+			-- Omit 3rd arg (confirmOvershoot) so server FloorTicketConfirm safety net stays active
+			fireRemote("UseItem", ticketId, 1)
+
+			local confirmed = false
+			local abortDenom = false
+			local retryNow = false
+			while (os.clock() - tSend) < 0.95 do
+				task.wait(0.05)
+				local nowFloor = Window._getSavedTowerFloor()
+				if nowFloor > beforeFloor then
+					confirmed = true
+					break
+				end
+				if (tonumber(Window._lastTicketAutoCancelledAt) or 0) >= tSend then
+					abortDenom = true
+					break
+				end
+				if (tonumber(Window._lastUseItemMsgAt) or 0) >= tSend then
+					local msg = string.lower(tostring(Window._lastUseItemMsg or ""))
+					Window._lastUseItemMsgAt = 0
+					if msg:find("running") then
+						-- Castle was still active on server; stop it cleanly and retry this ticket
+						Window._cleanGiveUpTower()
+						fireRemote("EndTowerRemote", 1)
+						task.wait(0.65)
+						retryNow = true
+						break
+					elseif msg:find("wait") or msg:find("slow") or msg:find("cooldown") then
+						task.wait(0.42)
+						retryNow = true
+						break
+					elseif msg:find("best floor") or msg:find("max") or msg:find("don't have") or msg:find("not enough") or msg:find("no ") then
+						abortDenom = true
+						break
+					end
+				end
+			end
+
+			if confirmed then
+				if not usedMap[val] then
+					usedMap[val] = 0
+					table.insert(usedOrder, val)
+				end
+				usedMap[val] += 1
+				if OwnedItemsCache[ticketId] then
+					OwnedItemsCache[ticketId] = math.max(0, (tonumber(OwnedItemsCache[ticketId]) or 1) - 1)
+				end
+				-- Respect server UseItem cooldown (~0.30s-0.45s) so the NEXT ticket succeeds on attempt #1
+				local elapsed = os.clock() - tSend
+				if elapsed < 0.50 then
+					task.wait(0.50 - elapsed)
+				end
+				return true, "ok"
+			end
+			if abortDenom then
+				return false, "aborted"
+			end
+			if not retryNow then
+				task.wait(0.38)
+			end
+		end
+		return false, "timeout"
+	end
+
+	Window._executeTicketPlan = function(plan, statusPrefix, allowSmartTopUp)
+		local startFloor = Window._getSavedTowerFloor()
+		local actionStart = os.clock()
+		Window._lastTicketAutoCancelledAt = nil
+		Window._lastTicketOvershootText = nil
+		Window._ticketGuardUntil = actionStart + 30.0
+
+		local usedMap = {}
+		local usedOrder = {}
+		local totalConfirmed = 0
+
+		for _, entry in ipairs(plan or {}) do
+			if entry.id == "instant_ticket" then
+				fireRemote("UseItem", "instant_ticket", 1)
+				task.wait(0.75)
+				Window._ticketGuardUntil = os.clock() + 1.5
+				return {
+					isInstant = true,
+					usedSummary = "Instant",
+					usedTotal = 1,
+					startFloor = startFloor,
+					finalFloor = Window._getSavedTowerFloor(),
+					actionStart = actionStart,
+				}
+			elseif (tonumber(entry.val) or 0) > 0 then
+				for _ = 1, (tonumber(entry.count) or 0) do
+					if totalConfirmed >= 25 then break end
+					local okUse = useOneFloorTicketVerified(entry.id, entry.val, statusPrefix, usedMap, usedOrder)
+					if okUse then
+						totalConfirmed += 1
+					else
+						break
+					end
+				end
+			end
+		end
+
+		-- Smart top-up: if any remainder >= 250 can still fit with smaller owned tickets, fill it up to bestFloor!
+		if allowSmartTopUp and totalConfirmed < 25 then
+			local bestFloor = Window._getBestTowerFloor()
+			for _, def in ipairs(TICKET_DEFS) do
+				while totalConfirmed < 25 do
+					local curFloor = Window._getSavedTowerFloor()
+					local rem = bestFloor - curFloor
+					if rem < def.val or Window._getTicketCount(def.id) <= 0 then
+						break
+					end
+					local okUse = useOneFloorTicketVerified(def.id, def.val, statusPrefix, usedMap, usedOrder)
+					if okUse then
+						totalConfirmed += 1
+					else
+						break
+					end
+				end
+			end
+		end
+
+		Window._ticketGuardUntil = os.clock() + 1.6
+		local parts = {}
+		for _, v in ipairs(usedOrder) do
+			table.insert(parts, tostring(usedMap[v]) .. "x" .. tostring(v))
+		end
+		return {
+			isInstant = false,
+			usedSummary = #parts > 0 and table.concat(parts, "+") or "",
+			usedTotal = totalConfirmed,
+			startFloor = startFloor,
+			finalFloor = Window._getSavedTowerFloor(),
+			actionStart = actionStart,
+		}
+	end
+end)()
 
 local function pickSmartTicket()
 	local plan = Window._planSmartTickets()
@@ -3359,8 +3722,8 @@ Window._stopTowerIfRunning = function()
 		Window._cleanGiveUpTower()
 		fireRemote("EndTowerRemote", 1)
 		local tw = os.clock()
-		while Window._inTowerBattle and (os.clock() - tw) < 2.2 do task.wait(0.1) end
-		task.wait(0.35)
+		while Window._inTowerBattle and (os.clock() - tw) < 2.4 do task.wait(0.1) end
+		task.wait(0.55)
 	end
 end
 
@@ -3376,61 +3739,51 @@ local function runTicketMacroOnce()
 			while Window._inMainBattle and (os.clock() - tw) < 4.0 do task.wait(0.15) end
 		end
 		local plan = Window._planSmartTickets()
-		local summaryParts = {}
-		local totalFloors = 0
-		local isInstant = false
-		for _, entry in ipairs(plan) do
-			if entry.id == "instant_ticket" then
-				isInstant = true
-				table.insert(summaryParts, "Instant")
-			else
-				table.insert(summaryParts, entry.count .. "x" .. (entry.val > 0 and tostring(entry.val) or entry.id))
-				totalFloors += entry.count * (entry.val or 0)
-			end
-		end
-		local summary = #summaryParts > 0 and table.concat(summaryParts, "+") or "nothing to use"
-		TowerStatus:UpdateName("1/4 Tickets: " .. summary .. (totalFloors > 0 and (" (" .. totalFloors .. ")") or ""))
-		if #plan == 0 then
+		local curSaved0 = Window._getSavedTowerFloor()
+		if #plan == 0 and curSaved0 < 250 then
 			local bestFloor = Window._getBestTowerFloor()
-			local bg2 = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
-			local savedFloor = tonumber(bg2 and bg2:GetAttribute("TowerSavedFloor")) or 0
-			local remaining = math.max(0, bestFloor - savedFloor)
+			local remaining = math.max(0, bestFloor - curSaved0)
 			if bestFloor <= 0 then
 				TowerStatus:UpdateName("Macro: best floor unknown - open Profile once")
 			elseif remaining < 250 then
-				TowerStatus:UpdateName("Macro: already at max (" .. tostring(savedFloor) .. "/" .. tostring(bestFloor) .. ")")
+				TowerStatus:UpdateName("Macro: already at max (" .. tostring(curSaved0) .. "/" .. tostring(bestFloor) .. ")")
 			else
 				TowerStatus:UpdateName("Macro: no usable tickets for " .. tostring(remaining) .. " floors left")
 			end
 			return
 		end
-		for _, entry in ipairs(plan) do
-			for i = 1, entry.count do
-				fireRemote("UseItem", entry.id, 1, true)
-				if i < entry.count or #plan > 1 then task.wait(0.15) end
-			end
+
+		local res = { isInstant = false, usedSummary = "", usedTotal = 0, finalFloor = curSaved0 }
+		if #plan > 0 then
+			res = Window._executeTicketPlan(plan, "1/4 ", SelectedTicket == "smart")
 		end
-		if isInstant then
-			task.wait(0.8)
+		if res.isInstant then
 			TowerStatus:UpdateName("Instant Ticket used!")
 			fireRemote("ClaimQuest")
 			return
 		end
-		task.wait(0.6)
-		TowerStatus:UpdateName("2/4 Entering Castle...")
+		local finalFloor = Window._getSavedTowerFloor()
+		if res.usedTotal == 0 and finalFloor < 250 then
+			TowerStatus:UpdateName("Macro: tickets rejected by server (Saved: " .. tostring(finalFloor) .. ")")
+			return
+		end
+
+		task.wait(0.35)
+		TowerStatus:UpdateName("2/4 Entering Castle (F" .. tostring(finalFloor) .. ")...")
 		local tSeqBefore = tonumber(Window._towerSeq) or 0
 		enterInfinityCastle(Flags.TowerHard)
 		local t0 = os.clock()
 		while not Window._inTowerBattle and (tonumber(Window._towerSeq) or 0) == tSeqBefore and (os.clock() - t0) < 3.5 do task.wait(0.1) end
-		task.wait(0.8)
-		TowerStatus:UpdateName("3/4 Give Up...")
+		task.wait(0.85)
+		TowerStatus:UpdateName("3/4 Give Up (F" .. tostring(finalFloor) .. ")...")
 		Window._cleanGiveUpTower()
 		local tg = os.clock()
 		while Window._inTowerBattle and (os.clock() - tg) < 2.5 do task.wait(0.1) end
 		task.wait(1.0)
 		TowerStatus:UpdateName("4/4 Claiming Quests...")
 		fireRemote("ClaimQuest")
-		TowerStatus:UpdateName("Done Macro (" .. summary .. ")")
+		local usedTxt = (res.usedSummary ~= "") and (" • " .. res.usedSummary) or ""
+		TowerStatus:UpdateName("Done Macro (F" .. tostring(finalFloor) .. usedTxt .. ")")
 	end)
 	Window._macroRunning = false
 	if not okM then
@@ -3462,67 +3815,42 @@ TowerTicketsSec:Button({
 		Window._macroRunning = true
 		task.spawn(function()
 			local ok, err = pcall(function()
-			Window._stopTowerIfRunning()
-			local plan = Window._planSmartTickets()
-			local actionStart = os.clock()
-			Window._lastTicketAutoCancelledAt = nil
-			Window._lastTicketOvershootText = nil
-			if #plan > 0 then
-				Window._ticketGuardUntil = actionStart + 4.0
-			end
-			local parts = {}
-			for _, entry in ipairs(plan) do
-				for i = 1, entry.count do
-					fireRemote("UseItem", entry.id, 1, true)
-					if i < entry.count or #plan > 1 then task.wait(0.15) end
-				end
-				table.insert(parts, entry.count .. "x" .. (entry.val > 0 and tostring(entry.val) or entry.id))
-			end
-			local noPlanReason = nil
-			if #parts == 0 then
-				local bestFloor = Window._getBestTowerFloor()
-				local bg2 = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("BattleGui")
-				local savedFloor = tonumber(bg2 and bg2:GetAttribute("TowerSavedFloor")) or 0
-				local remaining = math.max(0, bestFloor - savedFloor)
-				if bestFloor <= 0 then
-					noPlanReason = "Best floor unknown - open Profile once"
-				elseif remaining < 250 then
-					noPlanReason = "Already at max floor (" .. tostring(savedFloor) .. "/" .. tostring(bestFloor) .. ")"
-				else
-					local sel = SelectedTicket
-					if sel ~= "smart" then
-						local have = tonumber(OwnedItemsCache[sel]) or 0
-						if have <= 0 then
-							noPlanReason = "No ticket owned: " .. tostring(sel)
+				Window._stopTowerIfRunning()
+				local plan = Window._planSmartTickets()
+				if #plan == 0 then
+					local bestFloor = Window._getBestTowerFloor()
+					local savedFloor = Window._getSavedTowerFloor()
+					local remaining = math.max(0, bestFloor - savedFloor)
+					local noPlanReason
+					if bestFloor <= 0 then
+						noPlanReason = "Best floor unknown - open Profile once"
+					elseif remaining < 250 then
+						noPlanReason = "Already at max floor (" .. tostring(savedFloor) .. "/" .. tostring(bestFloor) .. ")"
+					elseif SelectedTicket ~= "smart" then
+						if Window._getTicketCount(SelectedTicket) <= 0 then
+							noPlanReason = "No ticket owned: " .. tostring(SelectedTicket)
 						else
-							noPlanReason = "Ticket overshoots (reached " .. tostring(bestFloor) .. ", saved " .. tostring(savedFloor) .. ", rem " .. tostring(remaining) .. ")"
-							local ov = Window._lastTicketOvershoot
-							if type(ov) == "table" and tonumber(ov.best) and (os.clock() - (tonumber(ov.at) or 0)) < 120 then
-								noPlanReason = "Blocked overshoot: best " .. tostring(ov.best) .. " (saved " .. tostring(savedFloor) .. ", rem " .. tostring(remaining) .. ")"
-							end
+							noPlanReason = "Ticket overshoots (best " .. tostring(bestFloor) .. ", saved " .. tostring(savedFloor) .. ", rem " .. tostring(remaining) .. ")"
 						end
 					else
 						noPlanReason = "No usable tickets for " .. tostring(remaining) .. " floors left"
 					end
+					TowerStatus:UpdateName(noPlanReason)
+					return
 				end
-			end
-			if #parts > 0 then
-				local cancelAt = tonumber(Window._lastTicketAutoCancelledAt) or 0
-				if cancelAt > actionStart and (os.clock() - cancelAt) < 5 then
-					TowerStatus:UpdateName("Overshoot blocked (auto-cancelled) - no ticket used")
-					if type(Window._lastTicketOvershootText) == "string" then
-						local ob = Window._parseTowerTicketOvershoot(Window._lastTicketOvershootText)
-						if ob and ob > 0 then
-							TowerStatus:UpdateName("Overshoot blocked (best " .. tostring(ob) .. ") - no ticket used")
-						end
-					end
+
+				local res = Window._executeTicketPlan(plan, "Using: ", SelectedTicket == "smart")
+				if res.usedTotal > 0 then
+					TowerStatus:UpdateName("Used: " .. res.usedSummary .. " -> F" .. tostring(res.finalFloor))
 				else
-					TowerStatus:UpdateName("Used: " .. table.concat(parts, "+"))
+					local cancelAt = tonumber(Window._lastTicketAutoCancelledAt) or 0
+					if cancelAt >= res.actionStart then
+						local ob = type(Window._lastTicketOvershootText) == "string" and Window._parseTowerTicketOvershoot(Window._lastTicketOvershootText) or nil
+						TowerStatus:UpdateName(ob and ("Overshoot blocked (best " .. tostring(ob) .. ") - no ticket used") or "Overshoot blocked (auto-cancelled) - no ticket used")
+					else
+						TowerStatus:UpdateName("No tickets accepted by server")
+					end
 				end
-			else
-				TowerStatus:UpdateName(noPlanReason or "No tickets used")
-			end
-			task.wait(1.4) -- keep guard active long enough for a delayed confirm prompt
 			end)
 			Window._macroRunning = false
 			if not ok then TowerStatus:UpdateName("Ticket Err: " .. tostring(err)) end
@@ -4039,10 +4367,53 @@ do
 	end
 
 	local forceBanOnce = false
+	-- Prevent Infinite Loss History (TowerHistoryFrame) from popping up on screen when SyncTowerHistory fires
 	do
+		local watchedFrames = {}
+		local function guardHistoryFrame(bg)
+			if not bg then return end
+			local th = bg:FindFirstChild("TowerHistoryFrame")
+			if th and not watchedFrames[th] then
+				watchedFrames[th] = true
+				th.Visible = false
+				table.insert(Connections, th:GetPropertyChangedSignal("Visible"):Connect(function()
+					if th.Visible and Window._alive then
+						th.Visible = false
+					end
+				end))
+			end
+		end
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		if pg then
+			for _, gName in ipairs({ "BattleGui", "BattleGui2" }) do
+				local bg = pg:FindFirstChild(gName)
+				if bg then
+					guardHistoryFrame(bg)
+					table.insert(Connections, bg.ChildAdded:Connect(function(ch)
+						if ch.Name == "TowerHistoryFrame" then
+							guardHistoryFrame(bg)
+						end
+					end))
+				end
+			end
+			table.insert(Connections, pg.ChildAdded:Connect(function(ch)
+				if ch.Name == "BattleGui" or ch.Name == "BattleGui2" then
+					task.defer(function() guardHistoryFrame(ch) end)
+				end
+			end))
+		end
+
 		local rHist = getRemote("SyncTowerHistory")
 		if rHist and rHist:IsA("RemoteEvent") then
 			table.insert(Connections, rHist.OnClientEvent:Connect(function(data)
+				local pg2 = LocalPlayer:FindFirstChild("PlayerGui")
+				if pg2 then
+					for _, gName in ipairs({ "BattleGui", "BattleGui2" }) do
+						local bg = pg2:FindFirstChild(gName)
+						local th = bg and bg:FindFirstChild("TowerHistoryFrame")
+						if th and th.Visible then th.Visible = false end
+					end
+				end
 				local shouldBan = (Flags.AutoBanCastle == true) or forceBanOnce
 				forceBanOnce = false
 				applyBanFromHistory(data, shouldBan)
@@ -6429,8 +6800,7 @@ ToggleRefs.AutoMine = MineSec:Toggle({
 						for i = #MiningData.Pickaxes, 1, -1 do
 							local pk = MiningData.Pickaxes[i]
 							if pk and pk.id then
-								invokeRemote("MiningShop", "BuyPickaxe", pk.id)
-								local okEq, res = invokeRemote("MiningShop", "EquipPickaxe", pk.id)
+								local okEq, res = invokeRemote("MiningShop", "Equip", pk.id)
 								if okEq and res == true then break end
 							end
 						end
@@ -6540,7 +6910,7 @@ do
 end
 
 -- ==================== Fishing Quests Panel (Below Mining) ====================
-do
+;(function()
 	local FQSec = ActTab:Section({ Side = "Left" })
 	FQSec:Header({ Name = "Fishing Quests" })
 	local FQListLbl = FQSec:Label({ Text = "Loading fishing quests..." })
@@ -6621,80 +6991,761 @@ do
 			end)
 		end,
 	})
-end
+end)()
 
-GearSec:Header({ Name = "Gear Upgrades", Collapsible = true, DefaultOpen = false })
-GearSec:Button({
-	Name = "Buy & Equip Best Rod",
-	Callback = function()
-		local ok, FD = pcall(function() return require(ReplicatedStorage.ModuleScripts.FishingData) end)
-		if ok and FD and FD.Rods then
-			for i = #FD.Rods, 1, -1 do
-				local r = FD.Rods[i]
-				if r and r.id and not r.crafted then
-					invokeRemote("FishingShop", "BuyRod", r.id)
-					local okEq, res = invokeRemote("FishingShop", "EquipRod", r.id)
-					if okEq and res == true then break end
+;(function()
+	GearSec:Header({ Name = "Gear Upgrades", Collapsible = true, DefaultOpen = true })
+
+	local ms = ReplicatedStorage:WaitForChild("ModuleScripts")
+	local okFD, FD = pcall(function() return require(ms:WaitForChild("FishingData")) end)
+	local okMD, MD = pcall(function() return require(ms:WaitForChild("MiningData")) end)
+	local okDD, DD = pcall(function() return require(ms:WaitForChild("DigData")) end)
+	local okID, ID = pcall(function() return require(ms:WaitForChild("ItemData")) end)
+	local itemsById = (okID and type(ID) == "table" and ID.ById) or {}
+
+	local function fmtInt(n)
+		local s = tostring(math.floor(tonumber(n) or 0))
+		return (s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+	end
+
+	local function getItemName(itemId)
+		local it = itemsById[itemId]
+		return (it and it.name) or tostring(itemId)
+	end
+
+	local SELLER_INFO = {
+		fisherman        = { label = "Fisherman @ Lobby",              npc = "FishermanNPC",       world = "lobby" },
+		island_fisherman = { label = "Island Fisherman @ Windmill Isle", npc = "IslandFishermanNPC", world = "lobby", islands = { "windmill_isle", "twin_beaches" } },
+		secret_angler    = { label = "Secret Angler @ Lobby",          npc = "SecretAnglerNPC",    world = "lobby" },
+		boat_dealer      = { label = "Boat Dealer @ Lobby",            npc = "BoatDealerNPC",      world = "lobby" },
+		miner            = { label = "Miner @ Sky Quarry",             npc = "MinerNPC",           world = "mine",  islands = { "sky_quarry" } },
+		digger           = { label = "Treasure Hunter @ Twin Beaches", npc = "DiggerNPC",          world = "lobby", islands = { "twin_beaches", "windmill_isle" } },
+		secret_digger    = { label = "Hidden Digger @ Windmill Isle",  npc = "SecretDiggerNPC",    world = "lobby", islands = { "windmill_isle", "twin_beaches" } },
+	}
+
+	local PICKAXE_SORT_EQUIV = {
+		pickaxe_basic  = 0,
+		pickaxe_1      = 300,
+		pickaxe_2      = 1200,
+		pickaxe_3      = 2600,
+		pickaxe_4      = 3800,
+		pickaxe_5      = 5200,
+		pickaxe_secret = 16000,
+	}
+
+	local allGear = {}
+	local gearByCat = {
+		["All Gear (Cheap -> Expensive)"] = allGear,
+		["Fishing Rods"]    = {},
+		["Fishing Baits"]   = {},
+		["Boats"]           = {},
+		["Mining Pickaxes"] = {},
+		["Digging Shovels"] = {},
+		["Metal Detectors"] = {},
+	}
+	local CAT_LIST = {
+		"All Gear (Cheap -> Expensive)",
+		"Fishing Rods",
+		"Fishing Baits",
+		"Boats",
+		"Mining Pickaxes",
+		"Digging Shovels",
+		"Metal Detectors",
+	}
+
+	local fishAssets = ReplicatedStorage:FindFirstChild("FishingAssets")
+	local mineAssets = ReplicatedStorage:FindFirstChild("MiningAssets")
+	local digAssets  = ReplicatedStorage:FindFirstChild("DigAssets")
+
+	local function addGearEntry(entry)
+		table.insert(allGear, entry)
+		if gearByCat[entry.catLabel] then
+			table.insert(gearByCat[entry.catLabel], entry)
+		end
+	end
+
+	if okFD and type(FD) == "table" then
+		local rodsFolder = fishAssets and fishAssets:FindFirstChild("Rods")
+		for idx, r in ipairs(FD.Rods or {}) do
+			local isFree = (not r.crafted) and ((tonumber(r.cost) or 0) <= 0)
+			local priceShort = r.crafted and "Craft 7x3" or (isFree and "Free" or (fmtInt(r.cost) .. " Casts"))
+			local sellerKey = r.crafted and "secret_angler" or ((r.shop == "island") and "island_fisherman" or "fisherman")
+			local prevDef = (not r.crafted and idx > 1) and FD.Rods[idx - 1] or nil
+			addGearEntry({
+				uid = "rod:" .. tostring(r.id),
+				cat = "rods",
+				catLabel = "Fishing Rods",
+				shortTag = "Rod",
+				tier = idx,
+				id = r.id,
+				name = r.name or r.id,
+				rarity = r.crafted and "Secret" or ("Tier " .. idx),
+				stats = string.format("+%d%% Luck  •  +%s Speed", math.floor((tonumber(r.luck) or 0) * 100 + 0.5), tostring(r.speed or 0)),
+				currency = r.crafted and "fish_recipe" or "casts",
+				cost = tonumber(r.cost) or 0,
+				recipe = r.crafted and (FD.SecretRecipe or {}) or nil,
+				priceShort = priceShort,
+				sortCost = r.crafted and (20000 + idx) or ((tonumber(r.cost) or 0) + idx * 0.01),
+				sellerKey = sellerKey,
+				prevId = prevDef and prevDef.id or nil,
+				prevName = prevDef and prevDef.name or nil,
+				modelInst = rodsFolder and r.model and rodsFolder:FindFirstChild(r.model) or nil,
+				remote = "FishingShop",
+				buyAction = r.crafted and "CraftRod" or (isFree and "ClaimStarter" or "BuyRod"),
+				equipAction = "EquipRod",
+			})
+		end
+
+		local bobbersFolder = fishAssets and fishAssets:FindFirstChild("Bobbers")
+		for idx, bt in ipairs(FD.Baits or {}) do
+			local prevDef = (idx > 1) and FD.Baits[idx - 1] or nil
+			addGearEntry({
+				uid = "bait:" .. tostring(bt.id),
+				cat = "baits",
+				catLabel = "Fishing Baits",
+				shortTag = "Bait",
+				tier = idx,
+				id = bt.id,
+				name = bt.name or bt.id,
+				rarity = "Tier " .. idx,
+				stats = string.format("+%d%% Luck  •  +%s Speed", math.floor((tonumber(bt.luck) or 0) * 100 + 0.5), tostring(bt.speed or 0)),
+				currency = "casts",
+				cost = tonumber(bt.cost) or 0,
+				priceShort = fmtInt(bt.cost) .. " Casts",
+				sortCost = (tonumber(bt.cost) or 0) + 0.1 + idx * 0.01,
+				sellerKey = "fisherman",
+				prevId = prevDef and prevDef.id or nil,
+				prevName = prevDef and prevDef.name or nil,
+				icon = bt.icon,
+				modelInst = bobbersFolder and bt.bobber and bobbersFolder:FindFirstChild(bt.bobber) or nil,
+				remote = "FishingShop",
+				buyAction = "BuyBait",
+				equipAction = "EquipBait",
+			})
+		end
+
+		local boatsFolder = fishAssets and fishAssets:FindFirstChild("Boats")
+		for idx, b in ipairs(FD.Boats or {}) do
+			local isFree = (tonumber(b.cost) or 0) <= 0
+			local prevDef = (idx > 1) and FD.Boats[idx - 1] or nil
+			local priceShort = isFree and "Free" or ((fmtInt(b.cost) .. " Casts") .. (b.questOnly and " • Quest" or ""))
+			addGearEntry({
+				uid = "boat:" .. tostring(b.id),
+				cat = "boats",
+				catLabel = "Boats",
+				shortTag = "Boat",
+				tier = idx,
+				id = b.id,
+				name = b.name or b.id,
+				rarity = b.questOnly and "Quest Boat" or ("Tier " .. idx),
+				stats = string.format("Speed: %s  •  Accel: %s  •  Turn: %s", tostring(b.forward or 0), tostring(b.acceleration or 0), tostring(b.turnRate or 0)),
+				currency = "casts",
+				cost = tonumber(b.cost) or 0,
+				questOnly = b.questOnly == true,
+				priceShort = priceShort,
+				sortCost = (tonumber(b.cost) or 0) + 0.2 + idx * 0.01,
+				sellerKey = "boat_dealer",
+				prevId = prevDef and prevDef.id or nil,
+				prevName = prevDef and prevDef.name or nil,
+				modelInst = boatsFolder and boatsFolder:FindFirstChild(b.id) or nil,
+				remote = "FishingShop",
+				buyAction = "BuyBoat",
+				equipAction = nil,
+			})
+		end
+	end
+
+	if okMD and type(MD) == "table" then
+		local picksFolder = mineAssets and mineAssets:FindFirstChild("Pickaxes")
+		for idx, pk in ipairs(MD.Pickaxes or {}) do
+			local oreList = {}
+			for itemId, req in pairs(pk.cost or {}) do
+				table.insert(oreList, { id = itemId, count = tonumber(req) or 1, name = getItemName(itemId) })
+			end
+			table.sort(oreList, function(a, b) return a.id < b.id end)
+			local shortParts = {}
+			for _, o in ipairs(oreList) do
+				local shortOre = o.name:gsub(" Ore$", "")
+				table.insert(shortParts, tostring(o.count) .. " " .. shortOre)
+			end
+			local isFree = #oreList == 0
+			local priceShort = isFree and "Free" or table.concat(shortParts, " + ")
+			addGearEntry({
+				uid = "pick:" .. tostring(pk.id),
+				cat = "pickaxes",
+				catLabel = "Mining Pickaxes",
+				shortTag = "Pickaxe",
+				tier = idx,
+				id = pk.id,
+				name = pk.name or pk.id,
+				rarity = pk.rarity or ("Tier " .. idx),
+				stats = string.format("+%d%% Luck  •  %sx Power", math.floor((tonumber(pk.luck) or 0) * 100 + 0.5), tostring(pk.power or 1)),
+				currency = "ores",
+				cost = 0,
+				oreRecipe = oreList,
+				priceShort = priceShort,
+				sortCost = (PICKAXE_SORT_EQUIV[pk.id] or (idx * 1000)) + 0.3,
+				sellerKey = "miner",
+				prevId = nil,
+				modelInst = picksFolder and pk.model and picksFolder:FindFirstChild(pk.model) or nil,
+				remote = "MiningShop",
+				buyAction = "Buy",
+				equipAction = "Equip",
+			})
+		end
+	end
+
+	if okDD and type(DD) == "table" then
+		local shFolder = digAssets and digAssets:FindFirstChild("Shovels")
+		for idx, sh in ipairs(DD.Shovels or {}) do
+			local isFree = (not sh.crafted) and ((tonumber(sh.cost) or 0) <= 0)
+			local prevDef = (not sh.crafted and idx > 1) and DD.Shovels[idx - 1] or nil
+			local priceShort = sh.crafted and "Craft 7x3" or (isFree and "Free" or (fmtInt(sh.cost) .. " Digs"))
+			addGearEntry({
+				uid = "shovel:" .. tostring(sh.id),
+				cat = "shovels",
+				catLabel = "Digging Shovels",
+				shortTag = "Shovel",
+				tier = idx,
+				id = sh.id,
+				name = sh.name or sh.id,
+				rarity = sh.rarity or ("Tier " .. idx),
+				stats = string.format("+%d%% Luck  •  +%s Speed", math.floor((tonumber(sh.luck) or 0) * 100 + 0.5), tostring(sh.speed or 0)),
+				currency = sh.crafted and "dig_recipe" or "digs",
+				cost = tonumber(sh.cost) or 0,
+				recipe = sh.crafted and (DD.SecretRecipe or {}) or nil,
+				priceShort = priceShort,
+				sortCost = sh.crafted and (21000 + idx) or ((tonumber(sh.cost) or 0) + 0.4 + idx * 0.01),
+				sellerKey = sh.crafted and "secret_digger" or "digger",
+				prevId = prevDef and prevDef.id or nil,
+				prevName = prevDef and prevDef.name or nil,
+				modelInst = shFolder and sh.model and shFolder:FindFirstChild(sh.model) or nil,
+				remote = "DigShop",
+				buyAction = sh.crafted and "CraftShovel" or (isFree and "ClaimStarter" or "BuyShovel"),
+				equipAction = "EquipShovel",
+			})
+		end
+
+		local detFolder = digAssets and digAssets:FindFirstChild("Detectors")
+		for idx, dt in ipairs(DD.Detectors or {}) do
+			local isFree = (not dt.crafted) and ((tonumber(dt.cost) or 0) <= 0)
+			local prevDef = (not dt.crafted and idx > 1) and DD.Detectors[idx - 1] or nil
+			local priceShort = dt.crafted and "Craft 7x3" or (isFree and "Free" or (fmtInt(dt.cost) .. " Digs"))
+			addGearEntry({
+				uid = "det:" .. tostring(dt.id),
+				cat = "detectors",
+				catLabel = "Metal Detectors",
+				shortTag = "Detector",
+				tier = idx,
+				id = dt.id,
+				name = dt.name or dt.id,
+				rarity = dt.rarity or ("Tier " .. idx),
+				stats = string.format("+%d%% Luck  •  %sm Range", math.floor((tonumber(dt.luck) or 0) * 100 + 0.5), tostring(dt.range or 30)),
+				currency = dt.crafted and "dig_recipe" or "digs",
+				cost = tonumber(dt.cost) or 0,
+				recipe = dt.crafted and (DD.SecretRecipe or {}) or nil,
+				priceShort = priceShort,
+				sortCost = dt.crafted and (22000 + idx) or ((tonumber(dt.cost) or 0) + 0.5 + idx * 0.01),
+				sellerKey = dt.crafted and "secret_digger" or "digger",
+				prevId = prevDef and prevDef.id or nil,
+				prevName = prevDef and prevDef.name or nil,
+				modelInst = detFolder and dt.model and detFolder:FindFirstChild(dt.model) or nil,
+				remote = "DigShop",
+				buyAction = dt.crafted and "CraftDetector" or (isFree and "ClaimStarter" or "BuyDetector"),
+				equipAction = "EquipDetector",
+			})
+		end
+	end
+
+	for _, list in pairs(gearByCat) do
+		table.sort(list, function(a, b)
+			if a.sortCost ~= b.sortCost then return a.sortCost < b.sortCost end
+			return a.tier < b.tier
+		end)
+	end
+
+	local gearState = { fst = {}, mst = {}, dst = {}, lastSync = 0 }
+	local function syncGearStates(force)
+		local now = os.clock()
+		if not force and (now - gearState.lastSync) < 2.5 then return end
+		gearState.lastSync = now
+		local okF, f = invokeRemote("FishingGetState")
+		if okF and type(f) == "table" then gearState.fst = f end
+		local okM, m = invokeRemote("MiningGetState")
+		if okM and type(m) == "table" then gearState.mst = m end
+		local okD, d = invokeRemote("DigGetState")
+		if okD and type(d) == "table" then gearState.dst = d end
+	end
+
+	local function isEntryOwned(e)
+		local fst, mst, dst = gearState.fst, gearState.mst, gearState.dst
+		if e.cat == "rods" then
+			return (type(fst.rods) == "table" and fst.rods[e.id] == true) or (fst.equippedRod == e.id)
+		elseif e.cat == "baits" then
+			return (type(fst.baits) == "table" and fst.baits[e.id] == true) or (fst.equippedBait == e.id)
+		elseif e.cat == "boats" then
+			return type(fst.boats) == "table" and fst.boats[e.id] == true
+		elseif e.cat == "pickaxes" then
+			return (type(mst.pickaxes) == "table" and mst.pickaxes[e.id] == true) or e.id == "pickaxe_basic" or (mst.equippedPickaxe == e.id)
+		elseif e.cat == "shovels" then
+			return (type(dst.shovels) == "table" and dst.shovels[e.id] == true) or (dst.equippedShovel == e.id)
+		elseif e.cat == "detectors" then
+			return (type(dst.detectors) == "table" and dst.detectors[e.id] == true) or (dst.equippedDetector == e.id)
+		end
+		return false
+	end
+
+	local function isEntryEquipped(e)
+		local fst, mst, dst = gearState.fst, gearState.mst, gearState.dst
+		if e.cat == "rods" then return fst.equippedRod == e.id
+		elseif e.cat == "baits" then return fst.equippedBait == e.id
+		elseif e.cat == "boats" then
+			if not isEntryOwned(e) then return false end
+			local bestBoatIdx = 0
+			for _, b in ipairs(gearByCat["Boats"]) do
+				if isEntryOwned(b) and b.tier > bestBoatIdx then bestBoatIdx = b.tier end
+			end
+			return e.tier == bestBoatIdx
+		elseif e.cat == "pickaxes" then return mst.equippedPickaxe == e.id
+		elseif e.cat == "shovels" then return dst.equippedShovel == e.id
+		elseif e.cat == "detectors" then return dst.equippedDetector == e.id
+		end
+		return false
+	end
+
+	local function isPrevOwned(e)
+		if not e.prevId then return true end
+		for _, cand in ipairs(gearByCat[e.catLabel] or {}) do
+			if cand.id == e.prevId then
+				return isEntryOwned(cand)
+			end
+		end
+		return true
+	end
+
+	local function evaluateAffordability(e)
+		local fst, dst = gearState.fst, gearState.dst
+		if e.currency == "casts" then
+			local have = tonumber(fst.casts) or 0
+			local req = e.cost
+			if req <= 0 then
+				return true, "Price: Free", string.format("You Have: %s Casts (✓ Free!)", fmtInt(have))
+			end
+			local rem = math.max(0, req - have)
+			local priceLine = string.format("Price: %s Casts%s", fmtInt(req), e.questOnly and " (Fishing Quest)" or "")
+			local progLine = (rem == 0)
+				and string.format("Have: %s / %s Casts (✓ Ready!)", fmtInt(have), fmtInt(req))
+				or string.format("Have: %s / %s Casts (Need %s more)", fmtInt(have), fmtInt(req), fmtInt(rem))
+			return (rem == 0 and not e.questOnly), priceLine, progLine
+		elseif e.currency == "digs" then
+			local have = tonumber(dst.digs) or 0
+			local req = e.cost
+			if req <= 0 then
+				return true, "Price: Free", string.format("You Have: %s Digs (✓ Free!)", fmtInt(have))
+			end
+			local rem = math.max(0, req - have)
+			local priceLine = string.format("Price: %s Digs", fmtInt(req))
+			local progLine = (rem == 0)
+				and string.format("Have: %s / %s Digs (✓ Ready!)", fmtInt(have), fmtInt(req))
+				or string.format("Have: %s / %s Digs (Need %s more)", fmtInt(have), fmtInt(req), fmtInt(rem))
+			return rem == 0, priceLine, progLine
+		elseif e.currency == "ores" then
+			if not e.oreRecipe or #e.oreRecipe == 0 then
+				return true, "Price: Free", "Starter Pickaxe (✓ Free!)"
+			end
+			local canAll = true
+			local pParts, hParts = {}, {}
+			for _, o in ipairs(e.oreRecipe) do
+				local have = tonumber(OwnedItemsCache[o.id]) or 0
+				local rem = math.max(0, o.count - have)
+				if rem > 0 then canAll = false end
+				table.insert(pParts, string.format("%dx %s", o.count, o.name))
+				table.insert(hParts, string.format("• %s: %d/%d%s", o.name, have, o.count, rem > 0 and (" (Need " .. rem .. ")") or " ✓"))
+			end
+			return canAll, "Price: " .. table.concat(pParts, " + "), table.concat(hParts, "\n")
+		elseif e.currency == "fish_recipe" or e.currency == "dig_recipe" then
+			local canAll = true
+			local pParts, hParts = {}, {}
+			local digMats = type(dst.mats) == "table" and dst.mats or {}
+			for _, r in ipairs(e.recipe or {}) do
+				local have = math.max(tonumber(OwnedItemsCache[r.id]) or 0, tonumber(digMats[r.id]) or 0)
+				local req = tonumber(r.count) or 7
+				local rem = math.max(0, req - have)
+				if rem > 0 then canAll = false end
+				local nm = getItemName(r.id)
+				table.insert(pParts, string.format("%dx %s", req, nm))
+				table.insert(hParts, string.format("• %s: %d/%d%s", nm, have, req, rem > 0 and (" (Need " .. rem .. ")") or " ✓"))
+			end
+			return canAll, "Craft: " .. table.concat(pParts, " + "), table.concat(hParts, "\n")
+		end
+		return false, "Price: Unknown", ""
+	end
+
+	local selectedCat = (type(SavedSelections.gearCat) == "string" and gearByCat[SavedSelections.gearCat] and SavedSelections.gearCat) or CAT_LIST[1]
+	local currentOpts = {}
+	local optToEntry = {}
+	local selectedEntry = nil
+
+	local GearCatDD
+	local GearItemDD
+	local GearPreview
+	local GearDetailLbl
+	local GearActionLbl
+	local runAutoGearSweep
+
+	local function refreshGearCard()
+		if not (GearPreview and GearDetailLbl) then return end
+		local e = selectedEntry
+		if not e then
+			GearPreview:SetImage("")
+			GearPreview:SetInfo("Select a gear item above.")
+			GearDetailLbl:UpdateName("No gear selected.")
+			return
+		end
+		if e.icon and e.icon ~= "" then
+			GearPreview:SetImage(e.icon)
+		elseif e.modelInst then
+			GearPreview:SetModel(e.modelInst, e.cat)
+		else
+			GearPreview:SetImage("")
+		end
+
+		local owned = isEntryOwned(e)
+		local equipped = isEntryEquipped(e)
+		local prevOk = isPrevOwned(e)
+		local canAfford, priceLine, progLine = evaluateAffordability(e)
+		local seller = SELLER_INFO[e.sellerKey]
+		local sellerLine = "Seller (المشرف): " .. tostring(seller and seller.label or "Shop NPC")
+
+		local badge
+		local detailColor
+		if equipped then
+			badge = "<font color='#4ade80'>★ EQUIPPED</font>"
+			detailColor = Color3.fromRGB(134, 239, 172)
+		elseif owned then
+			badge = "<font color='#38bdf8'>✓ OWNED (Ready to Equip)</font>"
+			detailColor = Color3.fromRGB(186, 230, 253)
+		elseif e.questOnly then
+			badge = "<font color='#fbbf24'>🏆 FISHING QUEST REWARD</font>"
+			detailColor = Color3.fromRGB(253, 224, 71)
+		elseif not prevOk then
+			badge = "<font color='#f87171'>🔒 Buy " .. tostring(e.prevName or "previous tier") .. " first</font>"
+			detailColor = Color3.fromRGB(252, 165, 165)
+		elseif canAfford then
+			badge = "<font color='#4ade80'>🔓 READY TO BUY!</font>"
+			detailColor = Color3.fromRGB(134, 239, 172)
+		else
+			badge = "<font color='#fca5a5'>⏳ Missing price / materials</font>"
+			detailColor = Color3.fromRGB(252, 165, 165)
+		end
+
+		GearPreview:SetInfo(string.format(
+			"<b>%s</b>  <font color='#7dd3fc'>[%s]</font>\n%s\n%s",
+			e.name, e.shortTag, e.stats, badge
+		))
+		GearDetailLbl:UpdateName(table.concat({ priceLine, progLine, sellerLine }, "\n"), detailColor)
+	end
+
+	local function rebuildGearDropdown(keepUid)
+		local list = gearByCat[selectedCat] or allGear
+		currentOpts = {}
+		optToEntry = {}
+		local defIdx = 1
+		local showTag = (selectedCat == CAT_LIST[1])
+		for idx, e in ipairs(list) do
+			local label = showTag
+				and string.format("%d. [%s] %s (%s)", idx, e.shortTag, e.name, e.priceShort)
+				or string.format("%d. %s (%s)", idx, e.name, e.priceShort)
+			table.insert(currentOpts, label)
+			optToEntry[label] = e
+			if keepUid and e.uid == keepUid then
+				defIdx = idx
+			end
+		end
+		selectedEntry = list[defIdx] or list[1]
+		if selectedEntry then
+			SavedSelections.gearItem = selectedEntry.uid
+		end
+		if GearItemDD then
+			GearItemDD:SetOptions(currentOpts, defIdx)
+		end
+		refreshGearCard()
+	end
+
+	ToggleRefs.AutoUpgradeGear = GearSec:Toggle({
+		Name = "Auto Buy & Equip Gear",
+		Default = Flags.AutoUpgradeGear,
+		Callback = function(on)
+			Flags.AutoUpgradeGear = on
+			saveConfig()
+			if not on then
+				if GearActionLbl then
+					GearActionLbl:UpdateName("Status: Auto Gear Off", Color3.fromRGB(165, 195, 225))
+				end
+				return
+			end
+			if GearActionLbl then
+				GearActionLbl:UpdateName("Status: Auto Gear ON (Cheapest -> Expensive)", Color3.fromRGB(125, 211, 252))
+			end
+			task.spawn(function()
+				while Flags.AutoUpgradeGear and Window._alive do
+					if runAutoGearSweep then runAutoGearSweep() end
+					task.wait(8.0)
+				end
+			end)
+		end,
+	})
+
+	GearCatDD = GearSec:Dropdown({
+		Name = "Gear Type",
+		Options = CAT_LIST,
+		Default = table.find(CAT_LIST, selectedCat) or 1,
+		Required = true,
+		Callback = function(v)
+			selectedCat = gearByCat[v] and v or CAT_LIST[1]
+			SavedSelections.gearCat = selectedCat
+			rebuildGearDropdown(nil)
+			saveConfig()
+		end,
+	})
+
+	GearItemDD = GearSec:Dropdown({
+		Name = "Item (Cheap -> Expensive)",
+		Options = { "Loading..." },
+		Default = 1,
+		Required = true,
+		Callback = function(v)
+			local e = optToEntry[v]
+			if e then
+				selectedEntry = e
+				SavedSelections.gearItem = e.uid
+				refreshGearCard()
+				saveConfig()
+			end
+		end,
+	})
+
+	GearPreview = GearSec:Image({ Size = 68, WithInfo = true, InfoText = "Loading gear..." })
+	GearDetailLbl = GearSec:Label({ Text = "Checking your gear & balances..." })
+
+	local function findSellerModel(npcAttrOrName)
+		for _, inst in ipairs(workspace:GetDescendants()) do
+			if inst:IsA("Model") and (inst.Name == npcAttrOrName or inst:GetAttribute(npcAttrOrName) == true) then
+				local p = inst:FindFirstChild("HumanoidRootPart") or inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
+				if p then return inst, p.Position end
+			end
+		end
+		return nil, nil
+	end
+
+	local function travelToSeller(sellerKey)
+		local info = SELLER_INFO[sellerKey]
+		if not info then return false end
+		local _, pos = findSellerModel(info.npc)
+		if not pos then
+			if info.world == "mine" then
+				fireRemote("MiningTeleport")
+				task.wait(1.4)
+				_, pos = findSellerModel(info.npc)
+			else
+				if not isInLobby() then
+					fireRemote("TeleportToWorld", "lobby")
+					task.wait(1.8)
+				end
+				_, pos = findSellerModel(info.npc)
+			end
+		end
+		if not pos and type(info.islands) == "table" then
+			for _, islId in ipairs(info.islands) do
+				fireRemote("FishingIslandTeleport", islId)
+				task.wait(1.2)
+				_, pos = findSellerModel(info.npc)
+				if pos then break end
+			end
+		end
+		local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if pos and hrp then
+			local hum = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+			if hum and hum.SeatPart then hum.Sit = false; task.wait(0.1) end
+			hrp.CFrame = CFrame.new(pos + Vector3.new(0, 3, 5), pos)
+			task.wait(0.25)
+			return true
+		end
+		return false
+	end
+
+	local function equipOwnedEntry(e)
+		if not e.equipAction then return true, "Owned" end
+		if isEntryEquipped(e) then return true, "Already equipped" end
+		local okEq, r1, r2 = invokeRemote(e.remote, e.equipAction, e.id)
+		if okEq and r1 == true then
+			return true, "Equipped " .. e.name
+		end
+		return false, tostring(r2 or "Equip failed")
+	end
+
+	local gearBusy = false
+	local function buyOrEquipSingle(e, announce)
+		if not e or gearBusy then return false end
+		syncGearStates(true)
+		if isEntryOwned(e) then
+			local okE, msg = equipOwnedEntry(e)
+			syncGearStates(true)
+			refreshGearCard()
+			if announce then
+				GearActionLbl:UpdateName((okE and "✓ " or "⚠ ") .. tostring(msg), okE and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(248, 113, 113))
+			end
+			return okE
+		end
+		if e.questOnly then
+			if announce then
+				GearActionLbl:UpdateName("⚠ Unlocked via Fishing Quests!", Color3.fromRGB(251, 191, 36))
+			end
+			return false
+		end
+		if not isPrevOwned(e) then
+			if announce then
+				GearActionLbl:UpdateName("⚠ Buy " .. tostring(e.prevName or "previous item") .. " first!", Color3.fromRGB(248, 113, 113))
+			end
+			return false
+		end
+		local canAfford = evaluateAffordability(e)
+		if not canAfford then
+			if announce then
+				GearActionLbl:UpdateName("⚠ Not enough currency/materials for " .. e.name, Color3.fromRGB(248, 113, 113))
+			end
+			return false
+		end
+
+		gearBusy = true
+		Window._buyingRaidShop = true
+		local wasLobby = isInLobby()
+		local hrp0 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		local savedCF = hrp0 and hrp0.CFrame or nil
+		local boughtOk, statusMsg = false, ""
+
+		local okRun, errRun = pcall(function()
+			if announce then
+				GearActionLbl:UpdateName("Travelling to " .. tostring(SELLER_INFO[e.sellerKey] and SELLER_INFO[e.sellerKey].label or "Shop") .. "...", Color3.fromRGB(125, 211, 252))
+			end
+			travelToSeller(e.sellerKey)
+			local okB, r1, r2
+			if e.buyAction == "ClaimStarter" then
+				okB, r1, r2 = invokeRemote(e.remote, "ClaimStarter")
+			else
+				okB, r1, r2 = invokeRemote(e.remote, e.buyAction, e.id)
+			end
+			if okB and r1 == true then
+				boughtOk = true
+				if e.equipAction then
+					invokeRemote(e.remote, e.equipAction, e.id)
+				end
+				statusMsg = "Bought & Equipped " .. e.name .. "!"
+			else
+				statusMsg = tostring(r2 or "Purchase rejected by server")
+			end
+		end)
+
+		pcall(function()
+			if wasLobby then
+				if not isInLobby() then
+					fireRemote("TeleportToWorld", "lobby")
+					task.wait(1.5)
+				end
+				local hrp1 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+				if hrp1 and savedCF then hrp1.CFrame = savedCF end
+			end
+		end)
+		Window._buyingRaidShop = false
+		gearBusy = false
+
+		syncGearStates(true)
+		refreshGearCard()
+		if not okRun then statusMsg = tostring(errRun) end
+		if announce or boughtOk then
+			GearActionLbl:UpdateName((boughtOk and "✓ " or "⚠ ") .. statusMsg, boughtOk and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(248, 113, 113))
+		end
+		return boughtOk
+	end
+
+	runAutoGearSweep = function()
+		if gearBusy or not Flags.AutoUpgradeGear then return end
+		if InBattle or Window._macroRunning then return end
+		syncGearStates(true)
+
+		-- Determine target pool: either the user's selected category or all gear (cheapest -> most expensive)
+		local pool = gearByCat[selectedCat] or allGear
+
+		-- 1. Equip strongest already-owned item in any tool category inside pool (remote, 0 movement!)
+		local bestOwnedByCat = {}
+		for _, e in ipairs(pool) do
+			if e.equipAction and isEntryOwned(e) then
+				if not bestOwnedByCat[e.cat] or e.tier > bestOwnedByCat[e.cat].tier then
+					bestOwnedByCat[e.cat] = e
 				end
 			end
 		end
-	end,
-})
-GearSec:Button({
-	Name = "Buy & Equip Best Pickaxe",
-	Callback = function()
-		local ok, MD = pcall(function() return require(ReplicatedStorage.ModuleScripts.MiningData) end)
-		if ok and MD and MD.Pickaxes then
-			for i = #MD.Pickaxes, 1, -1 do
-				local pk = MD.Pickaxes[i]
-				if pk and pk.id then
-					invokeRemote("MiningShop", "BuyPickaxe", pk.id)
-					local okEq, res = invokeRemote("MiningShop", "EquipPickaxe", pk.id)
-					if okEq and res == true then break end
+		for _, bestE in pairs(bestOwnedByCat) do
+			if not isEntryEquipped(bestE) then
+				equipOwnedEntry(bestE)
+			end
+		end
+
+		-- 2. Sequentially buy & equip the cheapest unlocked affordable item(s)
+		for _, e in ipairs(pool) do
+			if not Flags.AutoUpgradeGear then break end
+			if not isEntryOwned(e) and not e.questOnly and isPrevOwned(e) then
+				local canAfford = evaluateAffordability(e)
+				if canAfford then
+					buyOrEquipSingle(e, true)
+					task.wait(0.4)
 				end
 			end
 		end
-	end,
-})
-GearSec:Button({
-	Name = "Buy & Equip Best Shovel",
-	Callback = function()
-		local ok, DD = pcall(function() return require(ReplicatedStorage.ModuleScripts.DigData) end)
-		if ok and DD and DD.Shovels then
-			for i = #DD.Shovels, 1, -1 do
-				local sh = DD.Shovels[i]
-				if sh and sh.id then
-					invokeRemote("DigShop", "BuyShovel", sh.id)
-					local okEq, res = invokeRemote("DigShop", "EquipShovel", sh.id)
-					if okEq and res == true then break end
-				end
+		refreshGearCard()
+	end
+
+	GearSec:Button({
+		Name = "Buy / Equip Selected Gear",
+		Callback = function()
+			if selectedEntry then
+				buyOrEquipSingle(selectedEntry, true)
 			end
+		end,
+	})
+
+	GearSec:Button({
+		Name = "Refresh Prices & Balance",
+		Callback = function()
+			syncGearStates(true)
+			refreshGearCard()
+			GearActionLbl:UpdateName("✓ Updated balances & gear status", Color3.fromRGB(125, 211, 252))
+		end,
+	})
+
+	GearActionLbl = GearSec:Label({ Text = "Status: Ready" })
+
+	for _, remName in ipairs({ "FishingUpdate", "MiningUpdate", "DigUpdate", "SyncItems" }) do
+		local r = getRemote(remName)
+		if r and r:IsA("RemoteEvent") then
+			table.insert(Connections, r.OnClientEvent:Connect(function(a1, a2)
+				if remName == "MiningUpdate" and type(a2) == "table" and a2.pickaxes then
+					gearState.mst = a2
+				elseif remName == "DigUpdate" and type(a2) == "table" and a2.shovels then
+					gearState.dst = a2
+				end
+				task.defer(refreshGearCard)
+			end))
 		end
-	end,
-})
-GearSec:Button({
-	Name = "Buy Best Boat & Bait",
-	Callback = function()
-		local ok, FD = pcall(function() return require(ReplicatedStorage.ModuleScripts.FishingData) end)
-		if ok and FD then
-			for i = #(FD.Boats or {}), 1, -1 do
-				local b = FD.Boats[i]
-				if b and b.id and not b.questOnly then
-					local okB, res = invokeRemote("FishingShop", "BuyBoat", b.id)
-					if okB and res == true then break end
-				end
-			end
-			for i = #(FD.Baits or {}), 1, -1 do
-				local bt = FD.Baits[i]
-				if bt and bt.id then
-					invokeRemote("FishingShop", "BuyBait", bt.id)
-					local okEq, res = invokeRemote("FishingShop", "EquipBait", bt.id)
-					if okEq and res == true then break end
-				end
-			end
-		end
-	end,
-})
+	end
+
+	rebuildGearDropdown((type(SavedSelections.gearItem) == "string" and SavedSelections.gearItem ~= "") and SavedSelections.gearItem or nil)
+	task.spawn(function()
+		task.wait(1.6)
+		syncGearStates(true)
+		refreshGearCard()
+	end)
+end)()
 
 do
 	local PetSec = ActTab:Section({ Side = "Right" })
