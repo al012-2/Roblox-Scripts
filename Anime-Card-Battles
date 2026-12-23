@@ -1778,6 +1778,7 @@ local Flags = {
 	AutoFishQuests = false,
 	AutoDailyWeekly = false,
 	AutoChristmasQuests = false,
+	AutoBanCastle = false,
 }
 
 -- Gamepass & Battle Slot Detection
@@ -3369,6 +3370,212 @@ ToggleRefs.AutoHeavensTower = TowerOtherSec:Toggle({
 	end,
 })
 
+-- ==================== 2.4 AUTO-BAN (STOP LOSING) ====================
+do
+	local BanSec = TowerTab:Section({ Side = "Left" })
+	BanSec:Header({ Name = "Auto-Ban (Enemies)" })
+	local BanCapLbl  = BanSec:Label({ Text = "Bans Used: 0 / 18" })
+	local BanLossLbl = BanSec:Label({ Text = "Last Loss: Scanning..." })
+
+	local okBC, BC = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("BanConfig")) end)
+	local okCD, CD = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("CardData")) end)
+	local byId = (okCD and type(CD) == "table" and CD.ById) or {}
+	local banCol = nil
+
+	local function getBanListAndCap()
+		local cap = (okBC and BC and BC.Cap) or 18
+		local team = 1
+		local list = {}
+		if type(banCol) == "table" then
+			if okBC and BC and BC.capFor then cap = BC.capFor(banCol) end
+			team = tonumber(banCol.activeTeam) or 1
+			local src = (type(banCol.teamBans) == "table" and type(banCol.teamBans[team]) == "table" and banCol.teamBans[team])
+				or (type(banCol.bannedCards) == "table" and banCol.bannedCards)
+				or {}
+			for _, id in ipairs(src) do
+				if type(id) == "string" then table.insert(list, id) end
+			end
+		end
+		return list, cap, team
+	end
+
+	local function updateBanHeader()
+		local list, cap = getBanListAndCap()
+		local extra = math.max(0, cap - 18)
+		BanCapLbl:UpdateName("Bans Used: " .. #list .. " / " .. cap .. (extra > 0 and (" (+" .. extra .. " Heaven)") or ""))
+	end
+
+	local function initBanCol()
+		local rCol = getRemote("SyncCollection")
+		if rCol and getconnections and debug and debug.getupvalues then
+			for _, conn in ipairs(getconnections(rCol.OnClientEvent)) do
+				if conn.Function then
+					for _, uv in pairs(debug.getupvalues(conn.Function)) do
+						if type(uv) == "table" and rawget(uv, "bannedCards") ~= nil then
+							banCol = uv
+							updateBanHeader()
+							return
+						end
+					end
+				end
+			end
+		end
+		updateBanHeader()
+	end
+	initBanCol()
+
+	do
+		local rCol = getRemote("SyncCollection")
+		if rCol and rCol:IsA("RemoteEvent") then
+			table.insert(Connections, rCol.OnClientEvent:Connect(function(data)
+				if type(data) == "table" and rawget(data, "bannedCards") ~= nil then
+					banCol = data
+					updateBanHeader()
+				end
+			end))
+		end
+	end
+
+	local lastLossPending = nil
+	local function applyBanFromHistory(data, doBan)
+		if type(data) ~= "table" then return end
+		local lossCounts = {}
+		local realLossCount = 0
+		local lastFloor = nil
+		local lastNames = {}
+		for _, e in ipairs(data) do
+			if type(e) == "table" and e.isGiveUp ~= true and tostring(e.reason) ~= "give_up" then
+				realLossCount += 1
+				if not lastFloor then
+					lastFloor = tonumber(e.floor) or 0
+				end
+				if type(e.cards) == "table" then
+					for _, c in ipairs(e.cards) do
+						local cid = type(c) == "table" and (c.id or c.cardId) or nil
+						if type(cid) == "string" then
+							local cd = byId[cid]
+							local bannable = okBC and BC and BC.isBannable and BC.isBannable(cd)
+							if realLossCount == 1 then
+								table.insert(lastNames, (cd and cd.name or cid) .. (bannable and "" or " (Can't Ban)"))
+							end
+							if bannable then
+								lossCounts[cid] = (lossCounts[cid] or 0) + 1
+							end
+						end
+					end
+				end
+			end
+		end
+		if realLossCount == 0 then
+			BanLossLbl:UpdateName("Last Loss: No real losses yet!")
+			return
+		end
+		local shortNames = table.concat(lastNames, ", ")
+		if #shortNames > 78 then shortNames = string.sub(shortNames, 1, 75) .. "..." end
+		BanLossLbl:UpdateName("Lost F" .. tostring(lastFloor) .. " (" .. realLossCount .. "x): " .. shortNames)
+
+		if not doBan then return end
+		if InBattle then
+			lastLossPending = data
+			return
+		end
+		local list, cap, team = getBanListAndCap()
+		local inSet = {}
+		for _, id in ipairs(list) do inSet[id] = true end
+		local candidates = {}
+		for cid, cnt in pairs(lossCounts) do
+			if not inSet[cid] then
+				table.insert(candidates, { id = cid, count = cnt })
+			end
+		end
+		table.sort(candidates, function(a, b) return a.count > b.count end)
+		local added = 0
+		for _, cand in ipairs(candidates) do
+			if #list >= cap then break end
+			table.insert(list, cand.id)
+			inSet[cand.id] = true
+			added += 1
+		end
+		if added > 0 then
+			if type(banCol) == "table" then
+				if type(banCol.teamBans) ~= "table" then banCol.teamBans = {} end
+				banCol.teamBans[team] = list
+				if team == (banCol.activeTeam or 1) then banCol.bannedCards = list end
+			end
+			fireRemote("SaveBannedCards", list, team)
+			updateBanHeader()
+			BanLossLbl:UpdateName("Banned +" .. added .. " card(s)! (" .. #list .. "/" .. cap .. ")")
+		end
+	end
+
+	do
+		local rHist = getRemote("SyncTowerHistory")
+		if rHist and rHist:IsA("RemoteEvent") then
+			table.insert(Connections, rHist.OnClientEvent:Connect(function(data)
+				applyBanFromHistory(data, Flags.AutoBanCastle == true)
+			end))
+		end
+	end
+
+	ToggleRefs.AutoBanCastle = BanSec:Toggle({
+		Name = "Auto-Ban Lost Cards",
+		Default = Flags.AutoBanCastle,
+		Callback = function(on)
+			Flags.AutoBanCastle = on
+			saveConfig()
+			if on then
+				fireRemote("RequestTowerHistory")
+			end
+		end,
+	})
+
+	BanSec:Button({
+		Name = "Scan & Ban Losses Now",
+		Callback = function()
+			if InBattle then
+				BanLossLbl:UpdateName("Wait: finish battle to edit bans!")
+				return
+			end
+			local prev = Flags.AutoBanCastle
+			Flags.AutoBanCastle = true
+			fireRemote("RequestTowerHistory")
+			task.delay(0.8, function() Flags.AutoBanCastle = prev end)
+		end,
+	})
+
+	BanSec:Button({
+		Name = "Clear All Bans",
+		Callback = function()
+			if InBattle then
+				BanLossLbl:UpdateName("Wait: finish battle to clear bans!")
+				return
+			end
+			local _, cap, team = getBanListAndCap()
+			if type(banCol) == "table" then
+				if type(banCol.teamBans) ~= "table" then banCol.teamBans = {} end
+				banCol.teamBans[team] = {}
+				if team == (banCol.activeTeam or 1) then banCol.bannedCards = {} end
+			end
+			fireRemote("SaveBannedCards", {}, team)
+			updateBanHeader()
+			BanLossLbl:UpdateName("Cleared all bans (0/" .. cap .. ")")
+		end,
+	})
+
+	task.spawn(function()
+		task.wait(1.5)
+		fireRemote("RequestTowerHistory")
+		while Window._alive do
+			if lastLossPending and not InBattle and Flags.AutoBanCastle then
+				local p = lastLossPending
+				lastLossPending = nil
+				applyBanFromHistory(p, true)
+			end
+			task.wait(2.0)
+		end
+	end)
+end
+
 -- ==================== 2.5 RELICS / ARTIFACTS TAB ====================
 local RelLeft  = RelicsTab:Section({ Side = "Left" })
 local RelRight = RelicsTab:Section({ Side = "Right" })
@@ -3836,7 +4043,7 @@ ToggleRefs.AutoPauseCastleForRaid = RaidAutoSec:Toggle({
 	Callback = function(on) Flags.AutoPauseCastleForRaid = on end,
 })
 
-RaidSetupSec:Header({ Name = "Raid Setup" })
+RaidSetupSec:Header({ Name = "Raid Settings" })
 RaidSetupSec:Dropdown({
 	Name = "Select Raids",
 	Options = raidLabels,
@@ -3865,7 +4072,7 @@ RaidSetupSec:Dropdown({
 	end,
 })
 ToggleRefs.RaidScaled = RaidSetupSec:Toggle({
-	Name = "Scaled Mode (2x Rewards)",
+	Name = "2x Rewards (Scaled)",
 	Default = false,
 	Callback = function(on) Flags.RaidScaled = on end,
 })
@@ -4042,7 +4249,7 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 			fireRemote("SeaBossAction", "sync")
 			task.wait(0.3)
 			while Flags.AutoSeaBoss do
-				local blocker = getHigherPriorityBlocker("Auto Sea Boss")
+				local blocker = Window._buyingRaidShop and "Raid Shop" or getHigherPriorityBlocker("Auto Sea Boss")
 				if blocker then
 					if LocalPlayer:GetAttribute("SeaBossAuto") == true then
 						fireRemote("SeaBossAction", "auto")
@@ -4173,6 +4380,302 @@ ToggleRefs.AutoDungeon = DungeonSec:Toggle({
 		end)
 	end,
 })
+
+-- ==================== 3.2 RAID SHOP (SKILL POINTS) & ALL 3 SKILL TREES ====================
+do
+	local ShopSec = RaidsTab:Section({ Side = "Left" })
+	local TreeSec = RaidsTab:Section({ Side = "Right" })
+
+	ShopSec:Header({ Name = "Raid Shop (Skill Pts)" })
+	local ShopFragsLbl = ShopSec:Label({ Text = "Fragments: Loading..." })
+	local ShopBuyLbl   = ShopSec:Label({ Text = "Can Buy: Loading..." })
+	local ShopStatLbl  = ShopSec:Label({ Text = "Shop: Ready" })
+
+	local SHOP_LIST = {
+		{ shopId = "soul_king", worldId = "RaidWorld",          npc = "H0Ixx",     label = "SK",   mainItem = nil,                       raidItem = "raid_skill_point",     resetItem = "raid_skill_reset",     mainCur = "king_fragment", secCur = "soul_fragment" },
+		{ shopId = "meliodas",  worldId = "RaidWorld_Meliodas", npc = "Elizabeth", label = "Mel",  mainItem = "meliodas_main_skill_point", raidItem = "meliodas_skill_point", resetItem = "meliodas_skill_reset", mainCur = "meliodas_main", secCur = "meliodas_secondary" },
+		{ shopId = "guts",      worldId = "RaidWorld_Guts",     npc = "Casca",     label = "Guts", mainItem = "guts_main_skill_point",   raidItem = "guts_skill_point",     resetItem = "guts_skill_reset",     mainCur = "guts_main",     secCur = "guts_secondary" },
+		{ shopId = "beerus",    worldId = "RaidWorld_Beerus",   npc = "Whis",      label = "Bee",  mainItem = "beerus_main_skill_point", raidItem = "beerus_skill_point",   resetItem = "beerus_skill_reset",   mainCur = "beerus_main",   secCur = "beerus_secondary" },
+		{ shopId = "reid",      worldId = "RaidWorld_Reid",     npc = "Rem",       label = "Reid", mainItem = "reid_main_skill_point",   raidItem = "reid_skill_point",     resetItem = "reid_skill_reset",     mainCur = "reid_main",     secCur = "reid_secondary" },
+	}
+
+	local function getLiveOwned()
+		if next(OwnedItemsCache) then return OwnedItemsCache end
+		local rSyncItems = getRemote("SyncItems")
+		if rSyncItems and getconnections and debug and debug.getupvalues then
+			for _, conn in ipairs(getconnections(rSyncItems.OnClientEvent)) do
+				if conn.Function then
+					for _, uv in pairs(debug.getupvalues(conn.Function)) do
+						if type(uv) == "table" and (uv.floor_key_1000 or uv.corrupted_potion or uv.luck_potion_3) then
+							return uv
+						end
+					end
+				end
+			end
+		end
+		return OwnedItemsCache
+	end
+
+	local function refreshRaidShopInfo()
+		local own = getLiveOwned()
+		local fragParts = {}
+		local canRaid, canMain, canReset = 0, 0, 0
+		for _, s in ipairs(SHOP_LIST) do
+			local mc = tonumber(own[s.mainCur]) or 0
+			local sc = tonumber(own[s.secCur]) or 0
+			table.insert(fragParts, s.label .. " " .. mc)
+			canRaid  += math.min(30, math.floor(mc / 2))
+			if s.mainItem then canMain += math.min(7, math.floor(mc / 2)) end
+			canReset += math.min(5, math.floor(sc / 5))
+		end
+		ShopFragsLbl:UpdateName("Frags: " .. table.concat(fragParts, " | "))
+		ShopBuyLbl:UpdateName(string.format("Max Buy: %d Raid | %d Main | %d Reset", canRaid, canMain, canReset))
+	end
+
+	Window._buyRaidShopKind = function(kind, maxTotal)
+		if Window._buyingRaidShop then
+			ShopStatLbl:UpdateName("Shop: Already buying...")
+			return 0
+		end
+		Window._buyingRaidShop = true
+		local totalBought = 0
+		local limit = tonumber(maxTotal) or 200
+		local rNotif = getRemote("RaidNotify")
+		local rBuy = getRemote("BuyRaidItem")
+		local rTp = getRemote("TeleportToWorld")
+		local gotBuy = 0
+		local lastMsg = nil
+		local nConn = rNotif and rNotif:IsA("RemoteEvent") and rNotif.OnClientEvent:Connect(function(m)
+			local s = tostring(m):upper()
+			if s:find("PURCHASED") then
+				gotBuy += 1
+			else
+				lastMsg = tostring(m)
+			end
+		end)
+		local npcs0 = workspace:FindFirstChild("NPCs")
+		local wasInLobby = npcs0 ~= nil and (npcs0:FindFirstChild("FishermanNPC") ~= nil or npcs0:FindFirstChild("FishingGuideNPC") ~= nil)
+		local okRun, errRun = pcall(function()
+		for _, s in ipairs(SHOP_LIST) do
+			if totalBought >= limit then break end
+			local itemId = (kind == "main" and s.mainItem) or (kind == "raid" and s.raidItem) or (kind == "reset" and s.resetItem)
+			if itemId and rBuy and rTp then
+				local own = getLiveOwned()
+				local cost = (kind == "reset") and 5 or 2
+				local cur = (kind == "reset") and s.secCur or s.mainCur
+				local have = tonumber(own[cur]) or 0
+				if have >= cost then
+					ShopStatLbl:UpdateName("Shop: Going to " .. s.label .. "...")
+					rTp:FireServer(s.worldId)
+					local t0 = os.clock()
+					local npc = nil
+					while (os.clock() - t0) < 5.0 do
+						local npcs = workspace:FindFirstChild("NPCs")
+						npc = npcs and npcs:FindFirstChild(s.npc)
+						if npc then break end
+						task.wait(0.15)
+					end
+					if npc then
+						local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+						if hrp then
+							hrp.CFrame = CFrame.new(npc:GetPivot().Position + Vector3.new(0, 0, 4))
+							task.wait(0.8)
+						end
+						local shopCap = (kind == "main" and 7) or (kind == "raid" and 30) or 1
+						local maxHere = math.min(shopCap, math.floor(have / cost), limit - totalBought)
+						local misses = 0
+						for _ = 1, maxHere do
+							if hrp then hrp.CFrame = CFrame.new(npc:GetPivot().Position + Vector3.new(0, 0, 4)) end
+							task.wait(0.25)
+							local before = gotBuy
+							lastMsg = nil
+							rBuy:FireServer(itemId)
+							local tw = os.clock()
+							while gotBuy == before and not lastMsg and (os.clock() - tw) < 1.25 do
+								task.wait(0.05)
+							end
+							if gotBuy > before then
+								misses = 0
+								totalBought += 1
+								ShopStatLbl:UpdateName("Bought +" .. totalBought .. " (" .. s.label .. ")")
+							else
+								misses += 1
+								if misses >= 2 then break end
+							end
+							task.wait(0.35)
+						end
+					end
+				end
+			end
+		end
+		end)
+		if nConn and nConn.Connected then nConn:Disconnect() end
+		if wasInLobby and rTp then rTp:FireServer("lobby") end
+		fireRemote("RequestItemSync")
+		fireRemote("RequestSkillTree")
+		task.wait(0.3)
+		refreshRaidShopInfo()
+		ShopStatLbl:UpdateName(okRun and ("Done! Bought +" .. totalBought .. " " .. kind) or ("Shop Err: " .. tostring(errRun)))
+		Window._buyingRaidShop = false
+		return totalBought
+	end
+
+	ShopSec:Button({
+		Name = "TP & Buy Red Star (Raid)",
+		Callback = function() task.spawn(function() Window._buyRaidShopKind("raid", 200) end) end,
+	})
+	ShopSec:Button({
+		Name = "TP & Buy Main Skill Pts",
+		Callback = function() task.spawn(function() Window._buyRaidShopKind("main", 200) end) end,
+	})
+	ShopSec:Button({
+		Name = "TP & Buy 1 Skill Reset",
+		Callback = function() task.spawn(function() Window._buyRaidShopKind("reset", 1) end) end,
+	})
+	ShopSec:Button({
+		Name = "Refresh Shop Info",
+		Callback = function()
+			fireRemote("RequestItemSync")
+			task.delay(0.25, refreshRaidShopInfo)
+		end,
+	})
+
+	-- All 3 Skill Trees Section (Main / Raid Red Star / Infinity Castle)
+	TreeSec:Header({ Name = "Skill Trees (All 3)" })
+	local TreePtsLbl  = TreeSec:Label({ Text = "Points: Loading..." })
+	local TreeStatLbl = TreeSec:Label({ Text = "Pick a tree below" })
+	local SelectedTreeOpt = "all"
+	local TREE_MAP = {
+		["All 3 Trees"]        = "all",
+		["Main (Luck/Speed)"]  = "main",
+		["Raid (Red Star)"]    = "raid",
+		["Castle (Floor/Gen)"] = "castle",
+	}
+	local lastSt = nil
+
+	local function refreshTreePanel(d)
+		if type(d) == "table" then lastSt = d end
+		if type(lastSt) ~= "table" then return end
+		local mp = tonumber(lastSt.skillPoints) or 0
+		local rp = tonumber(lastSt.raidSkillPoints) or 0
+		local rs = tonumber(lastSt.resets) or 0
+		local mx = tonumber(lastSt.maxResets) or 2
+		TreePtsLbl:UpdateName(string.format("Main/Castle: %d  |  Red Star: %d  |  Reset: %d/%d", mp, rp, rs, mx))
+		local okS, STD = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("SkillTreeData")) end)
+		if okS and STD and type(lastSt.owned) == "table" then
+			local counts = {}
+			for _, t in ipairs(STD.Trees or {}) do
+				local n = 0
+				local tOwn = lastSt.owned[t.id]
+				if type(tOwn) == "table" then
+					for _ in pairs(tOwn) do n += 1 end
+				end
+				local lbl = (t.id == "main" and "Main") or (t.id == "raid" and "Raid") or "Castle"
+				table.insert(counts, lbl .. ":" .. n)
+			end
+			TreeStatLbl:UpdateName("Unlocked -> " .. table.concat(counts, " | "))
+		end
+	end
+
+	do
+		local rSyncSt = getRemote("SyncSkillTree")
+		if rSyncSt and rSyncSt:IsA("RemoteEvent") then
+			table.insert(Connections, rSyncSt.OnClientEvent:Connect(refreshTreePanel))
+		end
+	end
+
+	TreeSec:Dropdown({
+		Name = "Select Tree",
+		Options = { "All 3 Trees", "Main (Luck/Speed)", "Raid (Red Star)", "Castle (Floor/Gen)" },
+		Default = 1,
+		Required = true,
+		Callback = function(v) SelectedTreeOpt = TREE_MAP[v] or "all" end,
+	})
+
+	TreeSec:Button({
+		Name = "Open Skill Tree",
+		Callback = function()
+			local pg = LocalPlayer:FindFirstChild("PlayerGui")
+			local sg = pg and pg:FindFirstChild("SkillTreeGui")
+			if sg then
+				sg.Enabled = true
+				local f = sg:FindFirstChildWhichIsA("Frame")
+				if f then f.Visible = true end
+			end
+		end,
+	})
+
+	TreeSec:Button({
+		Name = "Upgrade Selected Tree",
+		Callback = function()
+			task.spawn(function()
+				local okS, STD = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("SkillTreeData")) end)
+				if not (okS and STD) then return end
+				fireRemote("RequestSkillTree")
+				task.wait(0.35)
+				if type(lastSt) ~= "table" or type(lastSt.owned) ~= "table" then
+					TreeStatLbl:UpdateName("No tree data yet, try again")
+					return
+				end
+				local PRIO = { Luck = 1, RaidDropChance = 1, CastleBattleSpeed = 1, BattleSpeed = 2, KingFragments = 2, CastleFloorLuck = 2, RollSpeed = 3, SoulFragments = 3, CastleFloorBorder = 3, BorderChance = 4, RaidStock = 4, CastleGeneration = 4 }
+				local bought = 0
+				for _ = 1, 25 do
+					local did = false
+					for _, tree in ipairs(STD.Trees or {}) do
+						if SelectedTreeOpt == "all" or SelectedTreeOpt == tree.id then
+							local pts = tonumber(lastSt[STD.pointsFieldFor(tree.id)]) or 0
+							if pts > 0 then
+								local avail = {}
+								for _, node in ipairs(STD.getNodes(tree.id) or {}) do
+									if not node.isCenter and not STD.isOwned(lastSt.owned, tree.id, node.id)
+										and STD.isAvailable(lastSt.owned, tree.id, node.id)
+										and (tonumber(node.cost) or 1) <= pts then
+										table.insert(avail, node)
+									end
+								end
+								table.sort(avail, function(a, b)
+									local pa, pb = PRIO[a.effect] or 99, PRIO[b.effect] or 99
+									if pa ~= pb then return pa < pb end
+									return (a.cost or 0) < (b.cost or 0)
+								end)
+								if avail[1] then
+									fireRemote("BuySkillNode", tree.id, avail[1].id)
+									bought += 1
+									did = true
+									task.wait(0.35)
+									fireRemote("RequestSkillTree")
+									task.wait(0.25)
+									break
+								end
+							end
+						end
+					end
+					if not did then break end
+				end
+				TreeStatLbl:UpdateName("Upgraded +" .. bought .. " node(s)!")
+			end)
+		end,
+	})
+
+	TreeSec:Button({
+		Name = "Reset Skill Tree",
+		Callback = function()
+			fireRemote("ResetSkillTree")
+			task.delay(0.4, function() fireRemote("RequestSkillTree") end)
+			TreeStatLbl:UpdateName("Sent Reset Skill Tree!")
+		end,
+	})
+
+	task.spawn(function()
+		task.wait(1.2)
+		refreshRaidShopInfo()
+		fireRemote("RequestSkillTree")
+		while Window._alive do
+			task.wait(8.0)
+			refreshRaidShopInfo()
+		end
+	end)
+end
 
 local QLeft  = QuestsTab:Section({ Side = "Left" })
 local QRight = QuestsTab:Section({ Side = "Right" })
@@ -4934,6 +5437,7 @@ end
 
 -- Reusable single-tick fisher used by Auto Sea Boss while waiting for Dagon to spawn
 Window._fishOneTick = function(zoneOverride, customPos)
+	if Window._buyingRaidShop then task.wait(0.4); return end
 	local prevZone = SelectedFishZone
 	local prevCustom = Window._fishCustomPos
 	if typeof(customPos) == "Vector3" then
