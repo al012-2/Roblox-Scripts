@@ -23,8 +23,13 @@ while not LocalPlayer do
 	LocalPlayer = Players.LocalPlayer
 end
 
--- Clean up any previous UI instances
+-- Clean up any previous SkyBlue script instance & running loops
 do
+	local env = (getgenv and getgenv()) or _G
+	if type(env._SkyBlueCleanup) == "function" then
+		pcall(env._SkyBlueCleanup)
+		task.wait(0.15)
+	end
 	local okCore, coreGui = pcall(function() return game:GetService("CoreGui") end)
 	local roots = { LocalPlayer:FindFirstChild("PlayerGui") }
 	if gethui then table.insert(roots, gethui()) end
@@ -874,9 +879,14 @@ do
 		end
 
 		local onUnloadCallback
+		local isUnloaded = false
+		local inputConn
 		function WindowFunctions:Unload()
-			if onUnloadCallback then onUnloadCallback() end
-			macLib:Destroy()
+			if isUnloaded then return end
+			isUnloaded = true
+			if inputConn and inputConn.Connected then inputConn:Disconnect() end
+			if onUnloadCallback then pcall(onUnloadCallback) end
+			if macLib and macLib.Parent then macLib:Destroy() end
 		end
 		function WindowFunctions.onUnloaded(cb)
 			onUnloadCallback = cb
@@ -892,7 +902,7 @@ do
 				Lifetime = 2.5,
 			})
 		end
-		UserInputService.InputEnded:Connect(function(inp, gpe)
+		inputConn = UserInputService.InputEnded:Connect(function(inp, gpe)
 			if not gpe and inp.KeyCode == MenuKeybind then
 				ToggleMenu()
 			end
@@ -2132,6 +2142,13 @@ Window.onUnloaded(function()
 		if c and c.Connected then c:Disconnect() end
 	end
 end)
+do
+	local env = (getgenv and getgenv()) or _G
+	env._SkyBlueCleanup = function()
+		env._SkyBlueCleanup = nil
+		pcall(function() Window:Unload() end)
+	end
+end
 
 local CombatGroup = Window:TabGroup()
 local StoryTab    = CombatGroup:Tab({ Name = "Story Farm" })
@@ -3057,6 +3074,7 @@ ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 		yieldSlotFor("AutoRaid")
 		task.spawn(function()
 			local raidProgCache = {}
+			local raidSkippedCycles = {}
 			local rRaidProg = getRemote("RaidProgress")
 			local progConn = rRaidProg and rRaidProg:IsA("RemoteEvent") and rRaidProg.OnClientEvent:Connect(function(data)
 				if type(data) == "table" and data.raid == true and data.raidId then
@@ -3071,6 +3089,8 @@ ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 				return raidProgCache[raidId]
 			end
 			local function isRaidDone(info, raidId)
+				local cid = (info and info.cycleId) or 0
+				if raidSkippedCycles[raidId] == cid then return true end
 				return info and info.completed == true and (info.completedRaidId == nil or info.completedRaidId == raidId)
 			end
 			local function pickBestUnlockedDiff(info, pref)
@@ -3155,6 +3175,7 @@ ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 									end
 
 									local attempts = 0
+									local lossCount = 0
 									while Flags.AutoRaid and attempts < 12 do
 										if getHigherPriorityBlocker("Auto Raid") then break end
 										attempts += 1
@@ -3163,10 +3184,25 @@ ToggleRefs.AutoRaid = RaidAutoSec:Toggle({
 										local curPhase = tonumber(info and (info.phase or info.phaseIndex)) or 1
 										local isScaled = info and info.scaled == true
 										RaidStatusLabel:UpdateName(string.format("%s • Phase %d/4 (%s%s)", raid.label, curPhase, tostring((info and info.difficulty) or diff), isScaled and " • 2x" or ""))
+										LastBattleResult = nil
 										local seqBefore = BattleSeq
 										fireRemote("StartRaidBattle", raid.id)
 										waitBattleFinish("AutoRaid", seqBefore, 60)
 										task.wait(0.6)
+										local postInfo = getRaidInfo(raid.id)
+										local postPhase = tonumber(postInfo and (postInfo.phase or postInfo.phaseIndex)) or curPhase
+										local won = (LastBattleResult == "win") or isRaidDone(postInfo, raid.id) or (postPhase > curPhase)
+										if won then
+											lossCount = 0
+										else
+											lossCount += 1
+											if lossCount >= 2 then
+												local cid = (postInfo and postInfo.cycleId) or (info and info.cycleId) or 0
+												raidSkippedCycles[raid.id] = cid
+												RaidStatusLabel:UpdateName(raid.label .. " • Lost 2x -> Marked Done")
+												break
+											end
+										end
 									end
 								end
 							end
