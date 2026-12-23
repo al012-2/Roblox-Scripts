@@ -598,7 +598,7 @@ do
 			lbl.FontFace = Font.new(assets.interFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 			lbl.Text = def.text
 			lbl.TextColor3 = Color3.fromRGB(220, 235, 250)
-			lbl.TextSize = 10
+			lbl.TextSize = 11
 			lbl.TextTruncate = Enum.TextTruncate.AtEnd
 			lbl.TextXAlignment = Enum.TextXAlignment.Left
 			lbl.BackgroundTransparency = 1
@@ -1824,10 +1824,14 @@ local function getConfigPath()
 end
 
 local PRIORITY_MODES = {
-	"Mutation Macro", "Auto Raid", "Auto Fishing", "Auto Sea Boss",
-	"Auto Infinity Castle", "Auto Mine", "Auto Dig", "Story Farm", "None",
+	"Mutation Macro", "Auto Raid", "Auto Sea Boss", "Auto World Boss",
+	"Auto Infinity Castle", "Auto Dungeon", "Story Farm",
+	"Auto Fishing", "Auto Mine", "Auto Dig", "None",
 }
-local PriorityOrder = { "Mutation Macro", "Auto Raid", "Auto Fishing" }
+local PriorityOrder = {
+	"Mutation Macro", "Auto Raid", "Auto Fishing",
+	"None", "None", "None", "None", "None", "None", "None",
+}
 local SavedSelections = {
 	fishZone = "Dock (Lobby)",
 	storyMode = "normal",
@@ -1855,6 +1859,10 @@ local function isPriorityModeDemanding(modeName)
 		return Flags.AutoRaid == true and RaidDemanding == true
 	elseif modeName == "Auto Sea Boss" then
 		return Flags.AutoSeaBoss == true and (isSeaBossActiveFn() == true)
+	elseif modeName == "Auto World Boss" then
+		return Flags.AutoWorldBoss == true and (Window and Window._timerState and Window._timerState.wbOpen == true)
+	elseif modeName == "Auto Dungeon" then
+		return Flags.AutoDungeon == true
 	elseif modeName == "Auto Fishing" then
 		return Flags.AutoFish == true
 	elseif modeName == "Auto Mine" then
@@ -1949,8 +1957,8 @@ local function loadConfig()
 			end
 		end
 	end
-	if type(data.priorityOrder) == "table" and #data.priorityOrder >= 3 then
-		for i = 1, 3 do
+	if type(data.priorityOrder) == "table" then
+		for i = 1, 10 do
 			local v = data.priorityOrder[i]
 			if type(v) == "string" and table.find(PRIORITY_MODES, v) then
 				PriorityOrder[i] = v
@@ -2190,8 +2198,14 @@ local tgAutoStory = StoryAutoSec:Toggle({
 					StoryStatus:UpdateName("Story: Paused for " .. blocker)
 					task.wait(1.0)
 				else
+				local pausedByPrio = false
 				for wIdx = StartWorldIndex, #WORLDS_ORDER do
-					if not Flags.AutoFarmOrder or getHigherPriorityBlocker("Story Farm") then break end
+					if not Flags.AutoFarmOrder then break end
+					if getHigherPriorityBlocker("Story Farm") then
+						pausedByPrio = true
+						break
+					end
+					StartWorldIndex = wIdx
 					local world = WORLDS_ORDER[wIdx]
 					local targetList = {}
 					for _, npcId in ipairs(world.npcs) do
@@ -2206,6 +2220,10 @@ local tgAutoStory = StoryAutoSec:Toggle({
 						task.wait(1.5)
 						for _, npcId in ipairs(targetList) do
 							if not Flags.AutoFarmOrder then break end
+							if getHigherPriorityBlocker("Story Farm") then
+								pausedByPrio = true
+								break
+							end
 							StoryStatus:UpdateName("Fighting: " .. npcId .. " (" .. SelectedMode .. ")")
 							LastBattleResult = nil
 							local seqBefore = BattleSeq
@@ -2218,14 +2236,22 @@ local tgAutoStory = StoryAutoSec:Toggle({
 							task.wait(0.4)
 						end
 					end
+					if pausedByPrio then break end
 				end
-				if not Flags.LoopFarm then
+				if pausedByPrio then
+					StoryStatus:UpdateName("Story: Paused (will resume)")
+					task.wait(1.0)
+				elseif not Flags.LoopFarm then
 					Flags.AutoFarmOrder = false
+					if ToggleRefs.AutoFarmOrder and ToggleRefs.AutoFarmOrder.UpdateState then
+						pcall(function() ToggleRefs.AutoFarmOrder:UpdateState(false) end)
+					end
 					StoryStatus:UpdateName("Status: Completed!")
 					break
+				else
+					StartWorldIndex = 1
+					task.wait(1)
 				end
-				StartWorldIndex = 1
-				task.wait(1)
 				end
 			end
 		end)
@@ -2264,9 +2290,12 @@ StoryAutoSec:Dropdown({
 local StoryOptHdr = StoryCtrlSec:Header({ Name = "Farm Controls" })
 regLang(StoryOptHdr, "Farm Controls", "تحكم الفارم")
 
-local tgBossOnly = StoryCtrlSec:Toggle({ Name = "Boss Only Rush", Default = false, Callback = function(on) Flags.BossOnly = on end })
-local tgSkipCd   = StoryCtrlSec:Toggle({ Name = "Smart Cooldown Skip", Default = true, Callback = function(on) Flags.SkipCooldown = on end })
-local tgLoopFarm = StoryCtrlSec:Toggle({ Name = "Loop Worlds", Default = true, Callback = function(on) Flags.LoopFarm = on end })
+local tgBossOnly = StoryCtrlSec:Toggle({ Name = "Boss Only Rush", Default = Flags.BossOnly, Callback = function(on) Flags.BossOnly = on end })
+local tgSkipCd   = StoryCtrlSec:Toggle({ Name = "Smart Cooldown Skip", Default = Flags.SkipCooldown, Callback = function(on) Flags.SkipCooldown = on end })
+local tgLoopFarm = StoryCtrlSec:Toggle({ Name = "Loop Worlds", Default = Flags.LoopFarm, Callback = function(on) Flags.LoopFarm = on end })
+ToggleRefs.BossOnly = tgBossOnly
+ToggleRefs.SkipCooldown = tgSkipCd
+ToggleRefs.LoopFarm = tgLoopFarm
 regLang(tgBossOnly, "Boss Only Rush", "البوسات فقط")
 regLang(tgSkipCd, "Smart Cooldown Skip", "تخطي الكولداون")
 regLang(tgLoopFarm, "Loop Worlds", "تكرار العوالم")
@@ -2661,11 +2690,17 @@ ToggleRefs.HideTowerScreen = TowerCastleSec:Toggle({
 		for _, gName in ipairs({ "BattleGui", "BattleGui2" }) do
 			local g = pg and pg:FindFirstChild(gName)
 			local bs = g and g:FindFirstChild("BattleScreen")
-			if bs then bs.Visible = not on end
+			if bs then
+				if on then
+					bs.Visible = false
+				elseif InBattle then
+					bs.Visible = true
+				end
+			end
 		end
 	end,
 })
-TowerCastleSec:Toggle({ Name = "Hard Mode", Default = false, Callback = function(on) Flags.TowerHard = on end })
+ToggleRefs.TowerHard = TowerCastleSec:Toggle({ Name = "Hard Mode", Default = Flags.TowerHard, Callback = function(on) Flags.TowerHard = on end })
 TowerCastleSec:Button({
 	Name = "Pause After Floor",
 	Callback = function()
@@ -2743,7 +2778,7 @@ ToggleRefs.AutoMutationMacro = TowerMutationSec:Toggle({
 })
 
 TowerOtherSec:Header({ Name = "Other Towers" })
-TowerOtherSec:Toggle({
+ToggleRefs.AutoHardcoreTower = TowerOtherSec:Toggle({
 	Name = "Hardcore Tower",
 	Default = false,
 	Callback = function(on)
@@ -2759,7 +2794,7 @@ TowerOtherSec:Toggle({
 		end)
 	end,
 })
-TowerOtherSec:Toggle({
+ToggleRefs.AutoHeavensTower = TowerOtherSec:Toggle({
 	Name = "Heavens Tower",
 	Default = false,
 	Callback = function(on)
@@ -3237,19 +3272,24 @@ ToggleRefs.AutoWorldBoss = WorldBossSec:Toggle({
 		if not on then return end
 		task.spawn(function()
 			while Flags.AutoWorldBoss do
-				local seqBefore = BattleSeq
-				fireRemote("WorldBossAction", "fight")
-				waitBattleFinish("AutoWorldBoss", seqBefore, 60)
-				if Flags.AutoClaimWBQuests then
-					claimWorldBossQuests()
+				local blocker = getHigherPriorityBlocker("Auto World Boss")
+				if blocker then
+					task.wait(1.0)
+				else
+					local seqBefore = BattleSeq
+					fireRemote("WorldBossAction", "fight")
+					waitBattleFinish("AutoWorldBoss", seqBefore, 60)
+					if Flags.AutoClaimWBQuests then
+						claimWorldBossQuests()
+					end
+					task.wait(1)
 				end
-				task.wait(1)
 			end
 		end)
 	end,
 })
 ToggleRefs.AutoClaimWBQuests = WorldBossSec:Toggle({
-	Name = "Auto Claim WB Quests",
+	Name = "Auto Claim Boss Quests",
 	Default = false,
 	Callback = function(on)
 		Flags.AutoClaimWBQuests = on
@@ -3308,7 +3348,7 @@ local function tpToSeaBoss()
 end
 
 ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
-	Name = "Auto Fight Sea Boss (Dagon)",
+	Name = "Auto Sea Boss (Dagon)",
 	Default = false,
 	Callback = function(on)
 		Flags.AutoSeaBoss = on
@@ -3390,18 +3430,38 @@ ToggleRefs.AutoDungeon = DungeonSec:Toggle({
 			return
 		end
 		task.spawn(function()
-			fireRemote("DungeonAction", "SelectDungeon", { id = SelectedDungeon })
-			task.wait(0.35)
-			fireRemote("DungeonAction", "Teleport", {})
-			task.wait(1.5)
-			fireRemote("DungeonAction", "ToggleAFK", { enabled = true })
+			local dgPausedPrio = false
+			if not getHigherPriorityBlocker("Auto Dungeon") then
+				fireRemote("DungeonAction", "SelectDungeon", { id = SelectedDungeon })
+				task.wait(0.35)
+				fireRemote("DungeonAction", "Teleport", {})
+				task.wait(1.5)
+				fireRemote("DungeonAction", "ToggleAFK", { enabled = true })
+			end
 			while Flags.AutoDungeon do
-				if not InBattle then
-					local seqBefore = BattleSeq
-					fireRemote("DungeonAction", "Fight", {})
-					waitBattleFinish("AutoDungeon", seqBefore, 35)
+				local blocker = getHigherPriorityBlocker("Auto Dungeon")
+				if blocker then
+					if not dgPausedPrio then
+						dgPausedPrio = true
+						fireRemote("DungeonAction", "ToggleAFK", { enabled = false })
+					end
+					task.wait(1.0)
+				else
+					if dgPausedPrio then
+						dgPausedPrio = false
+						fireRemote("DungeonAction", "SelectDungeon", { id = SelectedDungeon })
+						task.wait(0.35)
+						fireRemote("DungeonAction", "Teleport", {})
+						task.wait(1.5)
+						fireRemote("DungeonAction", "ToggleAFK", { enabled = true })
+					end
+					if not InBattle then
+						local seqBefore = BattleSeq
+						fireRemote("DungeonAction", "Fight", {})
+						waitBattleFinish("AutoDungeon", seqBefore, 35)
+					end
+					task.wait(0.6)
 				end
-				task.wait(0.6)
 			end
 		end)
 	end,
@@ -3416,7 +3476,7 @@ QLeft:Header({ Name = "Quests & Rewards" })
 local OpStatus = QLeft:Label({ Text = "Ready" })
 
 ToggleRefs.AutoClaimLoop = QLeft:Toggle({
-	Name = "Auto Claim Quests (Smart No-Spam)",
+	Name = "Auto Claim Quests",
 	Default = false,
 	Callback = function(on)
 		Flags.AutoClaimLoop = on
@@ -3470,7 +3530,7 @@ ToggleRefs.AutoClaimLoop = QLeft:Toggle({
 })
 
 ToggleRefs.AutoClaimAch = QLeft:Toggle({
-	Name = "Auto Claim Achievements (On Finish)",
+	Name = "Auto Claim Achievements",
 	Default = false,
 	Callback = function(on)
 		Flags.AutoClaimAch = on
@@ -3521,7 +3581,7 @@ QRight:Dropdown({
 	Callback = function(v) SelectedBakeryRecipe = BAKERY_MAP[v] or "auto" end,
 })
 
-QRight:Toggle({
+ToggleRefs.AutoBakery = QRight:Toggle({
 	Name = "Auto Christmas Bakery (Full)",
 	Default = false,
 	Callback = function(on)
@@ -3673,7 +3733,7 @@ local function getActivePotionImages()
 end
 
 ToggleRefs.AutoPopPotions = PLeft:Toggle({
-	Name = "Auto Potions (1 Each, Auto Re-Pop)",
+	Name = "Auto Potions (1 Each)",
 	Default = false,
 	Callback = function(on)
 		Flags.AutoPopPotions = on
@@ -3751,7 +3811,7 @@ do
 	task.delay(2, function() fireRemote("RequestSkillTree") end)
 end
 
-RelRight:Toggle({
+ToggleRefs.AutoSkillTree = RelRight:Toggle({
 	Name = "Auto Skill Tree (Selected Only)",
 	Default = false,
 	Callback = function(on)
@@ -3810,9 +3870,9 @@ RelRight:Toggle({
 })
 
 PRight:Header({ Name = "Gifts & Fuse" })
-PRight:Toggle({ Name = "Auto Open WorldBoss Gifts", Default = false, Callback = function(on) Flags.AutoOpenGifts = on; while Flags.AutoOpenGifts do fireRemote("WorldBossAction", "openGift", 1); task.wait(0.25) end end })
-PRight:Toggle({ Name = "Auto Fuse All Cards", Default = false, Callback = function(on) Flags.AutoFuseAll = on; while Flags.AutoFuseAll do fireRemote("FuseCards", "all", nil); task.wait(5) end end })
-QRight:Toggle({ Name = "Auto Pickup Candy", Default = false, Callback = function(on) Flags.AutoPickupCandy = on; while Flags.AutoPickupCandy do fireRemote("PickupCandy"); task.wait(0.8) end end })
+ToggleRefs.AutoOpenGifts = PRight:Toggle({ Name = "Auto Open WorldBoss Gifts", Default = false, Callback = function(on) Flags.AutoOpenGifts = on; if on then task.spawn(function() while Flags.AutoOpenGifts do fireRemote("WorldBossAction", "openGift", 1); task.wait(0.25) end end) end end })
+ToggleRefs.AutoFuseAll = PRight:Toggle({ Name = "Auto Fuse All Cards", Default = false, Callback = function(on) Flags.AutoFuseAll = on; if on then task.spawn(function() while Flags.AutoFuseAll do fireRemote("FuseCards", "all", nil); task.wait(5) end end) end end })
+ToggleRefs.AutoPickupCandy = QRight:Toggle({ Name = "Auto Pickup Candy", Default = false, Callback = function(on) Flags.AutoPickupCandy = on; if on then task.spawn(function() while Flags.AutoPickupCandy do fireRemote("PickupCandy"); task.wait(0.8) end end) end end })
 RelRight:Button({ Name = "Open Sacrifice @ Griffith", Callback = function() fireRemote("OpenSacrificeDialog") end })
 
 -- ==================== 5. ACTIVITIES TAB ====================
@@ -4680,6 +4740,34 @@ do
 end
 
 SetRight:Button({ Name = "Save Config Now", Callback = function() saveConfig(true); Window:Notify({ Title = "Config", Description = "Saved to " .. getConfigPath(), Lifetime = 2.5 }) end })
+SetRight:Button({
+	Name = "Copy Config (Share)",
+	Callback = function()
+		saveConfig(true)
+		local okC, raw = pcall(function() return readfile and isfile and isfile(getConfigPath()) and readfile(getConfigPath()) or "" end)
+		if okC and raw ~= "" and setclipboard then
+			pcall(setclipboard, raw)
+			Window:Notify({ Title = "Config", Description = "Copied config JSON to clipboard!", Lifetime = 2.5 })
+		else
+			Window:Notify({ Title = "Config", Description = "Saved at: " .. getConfigPath(), Lifetime = 2.5 })
+		end
+	end,
+})
+SetRight:Button({
+	Name = "Reset Config to Defaults",
+	Callback = function()
+		PriorityOrder = { "Mutation Macro", "Auto Raid", "Auto Fishing", "None", "None", "None", "None", "None", "None", "None" }
+		for k in pairs(Flags) do
+			if k == "AutoSaveConfig" or k == "MultiAccountConfig" or k == "EnablePriority" or k == "SkipCooldown" or k == "LoopFarm" or k == "AutoPauseCastleForRaid" then
+				Flags[k] = true
+			else
+				Flags[k] = false
+			end
+		end
+		saveConfig(true)
+		Window:Notify({ Title = "Config Reset", Description = "Defaults restored & saved. Re-run script to refresh UI.", Lifetime = 3.5 })
+	end,
+})
 SetRight:Button({ Name = "Unload UI", Callback = function() Window:Unload() end })
 
 -- ==================== 8. MIC TAB ====================
@@ -4732,7 +4820,7 @@ MicLeft:Button({
 	end,
 })
 
-MicRight:Header({ Name = "Priority Scheduler" })
+MicRight:Header({ Name = "Priority Scheduler (10 Slots)" })
 local PrioStatusLbl = MicRight:Label({ Text = "Active: Idle" })
 ToggleRefs.EnablePriority = MicRight:Toggle({
 	Name = "Enable Priority System",
@@ -4742,9 +4830,9 @@ ToggleRefs.EnablePriority = MicRight:Toggle({
 		saveConfig()
 	end,
 })
-for pIdx = 1, 3 do
-	local pLabel = (pIdx == 1 and "Priority 1 (Highest)") or (pIdx == 2 and "Priority 2") or "Priority 3 (Fallback)"
-	local defIdx = table.find(PRIORITY_MODES, PriorityOrder[pIdx]) or 1
+for pIdx = 1, 10 do
+	local pLabel = (pIdx == 1 and "Priority 1 (Highest)") or (pIdx == 10 and "Priority 10 (Lowest)") or ("Priority " .. tostring(pIdx))
+	local defIdx = table.find(PRIORITY_MODES, PriorityOrder[pIdx]) or #PRIORITY_MODES
 	MicRight:Dropdown({
 		Name = pLabel,
 		Options = PRIORITY_MODES,
