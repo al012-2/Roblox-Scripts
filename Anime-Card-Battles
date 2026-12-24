@@ -2021,7 +2021,6 @@ end
 
 local Connections = {}
 local Flags = {
-	NoFog = false,
 	AutoFarmOrder = false,
 	BossOnly = false,
 	SkipCooldown = true,
@@ -2647,7 +2646,6 @@ SavedSelections.hideKey = savedHideKey.Name
 
 Window.onUnloaded(function()
 	Window._alive = false
-	if Window._restoreFog then Window._restoreFog() end
 	for _, c in ipairs({ Window._towerOvershootGuardConn, Window._towerOvershootGuardConn2 }) do
 		pcall(function() c:Disconnect() end)
 	end
@@ -5119,35 +5117,27 @@ ToggleRefs.AutoClaimWBQuests = WorldBossSec:Toggle({
 })
 local SeaBossState = { active = false }
 isSeaBossActiveFn = function()
-	if not (SeaBossState and SeaBossState.active == true) then return false end
-	local endsAt = tonumber(SeaBossState.endsAt) or 0
-	if endsAt > 0 and endsAt <= os.time() then
-		-- despawned but no new sync arrived yet
-		SeaBossState = { active = false }
-		Window._timerState.seaBoss = SeaBossState
-		fireRemote("SeaBossAction", "sync")
-		return false
-	end
-	return typeof(SeaBossState.dockPosition) == "Vector3"
+	return SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3"
 end
 do
 	local rSbSync = getRemote("SeaBossSync")
 	if rSbSync and rSbSync:IsA("RemoteEvent") then
 		table.insert(Connections, rSbSync.OnClientEvent:Connect(function(data)
-			-- the game treats an empty sync as "no boss"
-			SeaBossState = type(data) == "table" and data or { active = false }
-			Window._timerState.seaBoss = SeaBossState
+			if type(data) == "table" then
+				SeaBossState = data
+				Window._timerState.seaBoss = data
+			end
 		end))
 	end
 	task.delay(1.0, function() fireRemote("SeaBossAction", "sync") end)
 end
 
 local function tpToSeaBoss()
-	if not isSeaBossActiveFn() then
+	if not (SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3") then
 		fireRemote("SeaBossAction", "sync")
 		task.wait(0.4)
 	end
-	if not isSeaBossActiveFn() then
+	if not (SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3") then
 		return false
 	end
 	local npcs = workspace:FindFirstChild("NPCs")
@@ -5171,31 +5161,31 @@ local function tpToSeaBoss()
 end
 
 -- Finds Dagon's hidden spawn spot WITH OR WITHOUT Abyssal Compass!
--- Returns the DAGON HUNT spot (the Vortex), plus the island centre when known
 Window._getSeaBossFishSpot = function()
+	if SeaBossState and typeof(SeaBossState.compassTarget) == "Vector3" then
+		return SeaBossState.compassTarget
+	end
 	local sbz = workspace:FindFirstChild("SeaBossZone")
-	local centre = nil
 	if sbz then
-		local sum, count = Vector3.zero, 0
+		local vortex = sbz:FindFirstChild("Vortex", true)
+		if vortex and vortex:IsA("BasePart") then
+			return vortex.Position
+		end
+		local sum = Vector3.zero
+		local count = 0
 		for _, ch in ipairs(sbz:GetChildren()) do
-			if ch.Name ~= "Vortex" and ch:IsA("PVInstance") then
-				local p = ch:GetPivot().Position
+			local ok, p = pcall(function() return ch:GetPivot().Position end)
+			if ok and typeof(p) == "Vector3" then
 				sum += Vector3.new(p.X, 0, p.Z)
 				count += 1
 			end
 		end
-		if count > 0 then centre = Vector3.new(sum.X / count, 6.27, sum.Z / count) end
-		local vortex = sbz:FindFirstChild("Vortex", true)
-		if vortex and vortex:IsA("BasePart") then
-			Window._fishIslandCentre = centre
-			return vortex.Position
+		if count > 0 then
+			local avg = sum / count
+			return Vector3.new(avg.X, 6.27, avg.Z)
 		end
 	end
-	Window._fishIslandCentre = centre
-	if typeof(SeaBossState.compassTarget) == "Vector3" then
-		return SeaBossState.compassTarget
-	end
-	return centre
+	return nil
 end
 
 Window._isOtherMovementBusy = function()
@@ -5241,7 +5231,7 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 						pcall(function() fireRemote("FishingStop") end)
 					end
 					task.wait(1.0)
-				elseif isSeaBossActiveFn() then
+				elseif SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3" then
 					if fishingForBoss and not Flags.AutoFish then
 						fishingForBoss = false
 						pcall(function() fireRemote("FishingSetAuto", false) end)
@@ -6419,16 +6409,9 @@ local function fishGetSpot()
 			plat.Transparency = 1
 			plat.Parent = workspace
 		end
-		-- A 0.95 cast lands 29 studs ahead: stand that far back, on the side away from the island
-		local out = Vector3.new(1, 0, 0)
-		local c = Window._fishIslandCentre
-		if c then
-			local away = Vector3.new(cp.X - c.X, 0, cp.Z - c.Z)
-			if away.Magnitude > 1 then out = away.Unit end
-		end
-		plat.Position = Vector3.new(cp.X, waterY + 2.2, cp.Z) + out * 29
+		plat.Position = Vector3.new(cp.X, waterY + 2.2, cp.Z)
 		local standPos = plat.Position + Vector3.new(0, 3.2, 0)
-		return { pos = standPos, castDir = -out }
+		return { pos = standPos, castDir = Vector3.new(-1, 0, 0) }
 	end
 	local dist = FISH_ZONE_DIST[SelectedFishZone]
 
@@ -8187,55 +8170,6 @@ SetRight:Dropdown({
 SetRight:Toggle({ Name = "Auto Save Config", Default = Flags.AutoSaveConfig, Callback = function(on) Flags.AutoSaveConfig = on; if on then saveConfig() end end })
 SetRight:Toggle({ Name = "Multi-Account Config", Default = Flags.MultiAccountConfig, Callback = function(on) Flags.MultiAccountConfig = on; saveConfig() end })
 SetRight:Toggle({ Name = "Auto Reconnect", Default = Flags.AutoReconnect, Callback = function(on) Flags.AutoReconnect = on; saveConfig() end })
-do
-	local Lighting = game:GetService("Lighting")
-	local saved = {}
-	local running = false
-	local function set(obj, prop, value)
-		if obj[prop] == value then return end
-		saved[obj] = saved[obj] or {}
-		saved[obj][prop] = obj[prop]
-		obj[prop] = value
-	end
-	Window._restoreFog = function()
-		for obj, props in pairs(saved) do
-			for prop, value in pairs(props) do
-				pcall(function() obj[prop] = value end)
-			end
-		end
-		saved = {}
-	end
-	local function startNoFog()
-		if running then return end
-		running = true
-		task.spawn(function()
-			-- re-applied in a loop because the weather system changes it
-			while Flags.NoFog and Window._alive do
-				set(Lighting, "FogEnd", 1000000)
-				set(Lighting, "FogStart", 1000000)
-				for _, a in ipairs(Lighting:GetDescendants()) do
-					if a:IsA("Atmosphere") then
-						set(a, "Density", 0)
-						set(a, "Haze", 0)
-					end
-				end
-				task.wait(0.5)
-			end
-			Window._restoreFog()
-			running = false
-		end)
-	end
-	ToggleRefs.NoFog = SetRight:Toggle({
-		Name = "Remove Fog",
-		Default = Flags.NoFog,
-		Callback = function(on)
-			Flags.NoFog = on
-			saveConfig()
-			if on then startNoFog() end
-		end,
-	})
-	if Flags.NoFog then startNoFog() end
-end
 ToggleRefs.StartupAnimation = SetRight:Toggle({
 	Name = "Startup Animation (Kaido)",
 	Default = Flags.StartupAnimation,
@@ -8529,7 +8463,6 @@ do
 			Window:UpdateTimer("reader", lrTxt, lrMode)
 
 			-- 4. Sea Boss (Dagon - random spawn)
-			isSeaBossActiveFn()
 			local sb = Window._timerState.seaBoss
 			if type(sb) == "table" and sb.active == true then
 				local rem = (tonumber(sb.endsAt) or 0) - now
