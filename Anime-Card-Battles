@@ -2115,6 +2115,7 @@ end
 
 local Connections = {}
 local Flags = {
+	AutoStorySpam = false,
 	AutoFarmOrder = false,
 	BossOnly = false,
 	SkipCooldown = true,
@@ -2153,6 +2154,7 @@ local Flags = {
 	MultiAccountConfig = true,
 	AutoReconnect = false,
 	StartupAnimation = true,
+	AutoEquipBestPetFarm = true,
 	AutoEquipBestPetFish = false,
 	AutoEquipBestPetMine = false,
 	AutoUsePotionLuck = true,
@@ -2243,7 +2245,7 @@ local function pauseInfinityCastle(towerKey)
 end
 
 local BATTLE_MODE_KEYS = {
-	"AutoFarmOrder", "AutoTower", "AutoHardcoreTower",
+	"AutoStorySpam", "AutoFarmOrder", "AutoTower", "AutoHardcoreTower",
 	"AutoHeavensTower", "AutoRaid", "AutoWorldBoss",
 	"AutoSeaBoss", "AutoDungeon",
 }
@@ -2327,6 +2329,7 @@ local SavedSelections = {
 	hideKey = "RightControl",
 	gearCat = "All Gear (Cheap -> Expensive)",
 	gearItem = "",
+	storyWorlds = nil,
 	storyBots = nil,
 	pauseTargetTower = "All Towers",
 	pauseStopFloor = 0,
@@ -2409,7 +2412,7 @@ do
 		elseif modeName == "AutoFarmPortal" then
 			return Flags.AutoFarmPortal == true and (Window and Window._portalDemanding == true)
 		elseif modeName == "Story Farm" then
-			return Flags.AutoFarmOrder == true
+			return Flags.AutoFarmOrder == true or Flags.AutoStorySpam == true
 		end
 		return false
 	end
@@ -2545,7 +2548,7 @@ local function loadConfig()
 		end
 	end
 	if type(data.selections) == "table" then
-		for _, k in ipairs({ "fishZone", "customFishSpot", "storyMode", "startWorld", "storyBots", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem", "pauseTargetTower", "pauseStopFloor", "pauseAtTargetFloor", "evoSubaruRoute" }) do
+		for _, k in ipairs({ "fishZone", "customFishSpot", "storyMode", "startWorld", "storyWorlds", "storyBots", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem", "pauseTargetTower", "pauseStopFloor", "pauseAtTargetFloor", "evoSubaruRoute" }) do
 			if data.selections[k] ~= nil then
 				SavedSelections[k] = data.selections[k]
 			end
@@ -2831,215 +2834,480 @@ local MicTab      = SysGroup:Tab({ Name = "MIC", Icon = "⚡" })
 -- ==================== 1. STORY FARM TAB ====================
 local StoryAutoSec = StoryTab:Section({ Side = "Left" })
 
-local StoryHdr = StoryAutoSec:Header({ Name = "Story Farm" })
+local StoryHdr = StoryAutoSec:Header({ Name = "Story Farm & Spam" })
 local StoryStatus = StoryAutoSec:Label({ Text = "Status: Idle" })
 
 local WORLDS_ORDER = {
-	{ worldId = "FriezaWorld",      name = "1. Namek",          npcs = { "goku", "vegeta", "boss_frieza" } },
-	{ worldId = "PainWorld",        name = "2. Leaf Village",   npcs = { "naruto", "kakashi", "boss_pain" } },
-	{ worldId = "DoffyWorld",       name = "3. Dressrosa",      npcs = { "usopp", "sanji", "boss_doflamingo" } },
-	{ worldId = "SukunaWorld",      name = "4. Shibuya",        npcs = { "itadori", "toji", "boss_sukuna" } },
-	{ worldId = "AizenWorld",       name = "5. Soul Society",   npcs = { "rukia", "ichigo", "boss_aizen" } },
-	{ worldId = "MakimaWorld",      name = "6. Train to Kyoto", npcs = { "power", "denji", "boss_makima" } },
-	{ worldId = "NewWorld",         name = "7. Isekai",         npcs = { "ise_tanya_npc", "ise_smith_npc", "boss_rimuru" } },
-	{ worldId = "BlackCloverWorld", name = "8. Clover Kingdom", npcs = { "bc_magna_npc", "bc_nacht_npc", "boss_yami" } },
-	{ worldId = "HellsingWorld",    name = "9. Hellsing Mansion", npcs = { "hw_walter", "hw_seras_integra", "hw_alucard_anderson" } },
+	{ worldId = "FriezaWorld",      name = "1. Namek",          short = "W1", npcs = { "goku", "vegeta", "boss_frieza" } },
+	{ worldId = "PainWorld",        name = "2. Leaf Village",   short = "W2", npcs = { "naruto", "kakashi", "boss_pain" } },
+	{ worldId = "DoffyWorld",       name = "3. Dressrosa",      short = "W3", npcs = { "usopp", "sanji", "boss_doflamingo" } },
+	{ worldId = "SukunaWorld",      name = "4. Shibuya",        short = "W4", npcs = { "itadori", "toji", "boss_sukuna" } },
+	{ worldId = "AizenWorld",       name = "5. Soul Society",   short = "W5", npcs = { "rukia", "ichigo", "boss_aizen" } },
+	{ worldId = "MakimaWorld",      name = "6. Train to Kyoto", short = "W6", npcs = { "power", "denji", "boss_makima" } },
+	{ worldId = "NewWorld",         name = "7. Isekai",         short = "W7", npcs = { "ise_tanya_npc", "ise_smith_npc", "boss_rimuru" } },
+	{ worldId = "BlackCloverWorld", name = "8. Clover Kingdom", short = "W8", npcs = { "bc_magna_npc", "bc_nacht_npc", "boss_yami" } },
+	{ worldId = "HellsingWorld",    name = "9. Hellsing Mansion", short = "W9", npcs = { "hw_walter", "hw_seras_integra", "hw_alucard_anderson" } },
 }
 local MODES = { "normal", "medium", "hard", "extreme", "impossible" }
-local SelectedMode = (type(SavedSelections.storyMode) == "string" and SavedSelections.storyMode) or "normal"
-local StartWorldIndex = (type(SavedSelections.startWorld) == "number" and math.clamp(SavedSelections.startWorld, 1, #WORLDS_ORDER)) or 1
-local SelectedStoryBots = {}
-do
+
+;(function()
+	local SelectedMode = (type(SavedSelections.storyMode) == "string" and table.find(MODES, SavedSelections.storyMode) and SavedSelections.storyMode) or "normal"
+	local StartWorldIndex = (type(SavedSelections.startWorld) == "number" and math.clamp(SavedSelections.startWorld, 1, #WORLDS_ORDER)) or 1
+
+	local SelectedStoryWorlds = {}
+	if type(SavedSelections.storyWorlds) == "table" and next(SavedSelections.storyWorlds) ~= nil then
+		for _, w in ipairs(WORLDS_ORDER) do
+			if SavedSelections.storyWorlds[w.name] == true then
+				SelectedStoryWorlds[w.name] = true
+			end
+		end
+	end
+	if next(SelectedStoryWorlds) == nil then
+		local defW = WORLDS_ORDER[StartWorldIndex] or WORLDS_ORDER[1]
+		SelectedStoryWorlds[defW.name] = true
+	end
+	SavedSelections.storyWorlds = SelectedStoryWorlds
+
+	local SelectedStoryBots = {}
 	for _, w in ipairs(WORLDS_ORDER) do
 		local set = {}
 		local saved = type(SavedSelections.storyBots) == "table" and SavedSelections.storyBots[w.name] or nil
 		if type(saved) == "table" then
 			for _, id in ipairs(w.npcs) do
-				if saved[id] then set[id] = true end
+				if saved[id] == true then set[id] = true end
 			end
 		end
 		SelectedStoryBots[w.name] = set
 	end
-end
 
-local worldNames = {}
-for _, w in ipairs(WORLDS_ORDER) do table.insert(worldNames, w.name) end
+	local worldNames = {}
+	local worldDefaults = {}
+	for _, w in ipairs(WORLDS_ORDER) do
+		table.insert(worldNames, w.name)
+		if SelectedStoryWorlds[w.name] then
+			table.insert(worldDefaults, w.name)
+		end
+	end
 
-local tgAutoStory = StoryAutoSec:Toggle({
-	Name = "Start Auto Story Farm",
-	Default = false,
-	Callback = function(on)
-		Flags.AutoFarmOrder = on
-		if not on then StoryStatus:UpdateName("Status: Stopped") return end
-		yieldSlotFor("AutoFarmOrder")
-		task.spawn(function()
-			-- StartWorldIndex = user's saved choice (dropdown); loopWorldIndex = current progress during this run
-			local loopWorldIndex = StartWorldIndex
-			while Flags.AutoFarmOrder do
-				local blocker = getHigherPriorityBlocker("Story Farm")
-				if blocker then
-					StoryStatus:UpdateName("Story: Paused for " .. blocker)
-					task.wait(1.0)
-				else
-				local pausedByPrio = false
-				for wIdx = loopWorldIndex, #WORLDS_ORDER do
-					if not Flags.AutoFarmOrder then break end
-					if getHigherPriorityBlocker("Story Farm") then
-						pausedByPrio = true
-						break
-					end
-					loopWorldIndex = wIdx
-					local world = WORLDS_ORDER[wIdx]
-					local targetList = {}
-					local picked = SelectedStoryBots[world.name] or {}
-					local anyPicked = next(picked) ~= nil
-					for _, npcId in ipairs(world.npcs) do
-						local isBoss = string.sub(npcId, 1, 5) == "boss_"
-						local botAllowed = (not anyPicked) or picked[npcId] == true
-						if botAllowed and (not Flags.BossOnly or isBoss) and not (Flags.SkipCooldown and isNpcOnCooldown(npcId)) then
-							table.insert(targetList, npcId)
+	local function getActiveStoryWorlds()
+		local list = {}
+		for _, w in ipairs(WORLDS_ORDER) do
+			if SelectedStoryWorlds[w.name] then
+				table.insert(list, w)
+			end
+		end
+		if #list == 0 then
+			table.insert(list, WORLDS_ORDER[StartWorldIndex] or WORLDS_ORDER[1])
+		end
+		return list
+	end
+
+	local function getTargetsForWorld(w, respectCooldown)
+		local out = {}
+		local picked = SelectedStoryBots[w.name] or {}
+		local anyPicked = next(picked) ~= nil
+		for _, npcId in ipairs(w.npcs) do
+			local isBoss = string.sub(npcId, 1, 5) == "boss_" or npcId == "hw_alucard_anderson"
+			local botAllowed = (not anyPicked) or picked[npcId] == true
+			if botAllowed and (not Flags.BossOnly or isBoss) and (not respectCooldown or not (Flags.SkipCooldown and isNpcOnCooldown(npcId))) then
+				table.insert(out, npcId)
+			end
+		end
+		return out
+	end
+
+	local function collectSpamQueue()
+		local q = {}
+		for _, w in ipairs(getActiveStoryWorlds()) do
+			for _, npcId in ipairs(getTargetsForWorld(w, false)) do
+				table.insert(q, { world = w, npcId = npcId })
+			end
+		end
+		return q
+	end
+
+	local function isWorldLoaded(w)
+		for _, id in ipairs(w.npcs) do
+			if findNpcModel(id) then return true end
+		end
+		return false
+	end
+
+	-- ==================== AUTO SPAM (ABOVE START AUTO STORY FARM) ====================
+	local spamFights, spamLosses = 0, 0
+	local spamLastCountAt = 0
+	local spamWakeEvent = Instance.new("BindableEvent")
+
+	local function onSpamBattleDone(data)
+		if not Flags.AutoStorySpam then return end
+		local isTow = type(data) == "table" and (tonumber(data.towerFloor) ~= nil or data.mode == "tower")
+		if isTow then return end
+		if (os.clock() - spamLastCountAt) > 0.18 then
+			spamLastCountAt = os.clock()
+			spamFights += 1
+			local r = tostring(type(data) == "table" and data.result or ""):lower()
+			if r == "lose" or r == "loss" or r == "defeat" then
+				spamLosses += 1
+			end
+		end
+		spamWakeEvent:Fire()
+	end
+
+	do
+		local rRes = getRemote("NPCBattleResult")
+		if rRes and rRes:IsA("RemoteEvent") then
+			table.insert(Connections, rRes.OnClientEvent:Connect(onSpamBattleDone))
+		end
+		local rEnd = getRemote("BattleEnd")
+		if rEnd and rEnd:IsA("RemoteEvent") then
+			table.insert(Connections, rEnd.OnClientEvent:Connect(onSpamBattleDone))
+		end
+	end
+
+	local tgAutoSpam = StoryAutoSec:Toggle({
+		Name = "Auto Spam",
+		Default = Flags.AutoStorySpam == true,
+		Callback = function(on)
+			Flags.AutoStorySpam = on
+			if not on then
+				StoryStatus:UpdateName("Status: Spam Stopped")
+				return
+			end
+			if Flags.AutoFarmOrder then
+				Flags.AutoFarmOrder = false
+				if ToggleRefs.AutoFarmOrder and ToggleRefs.AutoFarmOrder.UpdateState then
+					pcall(function() ToggleRefs.AutoFarmOrder:UpdateState(false) end)
+				end
+			end
+			yieldSlotFor("AutoStorySpam")
+			task.spawn(function()
+				local qIdx = 1
+				local lastDiffSet = {}
+				local lastFireAt = 0
+				while Flags.AutoStorySpam and Window._alive do
+					local blocker = getHigherPriorityBlocker("Story Farm")
+					if blocker then
+						StoryStatus:UpdateName("Spam: Paused for " .. blocker)
+						task.wait(0.8)
+					else
+						if Flags.AutoEquipBestPetFarm then
+							Window._equipBestPet("farm")
+						end
+						local queue = collectSpamQueue()
+						if #queue == 0 then
+							StoryStatus:UpdateName("Spam: No matching bots selected")
+							task.wait(0.8)
+						else
+							if qIdx > #queue then qIdx = 1 end
+							local item = queue[qIdx]
+							qIdx = (qIdx % #queue) + 1
+
+							if not isWorldLoaded(item.world) then
+								StoryStatus:UpdateName("Spam TP -> " .. item.world.name)
+								fireRemote("TeleportToWorld", item.world.worldId)
+								local t0 = os.clock()
+								while Flags.AutoStorySpam and not isWorldLoaded(item.world) and (os.clock() - t0) < 3.5 do
+									task.wait(0.12)
+								end
+							end
+
+							local npcModel = findNpcModel(item.npcId)
+							local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+							if npcModel and hrp then
+								local root = npcModel:FindFirstChild("HumanoidRootPart") or npcModel.PrimaryPart or npcModel:FindFirstChildWhichIsA("BasePart", true)
+								if root and (hrp.Position - root.Position).Magnitude > 13 then
+									local frontPos = (root.CFrame * CFrame.new(0, 0, -4)).Position
+									hrp.CFrame = CFrame.lookAt(frontPos, root.Position)
+									task.wait(0.06)
+								end
+							else
+								teleportNearNpc(item.npcId, 1.5)
+							end
+
+							local diffKey = item.npcId .. "|" .. SelectedMode
+							if lastDiffSet[item.npcId] ~= diffKey then
+								fireRemote("SetNPCDifficulty", item.npcId, SelectedMode)
+								lastDiffSet[item.npcId] = diffKey
+								task.wait(0.06)
+							end
+
+							StoryStatus:UpdateName(string.format("Spam: %s (%s) • F:%d | L:%d", item.npcId, SelectedMode, spamFights, spamLosses))
+							lastFireAt = os.clock()
+							fireRemote("StartNPCBattle", item.npcId)
+
+							-- Wait tiny window for battle start, then wake immediately on BattleEnd/NPCBattleResult (0 cooldown!)
+							local waited = false
+							local wakeConn
+							wakeConn = spamWakeEvent.Event:Connect(function() waited = true end)
+							local tWait = os.clock()
+							while Flags.AutoStorySpam and not waited do
+								local elapsed = os.clock() - tWait
+								if elapsed >= 0.25 and not Window._inMainBattle then
+									break
+								end
+								if elapsed >= 25 then
+									break
+								end
+								task.wait(0.04)
+							end
+							if wakeConn then wakeConn:Disconnect() end
+							task.wait(0.04)
 						end
 					end
-					if #targetList > 0 then
-						StoryStatus:UpdateName("World: " .. world.name)
-						fireRemote("TeleportToWorld", world.worldId)
-						task.wait(1.5)
-						for _, npcId in ipairs(targetList) do
+				end
+			end)
+		end,
+	})
+	ToggleRefs.AutoStorySpam = tgAutoSpam
+
+	-- ==================== START AUTO STORY FARM ====================
+	local tgAutoStory = StoryAutoSec:Toggle({
+		Name = "Start Auto Story Farm",
+		Default = Flags.AutoFarmOrder == true,
+		Callback = function(on)
+			Flags.AutoFarmOrder = on
+			if not on then StoryStatus:UpdateName("Status: Stopped") return end
+			if Flags.AutoStorySpam then
+				Flags.AutoStorySpam = false
+				if ToggleRefs.AutoStorySpam and ToggleRefs.AutoStorySpam.UpdateState then
+					pcall(function() ToggleRefs.AutoStorySpam:UpdateState(false) end)
+				end
+			end
+			yieldSlotFor("AutoFarmOrder")
+			task.spawn(function()
+				local resumeWorldIdx = 1
+				while Flags.AutoFarmOrder and Window._alive do
+					local blocker = getHigherPriorityBlocker("Story Farm")
+					if blocker then
+						StoryStatus:UpdateName("Story: Paused for " .. blocker)
+						task.wait(1.0)
+					else
+						if Flags.AutoEquipBestPetFarm then
+							Window._equipBestPet("farm")
+						end
+						local pausedByPrio = false
+						local activeWorlds = getActiveStoryWorlds()
+						if resumeWorldIdx > #activeWorlds then resumeWorldIdx = 1 end
+						local foughtAny = false
+						for idx = resumeWorldIdx, #activeWorlds do
 							if not Flags.AutoFarmOrder then break end
 							if getHigherPriorityBlocker("Story Farm") then
 								pausedByPrio = true
 								break
 							end
-							StoryStatus:UpdateName("Fighting: " .. npcId .. " (" .. SelectedMode .. ")")
-							LastBattleResult = nil
-							local seqBefore = BattleSeq
-							teleportNearNpc(npcId)
-							task.wait(0.25)
-							fireRemote("SetNPCDifficulty", npcId, SelectedMode)
-							task.wait(0.12)
-							fireRemote("StartNPCBattle", npcId)
-							waitBattleFinish("AutoFarmOrder", seqBefore, 45)
-							task.wait(0.4)
+							resumeWorldIdx = idx
+							local world = activeWorlds[idx]
+							local targetList = getTargetsForWorld(world, true)
+							if #targetList > 0 then
+								foughtAny = true
+								if not isWorldLoaded(world) then
+									StoryStatus:UpdateName("World: " .. world.name)
+									fireRemote("TeleportToWorld", world.worldId)
+									task.wait(1.5)
+								end
+								for _, npcId in ipairs(targetList) do
+									if not Flags.AutoFarmOrder then break end
+									if getHigherPriorityBlocker("Story Farm") then
+										pausedByPrio = true
+										break
+									end
+									if Flags.AutoEquipBestPetFarm then
+										Window._equipBestPet("farm")
+									end
+									StoryStatus:UpdateName("Fighting: " .. npcId .. " (" .. SelectedMode .. ")")
+									LastBattleResult = nil
+									local seqBefore = BattleSeq
+									teleportNearNpc(npcId)
+									task.wait(0.25)
+									fireRemote("SetNPCDifficulty", npcId, SelectedMode)
+									task.wait(0.12)
+									fireRemote("StartNPCBattle", npcId)
+									waitBattleFinish("AutoFarmOrder", seqBefore, 45)
+									task.wait(0.35)
+								end
+							end
+							if pausedByPrio then break end
+						end
+						if pausedByPrio then
+							StoryStatus:UpdateName("Story: Paused (will resume)")
+							task.wait(1.0)
+						elseif not Flags.LoopFarm then
+							Flags.AutoFarmOrder = false
+							if ToggleRefs.AutoFarmOrder and ToggleRefs.AutoFarmOrder.UpdateState then
+								pcall(function() ToggleRefs.AutoFarmOrder:UpdateState(false) end)
+							end
+							StoryStatus:UpdateName("Status: Completed!")
+							break
+						else
+							resumeWorldIdx = 1
+							if not foughtAny then
+								StoryStatus:UpdateName("Waiting for NPC cooldowns...")
+								task.wait(1.5)
+							else
+								task.wait(0.6)
+							end
 						end
 					end
-					if pausedByPrio then break end
 				end
-				if pausedByPrio then
-					StoryStatus:UpdateName("Story: Paused (will resume)")
-					task.wait(1.0)
-				elseif not Flags.LoopFarm then
-					Flags.AutoFarmOrder = false
-					if ToggleRefs.AutoFarmOrder and ToggleRefs.AutoFarmOrder.UpdateState then
-						pcall(function() ToggleRefs.AutoFarmOrder:UpdateState(false) end)
+			end)
+		end,
+	})
+	ToggleRefs.AutoFarmOrder = tgAutoStory
+
+	-- ==================== SHARED STORY & SPAM SETTINGS ====================
+	local StoryWorldsDD
+	local StoryBotsDD
+	local StoryBotsHint
+	local botOptMap = {}
+
+	local function updateStoryHint()
+		if not StoryBotsHint then return end
+		local activeWorlds = getActiveStoryWorlds()
+		local totalPicked = 0
+		for _, w in ipairs(activeWorlds) do
+			local set = SelectedStoryBots[w.name] or {}
+			for _, id in ipairs(w.npcs) do
+				if set[id] then totalPicked += 1 end
+			end
+		end
+		local wTxt = (#activeWorlds == 1) and activeWorlds[1].name or (tostring(#activeWorlds) .. " Worlds")
+		local bTxt = (totalPicked > 0) and (tostring(totalPicked) .. " bot(s)") or "ALL bots"
+		StoryBotsHint:UpdateName("Target: " .. wTxt .. " • " .. bTxt)
+	end
+
+	Window._rebuildStoryBots = function()
+		local activeWorlds = getActiveStoryWorlds()
+		local multiWorld = #activeWorlds > 1
+		local opts, defaults = {}, {}
+		botOptMap = {}
+		for _, w in ipairs(activeWorlds) do
+			local set = SelectedStoryBots[w.name] or {}
+			for _, npcId in ipairs(w.npcs) do
+				local lbl = multiWorld and ("[" .. w.short .. "] " .. npcId) or npcId
+				table.insert(opts, lbl)
+				botOptMap[lbl] = { worldName = w.name, npcId = npcId }
+				if set[npcId] then
+					table.insert(defaults, lbl)
+				end
+			end
+		end
+		if StoryBotsDD and StoryBotsDD.SetOptions then
+			StoryBotsDD:SetOptions(opts, defaults)
+		end
+		updateStoryHint()
+	end
+
+	StoryWorldsDD = StoryAutoSec:Dropdown({
+		Name = "1. Story / Worlds",
+		Options = worldNames,
+		Multi = true,
+		Default = worldDefaults,
+		Callback = function(selMap)
+			local newSet = {}
+			local firstIdx = nil
+			if type(selMap) == "table" then
+				for i, w in ipairs(WORLDS_ORDER) do
+					if selMap[w.name] == true then
+						newSet[w.name] = true
+						if not firstIdx then firstIdx = i end
 					end
-					StoryStatus:UpdateName("Status: Completed!")
-					break
-				else
-					loopWorldIndex = StartWorldIndex
-					task.wait(1)
-				end
 				end
 			end
-		end)
-	end,
-})
-ToggleRefs.AutoFarmOrder = tgAutoStory
-
--- Step 1 — Select Story / World
-StoryAutoSec:Dropdown({
-	Name = "1. Story / World",
-	Options = worldNames,
-	Default = StartWorldIndex,
-	Required = true,
-	Callback = function(val)
-		for i, w in ipairs(WORLDS_ORDER) do
-			if w.name == val then
-				StartWorldIndex = i
-				SavedSelections.startWorld = i
-				if Window._rebuildStoryBots then Window._rebuildStoryBots() end
-				saveConfig()
-				break
+			if next(newSet) == nil then
+				local fallback = WORLDS_ORDER[StartWorldIndex] or WORLDS_ORDER[1]
+				newSet[fallback.name] = true
+				firstIdx = StartWorldIndex
 			end
-		end
-	end,
-})
-
--- Step 2 — Select Bots inside the selected world + Select All Bots
-local StoryBotsDD = StoryAutoSec:Dropdown({
-	Name = "2. Bots in Selected World",
-	Options = {},
-	Multi = true,
-	Default = {},
-	Callback = function(selMap)
-		local w = WORLDS_ORDER[StartWorldIndex]
-		if not w then return end
-		local set = {}
-		if type(selMap) == "table" then
-			for id, on in pairs(selMap) do
-				if on and table.find(w.npcs, id) then set[id] = true end
+			SelectedStoryWorlds = newSet
+			SavedSelections.storyWorlds = newSet
+			if firstIdx then
+				StartWorldIndex = firstIdx
+				SavedSelections.startWorld = firstIdx
 			end
-		end
-		SelectedStoryBots[w.name] = set
-		SavedSelections.storyBots = SavedSelections.storyBots or {}
-		SavedSelections.storyBots[w.name] = set
-		if Window._rebuildStoryBots then Window._rebuildStoryBots() end
-		saveConfig()
-	end,
-})
-StoryAutoSec:Button({
-	Name = "Select All Bots",
-	Callback = function()
-		local w = WORLDS_ORDER[StartWorldIndex]
-		if not w then return end
-		local set = {}
-		for _, id in ipairs(w.npcs) do set[id] = true end
-		SelectedStoryBots[w.name] = set
-		SavedSelections.storyBots = SavedSelections.storyBots or {}
-		SavedSelections.storyBots[w.name] = set
-		if Window._rebuildStoryBots then Window._rebuildStoryBots() end
-		saveConfig()
-	end,
-})
-local StoryBotsHint = StoryAutoSec:Label({ Text = "Pick bots above (none = all bots)" })
-Window._rebuildStoryBots = function()
-	local w = WORLDS_ORDER[StartWorldIndex]
-	if not w then return end
-	local opts = {}
-	for _, npcId in ipairs(w.npcs) do table.insert(opts, npcId) end
-	local set = SelectedStoryBots[w.name] or {}
-	local defaults = {}
-	for _, id in ipairs(opts) do
-		if set[id] then table.insert(defaults, id) end
-	end
-	if StoryBotsDD and StoryBotsDD.SetOptions then
-		StoryBotsDD:SetOptions(opts, defaults)
-	end
-	if StoryBotsHint then
-		StoryBotsHint:UpdateName("World: " .. w.name .. " • Selected: " .. ((#defaults > 0) and (#defaults .. " bot(s)") or "ALL"))
-	end
-end
+			Window._rebuildStoryBots()
+			saveConfig()
+		end,
+	})
 
--- Step 3 — Select Difficulty
-StoryAutoSec:Dropdown({
-	Name = "3. Difficulty",
-	Options = { "Normal", "Medium", "Hard", "Extreme", "Impossible" },
-	Default = table.find(MODES, SelectedMode) or 1,
-	Required = true,
-	Callback = function(val)
-		SelectedMode = string.lower(val)
-		SavedSelections.storyMode = SelectedMode
-		saveConfig()
-	end,
-})
+	StoryAutoSec:Button({
+		Name = "Select All Worlds",
+		Callback = function()
+			local newSet, allNames = {}, {}
+			for _, w in ipairs(WORLDS_ORDER) do
+				newSet[w.name] = true
+				table.insert(allNames, w.name)
+			end
+			SelectedStoryWorlds = newSet
+			SavedSelections.storyWorlds = newSet
+			if StoryWorldsDD and StoryWorldsDD.SetOptions then
+				StoryWorldsDD:SetOptions(worldNames, allNames)
+			end
+			Window._rebuildStoryBots()
+			saveConfig()
+		end,
+	})
 
-local tgBossOnly = StoryAutoSec:Toggle({ Name = "Boss Only Rush", Default = Flags.BossOnly, Callback = function(on) Flags.BossOnly = on end })
-local tgSkipCd   = StoryAutoSec:Toggle({ Name = "Smart Cooldown Skip", Default = Flags.SkipCooldown, Callback = function(on) Flags.SkipCooldown = on end })
-local tgLoopFarm = StoryAutoSec:Toggle({ Name = "Loop Worlds", Default = Flags.LoopFarm, Callback = function(on) Flags.LoopFarm = on end })
-ToggleRefs.BossOnly = tgBossOnly
-ToggleRefs.SkipCooldown = tgSkipCd
-ToggleRefs.LoopFarm = tgLoopFarm
+	StoryBotsDD = StoryAutoSec:Dropdown({
+		Name = "2. Bots in Selected World(s)",
+		Options = {},
+		Multi = true,
+		Default = {},
+		Callback = function(selMap)
+			for _, w in ipairs(getActiveStoryWorlds()) do
+				SelectedStoryBots[w.name] = {}
+			end
+			if type(selMap) == "table" then
+				for lbl, on in pairs(selMap) do
+					local meta = on and botOptMap[lbl] or nil
+					if meta then
+						SelectedStoryBots[meta.worldName] = SelectedStoryBots[meta.worldName] or {}
+						SelectedStoryBots[meta.worldName][meta.npcId] = true
+					end
+				end
+			end
+			SavedSelections.storyBots = SelectedStoryBots
+			updateStoryHint()
+			saveConfig()
+		end,
+	})
 
-if Window._rebuildStoryBots then Window._rebuildStoryBots() end
+	StoryAutoSec:Button({
+		Name = "Select All Bots",
+		Callback = function()
+			for _, w in ipairs(getActiveStoryWorlds()) do
+				local set = {}
+				for _, id in ipairs(w.npcs) do set[id] = true end
+				SelectedStoryBots[w.name] = set
+			end
+			SavedSelections.storyBots = SelectedStoryBots
+			Window._rebuildStoryBots()
+			saveConfig()
+		end,
+	})
+
+	StoryBotsHint = StoryAutoSec:Label({ Text = "Pick bots above (none = all bots)" })
+
+	StoryAutoSec:Dropdown({
+		Name = "3. Difficulty",
+		Options = { "Normal", "Medium", "Hard", "Extreme", "Impossible" },
+		Default = table.find(MODES, SelectedMode) or 1,
+		Required = true,
+		Callback = function(val)
+			SelectedMode = string.lower(val)
+			SavedSelections.storyMode = SelectedMode
+			saveConfig()
+		end,
+	})
+
+	local tgBossOnly = StoryAutoSec:Toggle({ Name = "Boss Only Rush", Default = Flags.BossOnly, Callback = function(on) Flags.BossOnly = on end })
+	local tgSkipCd   = StoryAutoSec:Toggle({ Name = "Smart Cooldown Skip", Default = Flags.SkipCooldown, Callback = function(on) Flags.SkipCooldown = on end })
+	local tgLoopFarm = StoryAutoSec:Toggle({ Name = "Loop Worlds", Default = Flags.LoopFarm, Callback = function(on) Flags.LoopFarm = on end })
+	ToggleRefs.BossOnly = tgBossOnly
+	ToggleRefs.SkipCooldown = tgSkipCd
+	ToggleRefs.LoopFarm = tgLoopFarm
+
+	Window._rebuildStoryBots()
+end)()
 
 -- ==================== AutoFarmPortal Section (Story Tab) ====================
 do
@@ -3621,6 +3889,8 @@ Window._equipBestPet = function(category, force)
 		rankMap = { pet_dig = 3, pet_mine = 1 }
 	elseif category == "luck" then
 		rankMap = { pet_luck = 3, pet_dagon = 2 }
+	elseif category == "farm" then
+		rankMap = { pet_speed = 4, pet_luck = 2, pet_dagon = 1 }
 	end
 
 	local maxSlots = math.max(1, tonumber(st.slots) or 1)
@@ -3840,6 +4110,7 @@ end
 
 Window._usePotionOnce = function(pid, byId, activeImgs)
 	if not Window._potionSyncReady then return false end
+	if next(OwnedItemsCache) and (tonumber(OwnedItemsCache[pid]) or 0) <= 0 then return false end
 	if Window._isPotionActive(pid, byId, activeImgs) then return false end
 	local nowC = os.clock()
 	Window._lastPotionUsedAt[pid] = nowC
@@ -6612,7 +6883,7 @@ Window._isOtherMovementBusy = function()
 	if Window._buyingRaidShop then return true end
 	if Flags.AutoRaid and RaidDemanding then return true end
 	if Flags.AutoFarmPortal and Window._portalDemanding then return true end
-	if Flags.AutoFarmOrder or Flags.AutoDungeon or Flags.AutoFish or Flags.AutoMine or Flags.AutoDig then
+	if Flags.AutoStorySpam or Flags.AutoFarmOrder or Flags.AutoDungeon or Flags.AutoFish or Flags.AutoMine or Flags.AutoDig then
 		return true
 	end
 	return false
@@ -8355,11 +8626,11 @@ QLeft:Button({
 PLeft:Header({ Name = "Smart Potions (1 Each)" })
 
 local POTION_IDS = {
-	"star_potion", "luck_potion_3", "luck_potion_2", "luck_potion_1",
-	"roll_speed_3", "roll_speed_2", "roll_speed_1",
+	"star_potion", "xmas_luck_potion", "hw_luck_potion", "luck_potion_3", "luck_potion_2", "luck_potion_1",
+	"hw_roll_speed_potion", "roll_speed_3", "roll_speed_2", "roll_speed_1",
 	"boss_potion", "climber_potion", "corrupted_potion", "neptune_potion",
-	"xmas_luck_potion", "xmas_fortune_potion", "xmas_snowfall_potion", "xmas_gingerbread_potion",
-	"evolution_potion", "event_potion", "hw_luck_potion", "hw_roll_speed_potion",
+	"xmas_fortune_potion", "xmas_snowfall_potion", "xmas_gingerbread_potion",
+	"evolution_potion", "event_potion",
 }
 
 do
@@ -8394,6 +8665,10 @@ ToggleRefs.AutoPopPotions = PLeft:Toggle({
 		task.spawn(function()
 			local okI, ItemData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ItemData")) end)
 			local byId = (okI and type(ItemData) == "table" and ItemData.ById) or {}
+			if not next(OwnedItemsCache) then
+				fireRemote("RequestItemSync")
+				task.wait(0.25)
+			end
 			while Flags.AutoPopPotions do
 				if not Window._waitPotionSync(2.0) then
 					OpStatus:UpdateName("Potions: Waiting for sync...")
@@ -8737,24 +9012,34 @@ RelRight:Button({
 					if okP then targetPos = piv end
 				end
 				local opened = false
+				local function isSacVisible()
+					local pg = LocalPlayer:FindFirstChild("PlayerGui")
+					local sg = pg and pg:FindFirstChild("SacrificeGui")
+					local sf = sg and (sg:FindFirstChild("SacrificeFrame") or sg:FindFirstChildWhichIsA("Frame"))
+					return sf ~= nil and sf.Visible == true
+				end
 				if targetPos and hrp then
-					for _ = 1, 4 do
+					for _ = 1, 3 do
 						hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 0.3, 0))
 						task.wait(0.2)
-						if prompt and fireproximityprompt then
-							pcall(fireproximityprompt, prompt)
+						if prompt then
+							pcall(function()
+								prompt:InputHoldBegin()
+								task.wait((tonumber(prompt.HoldDuration) or 0.3) + 0.15)
+								prompt:InputHoldEnd()
+							end)
+							if not isSacVisible() and fireproximityprompt then
+								pcall(fireproximityprompt, prompt)
+							end
 						end
 						task.wait(0.3)
-						local pg = LocalPlayer:FindFirstChild("PlayerGui")
-						local sg = pg and pg:FindFirstChild("SacrificeGui")
-						if sg then opened = true; break end
+						if isSacVisible() then opened = true; break end
 					end
 				end
 				if not opened then
 					pcall(function() fireRemote("OpenSacrificeDialog") end)
 					task.wait(0.4)
-					local pg = LocalPlayer:FindFirstChild("PlayerGui")
-					opened = pg ~= nil and pg:FindFirstChild("SacrificeGui") ~= nil
+					opened = isSacVisible()
 				end
 				Window:Notify({ Title = "Sacrifice", Description = opened and "Sacrifice dialog opened!" or "Teleported to altar (prompt sent).", Lifetime = 3 })
 			end)
@@ -8819,66 +9104,21 @@ local function fishEnsureRod()
 	return false
 end
 
--- Fishing locations are built at runtime from FishingData (Zones + Landmarks)
-local FISH_ZONE_OPTS = { "Dock (Lobby)" }
-local FISH_ZONE_DIST, FISH_ZONE_LANDMARK, FISH_ISLANDS = {}, {}, {}
+-- Fixed Best Fishing Spot (Sky Quarry +0.40 Luck shore saved by user)
+local BEST_FISH_POS = Vector3.new(-8300.8935546875, 14.031895637512207, -37506.546875)
+local BEST_FISH_DIR = Vector3.new(0.9999253749847412, 0, 0.0122147798538208).Unit
+local FISH_ISLANDS = {}
 do
 	local okF, FD = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("FishingData")) end)
-	local function luckTag(v)
-		v = tonumber(v) or 0
-		return v <= 0 and "+0" or string.format("+%.2f", v)
-	end
 	if okF and type(FD) == "table" then
-		for _, z in ipairs(type(FD.Zones) == "table" and FD.Zones or {}) do
-			if type(z) == "table" and z.name and tonumber(z.half) then
-				local label = string.format("%s (%s Luck)", tostring(z.name), luckTag(z.luck))
-				FISH_ZONE_OPTS[#FISH_ZONE_OPTS + 1] = label
-				-- Stand at 90% of the zone half-width: past the inner zone, still inside this zone wall
-				FISH_ZONE_DIST[label] = math.floor(tonumber(z.half) * 0.9)
-			end
-		end
-		local best = nil
 		for _, lm in ipairs(type(FD.Landmarks) == "table" and FD.Landmarks or {}) do
 			if type(lm) == "table" and lm.id and lm.name then
 				FISH_ISLANDS[#FISH_ISLANDS + 1] = { id = tostring(lm.id), name = tostring(lm.name) }
-				if not best or (tonumber(lm.luck) or 0) > (tonumber(best.luck) or 0) then best = lm end
 			end
-		end
-		for _, isl in ipairs(FISH_ISLANDS) do
-			local lm = FD.LandmarksById and FD.LandmarksById[isl.id] or {}
-			local label = string.format("%s (%s Luck%s)", isl.name, luckTag(lm.luck), lm == best and " — Best" or "")
-			FISH_ZONE_OPTS[#FISH_ZONE_OPTS + 1] = label
-			FISH_ZONE_LANDMARK[label] = isl.id
 		end
 	end
 end
--- Fixed saved standing position (captured live from LocalPlayer HumanoidRootPart.Position)
-local FISH_ZONE_CUSTOM = {
-	["My Spot (-498, 14, -40262)"] = {
-		pos = Vector3.new(-498.0, 14.01, -40262.0),
-		dir = Vector3.new(-1, 0, 0),
-	},
-}
-for customLabel in pairs(FISH_ZONE_CUSTOM) do FISH_ZONE_OPTS[#FISH_ZONE_OPTS + 1] = customLabel end
--- User-saved checkpoint spot (stored in SavedSelections.customFishSpot / config JSON)
-local SAVED_SPOT_LABEL = "Saved Spot (Checkpoint)"
-Window._getSavedSpotVec = function()
-	local c = SavedSelections.customFishSpot
-	local p = type(c) == "table" and c.pos or nil
-	local x, y, z = type(p) == "table" and tonumber(p[1]) or nil, type(p) == "table" and tonumber(p[2]) or nil, type(p) == "table" and tonumber(p[3]) or nil
-	if not (x and y and z) then return nil end
-	local d = type(c) == "table" and c.dir or nil
-	local dx = type(d) == "table" and tonumber(d[1]) or -1
-	local dy = type(d) == "table" and tonumber(d[2]) or 0
-	local dz = type(d) == "table" and tonumber(d[3]) or 0
-	return Vector3.new(x, y, z), Vector3.new(dx or -1, dy or 0, dz or 0)
-end
-Window._syncSavedSpotOption = function()
-	local has, idx = Window._getSavedSpotVec() ~= nil, table.find(FISH_ZONE_OPTS, SAVED_SPOT_LABEL)
-	if has and not idx then FISH_ZONE_OPTS[#FISH_ZONE_OPTS + 1] = SAVED_SPOT_LABEL
-	elseif not has and idx then table.remove(FISH_ZONE_OPTS, idx) end
-end
-Window._syncSavedSpotOption()
+
 local function fishGetPlat()
 	local plat = workspace:FindFirstChild("SkyBlueFishPlat")
 	if not plat or not plat:IsA("BasePart") then
@@ -8897,9 +9137,9 @@ local function fishNormalizeDir(dir, fallback)
 		local flat = Vector3.new(dir.X, 0, dir.Z)
 		if flat.Magnitude > 0.01 then return flat.Unit end
 	end
-	return fallback or Vector3.new(-1, 0, 0)
+	return fallback or BEST_FISH_DIR
 end
-local SelectedFishZone = (type(SavedSelections.fishZone) == "string" and table.find(FISH_ZONE_OPTS, SavedSelections.fishZone) and SavedSelections.fishZone) or "Dock (Lobby)"
+local SelectedFishZone = "Best Spot (Sky Quarry)"
 
 local function fishGetSpot()
 	local char = LocalPlayer.Character
@@ -8910,59 +9150,21 @@ local function fishGetSpot()
 	local okF, FD = pcall(function()
 		return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("FishingData"))
 	end)
-	local center = (okF and FD and FD.ZoneCenter) or Vector3.new(-330, 0, -40350)
 	local waterY = (okF and FD and FD.WaterY) or 6.27
+	-- Custom spot override (used ONLY by Auto Sea Boss Dagon Hunt!)
 	if typeof(Window._fishCustomPos) == "Vector3" then
 		local cp = Window._fishCustomPos
 		local plat = fishGetPlat()
 		plat.Position = Vector3.new(cp.X, waterY + 2.2, cp.Z)
 		local standPos = plat.Position + Vector3.new(0, 3.2, 0)
 		local dir = fishNormalizeDir(Window._fishCastDir, hrp.CFrame.LookVector)
-		return { pos = standPos, castDir = dir }
-	end
-	-- User-saved checkpoint spot (exact saved position + view direction)
-	if SelectedFishZone == SAVED_SPOT_LABEL then
-		local sp, sd = Window._getSavedSpotVec()
-		if sp then return { pos = sp, castDir = fishNormalizeDir(sd, Vector3.new(-1, 0, 0)) } end
-	end
-	-- Saved custom standing position option
-	local customSpot = FISH_ZONE_CUSTOM[SelectedFishZone]
-	if customSpot then
-		return { pos = customSpot.pos, castDir = customSpot.dir or Vector3.new(-1, 0, 0) }
-	end
-	-- Real island landmarks from FishingData (higher Luck than normal zone spots)
-	local landmarkId = FISH_ZONE_LANDMARK[SelectedFishZone]
-	if landmarkId and okF and FD and FD.LandmarksById and FD.LandmarksById[landmarkId] then
-		local lm = FD.LandmarksById[landmarkId]
-		local okC, lmCenter = pcall(function() return FD.landmarkCenter(lm) end)
-		if okC and typeof(lmCenter) == "Vector3" then
-			local outDir = fishNormalizeDir(lm.direction, Vector3.new(-1, 0, 0))
-			local halfX = (type(lm.size) == "table" and tonumber(lm.size.X)) or 600
-			local edge = math.max(8, halfX * 0.5 - 12)
-			local base = lmCenter + outDir * edge
-			local plat = fishGetPlat()
-			plat.Position = Vector3.new(base.X, waterY + 2.2, base.Z)
-			return { pos = plat.Position + Vector3.new(0, 3.2, 0), castDir = outDir }
-		end
-	end
-	local dist = FISH_ZONE_DIST[SelectedFishZone]
-
-	if dist then
-		local plat = fishGetPlat()
-		plat.Position = center + Vector3.new(-dist, waterY + 2.2, 0)
-		local standPos = plat.Position + Vector3.new(0, 3.2, 0)
-		return { pos = standPos, castDir = Vector3.new(-1, 0, 0) }
+		return { pos = standPos, castDir = dir, isBestFixed = false }
 	end
 
-	local npcs = workspace:FindFirstChild("NPCs")
-	local fisher = npcs and (npcs:FindFirstChild("FishermanNPC") or npcs:FindFirstChild("FishingGuideNPC"))
-	local fp = fisher and (fisher:FindFirstChild("HumanoidRootPart") or fisher.PrimaryPart or fisher:FindFirstChildWhichIsA("BasePart", true))
-	if fp then
-		local dockSpot = fp.Position + Vector3.new(-5, 0, 0)
-		return { pos = dockSpot, castDir = Vector3.new(-1, 0, 0) }
-	end
-
-	return { pos = hrp.Position, castDir = hrp.CFrame.LookVector }
+	-- Always fish at the fixed best Sky Quarry spot (-8300.89, 14.03, -37506.55)
+	local plat = fishGetPlat()
+	plat.Position = Vector3.new(BEST_FISH_POS.X, BEST_FISH_POS.Y - 3.3, BEST_FISH_POS.Z)
+	return { pos = BEST_FISH_POS, castDir = BEST_FISH_DIR, isBestFixed = true }
 end
 
 local function fishMoveToSpot()
@@ -8976,14 +9178,21 @@ local function fishMoveToSpot()
 		hum.Sit = false
 		task.wait(0.1)
 	end
-	-- Never push the character while Roblox's streaming "Gameplay Paused" screen is active
 	if Window._waitNotPaused then Window._waitNotPaused(1.0) end
 	local standPos = spot.pos
 	local dist = (hrp.Position - standPos).Magnitude
+	if spot.isBestFixed and dist > 350 then
+		fireRemote("FishingIslandTeleport", "sky_quarry")
+		if Window._waitNotPaused then Window._waitNotPaused(1.2) end
+		task.wait(1.0)
+		char = LocalPlayer.Character
+		hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return spot.castDir end
+		dist = (hrp.Position - standPos).Magnitude
+	end
 	if dist > 6 then
 		local nowT = os.clock()
 		local nearRecenter = dist <= 60
-		-- Reduce repeat recentering jitter: near moves to the same spot at most once every 1.5s
 		local skip = false
 		if nearRecenter and Window._lastFishRecenterAt and (nowT - Window._lastFishRecenterAt) < 1.5 and Window._lastFishRecenterTarget and (Window._lastFishRecenterTarget - standPos).Magnitude < 4 then
 			skip = true
@@ -8995,7 +9204,6 @@ local function fishMoveToSpot()
 			end
 			local targetCF = CFrame.lookAt(standPos, standPos + spot.castDir)
 			if Window._streamedCFrame then
-				-- Far moves: short-timeout RequestStreamAroundAsync first, waits out pause, throttles repeated far jumps
 				Window._streamedCFrame(hrp, targetCF, nearRecenter and 1.0 or 1.5, 60)
 			else
 				hrp.CFrame = targetCF
@@ -9037,8 +9245,6 @@ Window._fishOneTick = function(zoneOverride, customPos, customDir)
 		tickCastDir = customDir
 		Window._fishCustomPos = tickCustomPos
 		Window._fishCastDir = tickCastDir
-	elseif type(zoneOverride) == "string" and (FISH_ZONE_DIST[zoneOverride] or FISH_ZONE_LANDMARK[zoneOverride] or FISH_ZONE_CUSTOM[zoneOverride] or (zoneOverride == SAVED_SPOT_LABEL and Window._getSavedSpotVec() ~= nil)) then
-		SelectedFishZone = zoneOverride
 	end
 	if not isInLobby() then
 		pcall(function() fireRemote("TeleportToWorld", "lobby") end)
@@ -9256,170 +9462,295 @@ ToggleRefs.AutoFish = FishSec:Toggle({
 })
 
 do
-	local function savedSpotText()
-		local pos, dir = Window._getSavedSpotVec()
-		if not pos then return "Saved Spot: None" end
-		return string.format("Saved Spot: (%.1f, %.1f, %.1f) — dir (%.2f, %.2f, %.2f)", pos.X, pos.Y, pos.Z, dir.X, dir.Y, dir.Z)
-	end
-	local SavedSpotLbl = FishSec:Label({ Text = savedSpotText() })
-	local FishLocationDD
-	FishLocationDD = FishSec:Dropdown({
-		Name = "Fishing Location",
-		Options = FISH_ZONE_OPTS,
-		Default = table.find(FISH_ZONE_OPTS, SelectedFishZone) or 1,
-		Required = true,
-		Callback = function(v)
-			SelectedFishZone = v
-			SavedSelections.fishZone = v
-			FishState = "idle"
-			FishReelSent = false
-			if v == SAVED_SPOT_LABEL and not Window._getSavedSpotVec() then
-				SelectedFishZone = "Dock (Lobby)"
-				SavedSelections.fishZone = SelectedFishZone
-				FishLocationDD:SetOptions(FISH_ZONE_OPTS, 1)
-			end
-		end,
-	})
-
+	FishSec:Label({ Text = "Spot: Best Sky Quarry (+0.40 Luck)" })
 	FishSec:Button({
-		Name = "Save Current Spot as Checkpoint",
+		Name = "Teleport to Fishing Spot",
 		Callback = function()
-			local char = LocalPlayer.Character
-			local hrp = char and char:FindFirstChild("HumanoidRootPart")
-			if not hrp then
-				Window:Notify({ Title = "Saved Spot", Description = "Character not ready.", Lifetime = 2.5 })
-				return
-			end
-			local p, look = hrp.Position, hrp.CFrame.LookVector
-			SavedSelections.customFishSpot = {
-				pos = { p.X, p.Y, p.Z },
-				dir = { look.X, look.Y, look.Z },
-				name = "Saved Spot",
-			}
-			Window._syncSavedSpotOption()
-			SelectedFishZone = SAVED_SPOT_LABEL
-			SavedSelections.fishZone = SAVED_SPOT_LABEL
-			FishLocationDD:SetOptions(FISH_ZONE_OPTS, SAVED_SPOT_LABEL)
-			SavedSpotLbl:UpdateName(savedSpotText())
-			FishState = "idle"
-			FishReelSent = false
-			saveConfig(true)
-			Window:Notify({ Title = "Saved Spot", Description = string.format("Checkpoint saved: (%.1f, %.1f, %.1f)", p.X, p.Y, p.Z), Lifetime = 2.5 })
-		end,
-	})
-
-	FishSec:Button({
-		Name = "Clear Saved Spot",
-		Callback = function()
-			SavedSelections.customFishSpot = nil
-			Window._syncSavedSpotOption()
-			if SelectedFishZone == SAVED_SPOT_LABEL then
-				SelectedFishZone = "Dock (Lobby)"
-				SavedSelections.fishZone = SelectedFishZone
-			end
-			FishLocationDD:SetOptions(FISH_ZONE_OPTS, table.find(FISH_ZONE_OPTS, SelectedFishZone) or 1)
-			SavedSpotLbl:UpdateName(savedSpotText())
-			FishState = "idle"
-			FishReelSent = false
-			saveConfig(true)
-			Window:Notify({ Title = "Saved Spot", Description = "Saved checkpoint cleared.", Lifetime = 2.5 })
-		end,
-	})
-
-	FishSec:Button({
-		Name = "Teleport to Zone",
-		Callback = function()
-			if not isInLobby() then
-				fireRemote("TeleportToWorld", "lobby")
-				task.wait(1.8)
-			end
-			fishMoveToSpot()
+			task.spawn(function()
+				if not isInLobby() then
+					fireRemote("TeleportToWorld", "lobby")
+					task.wait(1.8)
+				end
+				fishMoveToSpot()
+			end)
 		end,
 	})
 end
 
-DigSec:Header({ Name = "Digging" })
-ToggleRefs.AutoDig = DigSec:Toggle({
-	Name = "Auto Dig",
-	Default = false,
-	Callback = function(on)
-		Flags.AutoDig = on
-		if not on then fireRemote("DigAction", "Auto", false); fireRemote("DigAction", "Cancel"); return end
-		task.spawn(function()
-			local cs = game:GetService("CollectionService")
-			local digPausedPrio = true
-			while Flags.AutoDig do
-				local blocker = getHigherPriorityBlocker("Auto Dig")
-				if blocker then
-					if not digPausedPrio then
-						digPausedPrio = true
-						fireRemote("DigAction", "Auto", false)
-						fireRemote("DigAction", "Cancel")
-					end
-					task.wait(1.0)
-				else
-					if digPausedPrio then
-						digPausedPrio = false
-						fireRemote("DigAction", "Auto", true)
-					end
-					if Flags.AutoEquipBestPetMine then
-						Window._equipBestPet("dig")
-					end
-					local char = LocalPlayer.Character
-					local hum = char and char:FindFirstChildOfClass("Humanoid")
-					local hrp = char and char:FindFirstChild("HumanoidRootPart")
-					if hum and hrp then
-						-- Ensure character is on a valid DigZone (Windmill Isle) rather than floating on ocean platform or in another world!
-						local nearestZone, nearestDist = nil, math.huge
-						for _, z in ipairs(cs:GetTagged("DigZone")) do
-							local zp = z:IsA("BasePart") and z.Position or (z:IsA("Model") and z:GetPivot().Position or nil)
-							if zp then
-								local d = (zp - hrp.Position).Magnitude
-								if d < nearestDist then nearestDist = d; nearestZone = zp end
-							end
-						end
-						if not nearestZone or nearestDist > 140 then
-							if not isInLobby() then
-								fireRemote("TeleportToWorld", "lobby")
-								task.wait(1.8)
-							end
-							fireRemote("FishingIslandTeleport", "windmill_isle")
-							task.wait(1.2)
-							for _, z in ipairs(cs:GetTagged("DigZone")) do
-								local zp = z:IsA("BasePart") and z.Position or (z:IsA("Model") and z:GetPivot().Position or nil)
-								if zp then nearestZone = zp; break end
-							end
-							if nearestZone and hrp and hrp.Parent then
-								hrp.CFrame = CFrame.new(nearestZone + Vector3.new(0, 4, 0))
-								task.wait(0.25)
-							end
-						end
-						if not char:FindFirstChild("DigShovel") then
-							local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-							local sh = bp and bp:FindFirstChild("DigShovel")
-							if sh then hum:EquipTool(sh); task.wait(0.2) end
-						end
-						local targetPos = hrp.Position + hrp.CFrame.LookVector * 4 - Vector3.new(0, 3, 0)
-						fireRemote("DigAction", "Start", targetPos)
-						local pg = LocalPlayer:FindFirstChild("PlayerGui")
-						local digGui = pg and (pg:FindFirstChild("DigGui") or pg:FindFirstChild("DigBar"))
-						local digProg = digGui and digGui:FindFirstChild("DigProgress", true)
-						if digProg and digProg.Visible then
-							for _ = 1, 8 do
-								if not Flags.AutoDig or getHigherPriorityBlocker("Auto Dig") then break end
-								fireRemote("DigAction")
-								VirtualUser:CaptureController()
-								VirtualUser:ClickButton1(Vector2.new())
-								task.wait(0.05)
+;(function()
+	DigSec:Header({ Name = "Digging (Best Chests & Sand)" })
+	local DigStatusLbl = DigSec:Label({ Text = "Spot: Auto Buried Chests (+100% Luck) & Windmill Isle" })
+
+	local liveSpots = {}     -- id -> Vector3 (Buried Chest X-Spots, +100% LuckMultiplier)
+	local liveTreasures = {} -- id -> Vector3 (Personal Buried Treasures)
+	local digBusy = false
+	local digDoneAt = 0
+	local digWake = Instance.new("BindableEvent")
+
+	local function parseEntryList(tbl, dest)
+		table.clear(dest)
+		if type(tbl) ~= "table" then return end
+		for k, v in pairs(tbl) do
+			local id, pos = nil, nil
+			if typeof(v) == "Vector3" then
+				id, pos = tostring(k), v
+			elseif typeof(v) == "CFrame" then
+				id, pos = tostring(k), v.Position
+			elseif type(v) == "table" then
+				id = tostring(v.id or v.Id or v[1] or k)
+				local p = v.position or v.Position or v.pos or v[2]
+				if typeof(p) == "CFrame" then p = p.Position end
+				if typeof(p) == "Vector3" then pos = p end
+			end
+			if id and typeof(pos) == "Vector3" then
+				dest[id] = pos
+			end
+		end
+	end
+
+	-- Seed live Buried Chests & Treasures from DigLocal upvalues if already received before script load
+	local function syncFromDigLocalUpvalues()
+		local rUpd = getRemote("DigUpdate")
+		if not (rUpd and rUpd:IsA("RemoteEvent") and getconnections and debug and debug.getupvalues) then return end
+		for _, conn in ipairs(getconnections(rUpd.OnClientEvent)) do
+			if conn.Function then
+				local okU, uvs = pcall(debug.getupvalues, conn.Function)
+				if okU and type(uvs) == "table" then
+					for _, uv in pairs(uvs) do
+						if type(uv) == "table" and next(uv) ~= nil then
+							local sk, sv = next(uv)
+							if type(sv) == "table" and typeof(sv.position) == "Vector3" then
+								local keyStr = tostring(sk)
+								local dest = keyStr:find("spot") and liveSpots or liveTreasures
+								for id, entry in pairs(uv) do
+									if type(entry) == "table" and typeof(entry.position) == "Vector3" then
+										dest[tostring(id)] = entry.position
+									end
+								end
 							end
 						end
 					end
-					task.wait(0.35)
 				end
 			end
-		end)
-	end,
-})
+		end
+	end
+	pcall(syncFromDigLocalUpvalues)
+
+	do
+		local rUpd = getRemote("DigUpdate")
+		if rUpd and rUpd:IsA("RemoteEvent") then
+			table.insert(Connections, rUpd.OnClientEvent:Connect(function(kind, payload)
+				if kind == "Spots" then
+					parseEntryList(payload, liveSpots)
+				elseif kind == "Treasures" then
+					parseEntryList(payload, liveTreasures)
+				elseif kind == "DigStart" then
+					digBusy = true
+					local dur = (type(payload) == "table" and tonumber(payload.duration)) or 1.8
+					digDoneAt = os.clock() + math.max(0.4, dur) + 0.55
+				elseif kind == "DigResult" then
+					digBusy = false
+					if type(payload) == "table" then
+						if payload.spotId ~= nil then liveSpots[tostring(payload.spotId)] = nil end
+						if payload.treasureId ~= nil then liveTreasures[tostring(payload.treasureId)] = nil end
+					end
+					digWake:Fire()
+				elseif kind == "DigCancel" then
+					digBusy = false
+					digWake:Fire()
+				end
+			end))
+		end
+	end
+
+	local WINDMILL_BEST_SAND = Vector3.new(-7290.5, 31.5, -40296.7)
+
+	local function pickBestDigTarget(myPos)
+		-- 1. Personal Buried Treasures first
+		local bestPos, bestKind, bestId, bestScore = nil, nil, nil, math.huge
+		for id, pos in pairs(liveTreasures) do
+			local d = myPos and (pos - myPos).Magnitude or 0
+			if d < bestScore then
+				bestScore, bestPos, bestKind, bestId = d, pos, "Treasure", id
+			end
+		end
+		if bestPos then return bestPos, bestKind, bestId end
+
+		-- 2. Map Buried Chest X-Spots (+100% Luck Multiplier! Prefer same island first to minimize teleports)
+		for id, pos in pairs(liveSpots) do
+			local d = myPos and (pos - myPos).Magnitude or 0
+			local score = (d <= 650) and d or (d + 2000)
+			if score < bestScore then
+				bestScore, bestPos, bestKind, bestId = score, pos, "Chest (+2x Luck)", id
+			end
+		end
+		if bestPos then return bestPos, bestKind, bestId end
+
+		-- 3. Fallback while all 9 chests respawn: Windmill Isle highest-tier beach sand DigZone
+		local cs = game:GetService("CollectionService")
+		local nearestSand, nearestDist = nil, math.huge
+		for _, z in ipairs(cs:GetTagged("DigZone")) do
+			if z:IsA("BasePart") and z.Position.X < -6700 then
+				local zp = z.Position
+				local d = myPos and (zp - myPos).Magnitude or 0
+				if d < nearestDist then nearestDist, nearestSand = d, zp end
+			end
+		end
+		return nearestSand or WINDMILL_BEST_SAND, "Windmill Sand", nil
+	end
+
+	local function ensureShovelEquipped()
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not (char and hum) then return false end
+		if char:FindFirstChild("DigShovel") then return true end
+		local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+		local sh = bp and bp:FindFirstChild("DigShovel")
+		if not sh then
+			pcall(function() invokeRemote("DigShop", "ClaimStarter") end)
+			pcall(function() invokeRemote("DigShop", "EquipShovel", "shovel_basic") end)
+			task.wait(0.25)
+			bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+			sh = bp and bp:FindFirstChild("DigShovel")
+		end
+		if sh then
+			hum:EquipTool(sh)
+			task.wait(0.2)
+		end
+		return char:FindFirstChild("DigShovel") ~= nil
+	end
+
+	local function raycastSandPoint(nearPos)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		local excl = {}
+		if LocalPlayer.Character then table.insert(excl, LocalPlayer.Character) end
+		local dm = workspace:FindFirstChild("DigMarks")
+		if dm then table.insert(excl, dm) end
+		local npcs = workspace:FindFirstChild("NPCs")
+		if npcs then table.insert(excl, npcs) end
+		params.FilterDescendantsInstances = excl
+		params.IgnoreWater = true
+		local hit = workspace:Raycast(nearPos + Vector3.new(0, 12, 0), Vector3.new(0, -28, 0), params)
+		return (hit and hit.Position) or nearPos
+	end
+
+	ToggleRefs.AutoDig = DigSec:Toggle({
+		Name = "Auto Dig",
+		Default = false,
+		Callback = function(on)
+			Flags.AutoDig = on
+			if not on then
+				digBusy = false
+				fireRemote("DigAction", "Auto", false)
+				fireRemote("DigAction", "Cancel")
+				DigStatusLbl:UpdateName("Digging: Stopped")
+				return
+			end
+			task.spawn(function()
+				pcall(syncFromDigLocalUpvalues)
+				local digPausedPrio = false
+				local failedSpotTries = {}
+				while Flags.AutoDig and Window._alive do
+					local blocker = getHigherPriorityBlocker("Auto Dig")
+					if blocker then
+						if not digPausedPrio then
+							digPausedPrio = true
+							digBusy = false
+							fireRemote("DigAction", "Auto", false)
+							fireRemote("DigAction", "Cancel")
+							DigStatusLbl:UpdateName("Digging: Paused for " .. blocker)
+						end
+						task.wait(1.0)
+					else
+						digPausedPrio = false
+						if Flags.AutoEquipBestPetMine then
+							Window._equipBestPet("dig")
+						end
+						if not isInLobby() then
+							DigStatusLbl:UpdateName("Digging: Returning to Lobby...")
+							fireRemote("TeleportToWorld", "lobby")
+							if Window._waitNotPaused then Window._waitNotPaused(2.0) end
+							task.wait(1.8)
+						else
+							local char = LocalPlayer.Character
+							local hum = char and char:FindFirstChildOfClass("Humanoid")
+							local hrp = char and char:FindFirstChild("HumanoidRootPart")
+							if hum and hrp then
+								if hum.SeatPart then hum.Sit = false; task.wait(0.1) end
+								local targetPos, targetKind, targetId = pickBestDigTarget(hrp.Position)
+								local islandId = (targetPos.X < -6700) and "windmill_isle" or "twin_beaches"
+								if (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude > 380 then
+									DigStatusLbl:UpdateName("Digging: TP -> " .. (islandId == "windmill_isle" and "Windmill Isle" or "Twin Beaches"))
+									fireRemote("FishingIslandTeleport", islandId)
+									if Window._waitNotPaused then Window._waitNotPaused(1.5) end
+									task.wait(1.1)
+									char = LocalPlayer.Character
+									hrp = char and char:FindFirstChild("HumanoidRootPart")
+								end
+								if hrp and hrp.Parent then
+									local groundPt = targetId and targetPos or raycastSandPoint(targetPos)
+									local standPt = groundPt + Vector3.new(2.2, 3.1, 0)
+									if (hrp.Position - standPt).Magnitude > 5.5 then
+										local cf = CFrame.lookAt(standPt, Vector3.new(groundPt.X, standPt.Y, groundPt.Z))
+										if Window._streamedCFrame then
+											Window._streamedCFrame(hrp, cf, 1.2, 50)
+										else
+											hrp.CFrame = cf
+										end
+										if Window._waitNotPaused then Window._waitNotPaused(1.0) end
+										task.wait(0.25)
+										groundPt = targetId and targetPos or raycastSandPoint(targetPos)
+									else
+										hrp.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(groundPt.X, hrp.Position.Y, groundPt.Z))
+									end
+
+									if ensureShovelEquipped() then
+										local chestCount = 0
+										for _ in pairs(liveSpots) do chestCount += 1 end
+										for _ in pairs(liveTreasures) do chestCount += 1 end
+										DigStatusLbl:UpdateName(string.format("Digging: %s • Chests Ready: %d", targetKind, chestCount))
+
+										digBusy = false
+										local woke = false
+										local wConn = digWake.Event:Connect(function() woke = true end)
+										digDoneAt = os.clock() + 3.2
+										fireRemote("DigAction", "Start", groundPt)
+
+										local tStart = os.clock()
+										while Flags.AutoDig and not woke and not getHigherPriorityBlocker("Auto Dig") do
+											local now = os.clock()
+											if not digBusy and (now - tStart) > 0.75 then
+												-- Server didn't start dig (e.g. stale chest spot already taken)
+												if targetId then
+													failedSpotTries[targetId] = (failedSpotTries[targetId] or 0) + 1
+													if failedSpotTries[targetId] >= 2 then
+														liveSpots[targetId] = nil
+														liveTreasures[targetId] = nil
+													end
+												end
+												break
+											end
+											if now >= digDoneAt then
+												break
+											end
+											task.wait(0.06)
+										end
+										if wConn then wConn:Disconnect() end
+										if woke and targetId then
+											failedSpotTries[targetId] = nil
+										end
+									end
+								end
+							end
+							task.wait(0.12)
+						end
+					end
+				end
+			end)
+		end,
+	})
+end)()
 
 MineSec:Header({ Name = "Mining" })
 local ORE_TYPES = { "coal", "copper", "iron", "sulphur", "titanium", "sky crystal" }
@@ -10653,8 +10984,19 @@ end
 do
 	local PetSec = ActTab:Section({ Side = "Right" })
 	PetSec:Header({ Name = "Pet Auto-Equip" })
+	ToggleRefs.AutoEquipBestPetFarm = PetSec:Toggle({
+		Name = "Auto Equip Farming Pet (Speed Pet)",
+		Default = Flags.AutoEquipBestPetFarm,
+		Callback = function(on)
+			Flags.AutoEquipBestPetFarm = on
+			saveConfig()
+			if on then
+				task.spawn(function() Window._equipBestPet("farm", true) end)
+			end
+		end,
+	})
 	ToggleRefs.AutoEquipBestPetFish = PetSec:Toggle({
-		Name = "Auto Equip Best Pet",
+		Name = "Auto Equip Best Pet (Fishing)",
 		Default = Flags.AutoEquipBestPetFish,
 		Callback = function(on)
 			Flags.AutoEquipBestPetFish = on
@@ -10665,7 +11007,7 @@ do
 		end,
 	})
 	ToggleRefs.AutoEquipBestPetMine = PetSec:Toggle({
-		Name = "Auto Equip Best Pet For Mining",
+		Name = "Auto Equip Best Pet (Mine & Dig)",
 		Default = Flags.AutoEquipBestPetMine,
 		Callback = function(on)
 			Flags.AutoEquipBestPetMine = on
@@ -11165,7 +11507,7 @@ SetRight:Button({
 	Callback = function()
 		PriorityOrder = { "Mutation Macro", "Story Farm", "Auto Raid", "Auto Sea Boss", "Auto World Boss", "AutoFarmPortal", "Auto Infinity Castle", "Auto Dungeon", "Auto Mine", "Auto Dig" }
 		for k in pairs(Flags) do
-			if k == "AutoSaveConfig" or k == "MultiAccountConfig" or k == "EnablePriority" or k == "SkipCooldown" or k == "LoopFarm" or k == "AutoPauseCastleForRaid" or k == "StartupAnimation" or k == "AutoUsePotionLuck" or k == "AutoUsePetLuck" then
+			if k == "AutoSaveConfig" or k == "MultiAccountConfig" or k == "EnablePriority" or k == "SkipCooldown" or k == "LoopFarm" or k == "AutoPauseCastleForRaid" or k == "StartupAnimation" or k == "AutoUsePotionLuck" or k == "AutoUsePetLuck" or k == "AutoEquipBestPetFarm" then
 				Flags[k] = true
 			else
 				Flags[k] = false
@@ -11255,6 +11597,7 @@ end
 
 local lastSavedSnap = ""
 local configReady = false
+local lastFarmPetCheck = 0
 task.spawn(function()
 	while Window._alive do
 		local active = {}
@@ -11268,6 +11611,7 @@ task.spawn(function()
 				table.insert(active, fl and ("Castle (F" .. fl .. ")") or "Infinity Castle")
 			end
 		end
+		if Flags.AutoStorySpam then table.insert(active, "Story Spam") end
 		if Flags.AutoFarmOrder then table.insert(active, "Story") end
 		if Flags.AutoFarmPortal then table.insert(active, "Portals") end
 		if Flags.AutoRaid then table.insert(active, "Raid") end
@@ -11282,6 +11626,18 @@ task.spawn(function()
 		if Flags.AutoFish then table.insert(active, "Fishing") end
 		if Flags.AutoDig then table.insert(active, "Digging") end
 		if Flags.AutoMine then table.insert(active, "Mining") end
+		if Flags.AutoEquipBestPetFarm and (os.clock() - lastFarmPetCheck) >= 4.5 then
+			local combatOn = Flags.AutoStorySpam or Flags.AutoFarmOrder or Flags.AutoFarmPortal
+				or (Flags.AutoRaid and RaidDemanding) or Flags.AutoDungeon
+				or (Flags.AutoTower and not TowerPaused and not TowerPausedByRaid)
+				or Flags.AutoHardcoreTower or Flags.AutoHeavensTower
+				or (Flags.AutoWorldBoss and Window._isWorldBossOpen and Window._isWorldBossOpen())
+			local gatherOn = Flags.AutoFish or Flags.AutoDig or Flags.AutoMine or Flags.AutoSeaBoss
+			if combatOn and not gatherOn and not (Window._isMacroActive and Window._isMacroActive()) then
+				lastFarmPetCheck = os.clock()
+				task.spawn(function() Window._equipBestPet("farm") end)
+			end
+		end
 		if #active > 0 then
 			Window:SetStatus("● " .. table.concat(active, " + "), true)
 		else
