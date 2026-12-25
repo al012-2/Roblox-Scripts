@@ -2159,8 +2159,9 @@ local Flags = {
 	AutoUsePetLuck = true,
 	AutoFarmPortal = false,
 	AutoFishQuests = false,
-	AutoDailyWeekly = false,
-	AutoChristmasQuests = false,
+	AutoTrials = false,
+	AutoEvoQuests = false,
+	AutoEvoPickups = false,
 	AutoBanCastle = false,
 	AutoUpgradeGear = false,
 }
@@ -2182,6 +2183,8 @@ local OwnedPasses = {}
 local BattleSlotMode = "auto" -- "auto", "1", "2", "3"
 local TowerPaused = false
 local TowerPausedByRaid = false
+local HardcoreTowerPaused = false
+local HeavensTowerPaused = false
 
 task.spawn(function()
 	for key, pass in pairs(GAMEPASSES) do
@@ -2207,17 +2210,34 @@ local function getMaxBattleSlots()
 	return math.clamp(slots, 1, 3)
 end
 
-local function pauseInfinityCastle()
-	TowerPaused = true
-	fireRemote("SaveTowerFloor")
+local function pauseInfinityCastle(towerKey)
+	towerKey = towerKey or "tower"
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	local bg = pg and pg:FindFirstChild("BattleGui")
-	if bg then
-		for _, btnName in ipairs({ "QuickBreakButton", "TakeBreakButton" }) do
-			local btn = bg:FindFirstChild(btnName, true)
-			if btn and btn:IsA("TextButton") and btn.Visible and firesignal then
-				pcall(firesignal, btn.MouseButton1Click)
+	if towerKey == "hardcore" or towerKey == "heavens" then
+		if towerKey == "hardcore" then HardcoreTowerPaused = true else HeavensTowerPaused = true end
+		if bg then
+			local qb = bg:FindFirstChild("QuickBreakButton", true)
+			local qbOn = qb and type(qb.Text) == "string" and string.find(qb.Text, "✓", 1, true) ~= nil
+			if not qbOn then
+				if qb and qb:IsA("TextButton") and firesignal then pcall(firesignal, qb.MouseButton1Click) end
+				pcall(function() bg:SetAttribute("BreakAfterFloor", true) end)
 			end
+		end
+		fireRemote("EndTowerRemote", 1, "infinite_room")
+		return
+	end
+	TowerPaused = true
+	fireRemote("SaveTowerFloor")
+	if bg then
+		local qb = bg:FindFirstChild("QuickBreakButton", true)
+		local qbOn = qb and type(qb.Text) == "string" and string.find(qb.Text, "✓", 1, true) ~= nil
+		if not qbOn and qb and qb:IsA("TextButton") and firesignal then pcall(firesignal, qb.MouseButton1Click) end
+		pcall(function() bg:SetAttribute("BreakAfterFloor", true) end)
+		local fs = bg:FindFirstChild("FloorScreen")
+		if fs and fs.Visible then
+			local tb = bg:FindFirstChild("TakeBreakButton", true)
+			if tb and tb:IsA("TextButton") and firesignal then pcall(firesignal, tb.MouseButton1Click) end
 		end
 	end
 end
@@ -2308,6 +2328,10 @@ local SavedSelections = {
 	gearCat = "All Gear (Cheap -> Expensive)",
 	gearItem = "",
 	storyBots = nil,
+	pauseTargetTower = "All Towers",
+	pauseStopFloor = 0,
+	pauseAtTargetFloor = false,
+	evoSubaruRoute = "None",
 }
 
 local CurrentWeatherId = "none"
@@ -2521,11 +2545,16 @@ local function loadConfig()
 		end
 	end
 	if type(data.selections) == "table" then
-		for _, k in ipairs({ "fishZone", "customFishSpot", "storyMode", "startWorld", "storyBots", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem" }) do
+		for _, k in ipairs({ "fishZone", "customFishSpot", "storyMode", "startWorld", "storyBots", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem", "pauseTargetTower", "pauseStopFloor", "pauseAtTargetFloor", "evoSubaruRoute" }) do
 			if data.selections[k] ~= nil then
 				SavedSelections[k] = data.selections[k]
 			end
 		end
+		if type(SavedSelections.pauseTargetTower) ~= "string" or not table.find({ "All Towers", "Infinity Castle", "Hardcore Tower", "Heavens Tower" }, SavedSelections.pauseTargetTower) then
+			SavedSelections.pauseTargetTower = "All Towers"
+		end
+		SavedSelections.pauseStopFloor = math.max(0, math.floor(tonumber(SavedSelections.pauseStopFloor) or 0))
+		SavedSelections.pauseAtTargetFloor = SavedSelections.pauseAtTargetFloor == true
 		if type(SavedSelections.customFishSpot) == "table" then
 			local c = SavedSelections.customFishSpot
 			local p, d = c.pos, c.dir
@@ -3580,8 +3609,8 @@ Window._equipBestPet = function(category, force)
 	end
 	local petRem = getRemote("PetAction")
 	if not (petRem and petRem:IsA("RemoteFunction")) then return false end
-	local okS, sOk, _, st = pcall(function() return petRem:InvokeServer("state") end)
-	if not (okS and sOk and type(st) == "table" and type(st.owned) == "table") then return false end
+	local okS, _, _, st = invokeRemote("PetAction", "state")
+	if not (okS and type(st) == "table" and type(st.owned) == "table") then return false end
 
 	local rankMap = {}
 	if category == "fish" then
@@ -3594,43 +3623,92 @@ Window._equipBestPet = function(category, force)
 		rankMap = { pet_luck = 3, pet_dagon = 2 }
 	end
 
-	local bestPet, bestScore = nil, -1
+	local maxSlots = math.max(1, tonumber(st.slots) or 1)
+	local ranked = {}
 	for _, p in ipairs(st.owned) do
 		if type(p) == "table" and p.uid and p.id then
 			local r = rankMap[p.id] or 0
 			if r > 0 then
-				local score = r * 100 + (tonumber(p.stage) or 1) * 10
-				if score > bestScore then
-					bestScore = score
-					bestPet = p
-				end
+				table.insert(ranked, { uid = p.uid, score = r * 100 + (tonumber(p.stage) or 1) * 10 })
 			end
 		end
 	end
-	if not bestPet then return false end
+	if #ranked == 0 then return false end
+	table.sort(ranked, function(a, b)
+		if a.score == b.score then return tostring(a.uid) < tostring(b.uid) end
+		return a.score > b.score
+	end)
+
+	local desired, desiredSet = {}, {}
+	for i = 1, math.min(maxSlots, #ranked) do
+		desired[i] = ranked[i].uid
+		desiredSet[ranked[i].uid] = true
+	end
+
+	local eqList = {}
+	if type(st.equipped) == "table" then
+		for _, uid in ipairs(st.equipped) do
+			if uid ~= nil then table.insert(eqList, uid) end
+		end
+	end
+	local equippedSet = {}
+	for _, uid in ipairs(eqList) do equippedSet[uid] = true end
+
+	local missing = {}
+	for _, uid in ipairs(desired) do
+		if not equippedSet[uid] then table.insert(missing, uid) end
+	end
+	if #missing == 0 then
+		cache.lastEquipCat = category
+		cache.lastEquipAt = now
+		return true -- all best pets for the available slots are already equipped
+	end
 
 	cache.lastEquipCat = category
 	cache.lastEquipAt = now
 
-	local eqList = type(st.equipped) == "table" and st.equipped or {}
-	for _, uid in ipairs(eqList) do
-		if uid == bestPet.uid then
-			return true -- already equipped
+	-- Free only slots that are not part of the desired best-pet set (keeps existing wanted / second-slot pets)
+	local function unequipUid(uid)
+		local okU = invokeRemote("PetAction", "unequip", uid)
+		if okU then
+			for i = #eqList, 1, -1 do
+				if eqList[i] == uid then table.remove(eqList, i) break end
+			end
+			task.wait(0.12)
+			return true
+		end
+		return false
+	end
+	for i = #eqList, 1, -1 do
+		if (#eqList + #missing) <= maxSlots then break end
+		local uid = eqList[i]
+		if not desiredSet[uid] then
+			unequipUid(uid)
 		end
 	end
 
-	local maxSlots = tonumber(st.slots) or 1
-	if #eqList >= maxSlots then
-		for _, uid in ipairs(eqList) do
-			if uid ~= bestPet.uid then
-				pcall(function() return petRem:InvokeServer("unequip", uid) end)
+	local anyEquipped = false
+	for _, uid in ipairs(missing) do
+		while #eqList >= maxSlots do
+			local removed = false
+			for i = #eqList, 1, -1 do
+				if not desiredSet[eqList[i]] then
+					if unequipUid(eqList[i]) then removed = true break end
+				end
+			end
+			if not removed then break end
+		end
+		if #eqList < maxSlots then
+			local okEq = invokeRemote("PetAction", "equip", uid)
+			if okEq then
+				table.insert(eqList, uid)
+				equippedSet[uid] = true
+				anyEquipped = true
 				task.wait(0.12)
-				break
 			end
 		end
 	end
-	local okEq = pcall(function() return petRem:InvokeServer("equip", bestPet.uid) end)
-	return okEq
+	return anyEquipped
 end
 
 -- Authoritative Potion Detection (SyncPotion + WeatherGui Icon by slot family + 30s safety cooldown per slot)
@@ -4527,10 +4605,6 @@ isMutationTriggerActive = function()
 end
 
 do
-	local okW, w, wRem = invokeRemote("RequestWeatherState")
-	if okW then
-		updateWeatherState(w, wRem)
-	end
 	local rWc = getRemote("WeatherChanged")
 	if rWc and rWc:IsA("RemoteEvent") then
 		table.insert(Connections, rWc.OnClientEvent:Connect(function(wNew, remNew)
@@ -4546,6 +4620,11 @@ do
 		end))
 	end
 	task.spawn(function()
+		-- Initial sync runs async so script load never blocks waiting for the server
+		local okW, w, wRem = invokeRemote("RequestWeatherState")
+		if okW then
+			updateWeatherState(w, wRem)
+		end
 		while Window._alive do
 			-- WeatherChanged is live; keep only one light backup sync every 25s
 			task.wait(25.0)
@@ -4611,6 +4690,87 @@ do
 	end
 end
 
+-- Shared tower pause / target-floor helpers (Infinity Castle + Hardcore + Heavens)
+local TOWER_TARGET_OPTIONS = { "All Towers", "Infinity Castle", "Hardcore Tower", "Heavens Tower" }
+Window._towerStopFloor = function()
+	return math.max(0, math.floor(tonumber(SavedSelections.pauseStopFloor) or 0))
+end
+Window._towerLiveFloors = {}
+do
+	local rTowerUpd = getRemote("BattleUpdate")
+	if rTowerUpd and rTowerUpd:IsA("RemoteEvent") then
+		table.insert(Connections, rTowerUpd.OnClientEvent:Connect(function(data)
+			if type(data) ~= "table" then return end
+			local key, fl = nil, nil
+			if data.tower == "hardcore" or data.tower == "heavens" then
+				key = data.tower
+				fl = tonumber(data[tostring(data.tower) .. "Floor"]) or tonumber(data.floor) or tonumber(data.milestone)
+			elseif tonumber(data.towerFloor) then
+				key, fl = "tower", tonumber(data.towerFloor)
+			end
+			if key and fl then Window._towerLiveFloors[key] = fl end
+		end))
+	end
+	local rTowerEnd = getRemote("BattleEnd")
+	if rTowerEnd and rTowerEnd:IsA("RemoteEvent") then
+		table.insert(Connections, rTowerEnd.OnClientEvent:Connect(function(data)
+			if type(data) ~= "table" then return end
+			local key = nil
+			if data.mode == "tower" then key = "tower"
+			elseif data.tower == "hardcore" then key = "hardcore"
+			elseif data.tower == "heavens" then key = "heavens" end
+			if key then
+				local fl = tonumber(data.floor) or tonumber(data.towerFloor) or tonumber(data.milestone)
+				if fl then Window._towerLiveFloors[key] = fl end
+			end
+		end))
+	end
+end
+Window._towerTargetApplies = function(towerKey)
+	if SavedSelections.pauseAtTargetFloor ~= true then return false end
+	if Window._towerStopFloor() <= 0 then return false end
+	local target = SavedSelections.pauseTargetTower
+	if target == "All Towers" then return true end
+	if towerKey == "tower" then return target == "Infinity Castle" end
+	if towerKey == "hardcore" then return target == "Hardcore Tower" end
+	if towerKey == "heavens" then return target == "Heavens Tower" end
+	return false
+end
+Window._towerFloorAtTarget = function(towerKey)
+	if not Window._towerTargetApplies(towerKey) then return false end
+	local goal = Window._towerStopFloor()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local bg = pg and pg:FindFirstChild("BattleGui")
+	if not bg then return false end
+	local battleOn = bg:FindFirstChild("BattleScreen") ~= nil and bg.BattleScreen.Visible == true
+	local floorOn = bg:FindFirstChild("FloorScreen") ~= nil and bg.FloorScreen.Visible == true
+	local cur = Window._towerLiveFloors and Window._towerLiveFloors[towerKey] or nil
+	local rfl = bg:FindFirstChild("RunFloorLabel")
+	if not cur then
+		if towerKey == "hardcore" or towerKey == "heavens" then
+			if rfl and rfl:IsA("TextLabel") then cur = tonumber(string.match(rfl.Text or "", "(%d+)")) end
+		else
+			local tfl = bg:FindFirstChild("TowerFloorLabel")
+			if tfl and tfl:IsA("TextLabel") then cur = tonumber(string.match(tfl.Text or "", "CURRENT FLOOR:%s*(%d+)")) end
+			if not cur and rfl and rfl:IsA("TextLabel") then cur = tonumber(string.match(rfl.Text or "", "(%d+)")) end
+		end
+	end
+	if not cur then
+		local fs = bg:FindFirstChild("FloorScreen")
+		local tb = fs and fs:FindFirstChild("TopBar")
+		local fl = tb and tb:FindFirstChild("FloorLabel")
+		if fl and fl:IsA("TextLabel") then cur = tonumber(string.match(fl.Text or "", "(%d+)")) end
+	end
+	if not cur then cur = tonumber(bg:GetAttribute("TowerSavedFloor")) end
+	if not cur then return false end
+	if battleOn or floorOn then return cur >= goal end
+	if towerKey == "tower" then
+		local saved = tonumber(bg:GetAttribute("TowerSavedFloor"))
+		if saved then return saved > goal end
+	end
+	return cur > goal
+end
+
 ToggleRefs.AutoTower = TowerCastleSec:Toggle({
 	Name = "Auto Infinity Castle",
 	Default = false,
@@ -4632,6 +4792,10 @@ ToggleRefs.AutoTower = TowerCastleSec:Toggle({
 				elseif TowerPaused or TowerPausedByRaid then
 					TowerStatus:UpdateName("Castle: Paused (Waiting for Raid/Other)")
 					task.wait(1)
+				elseif Window._towerFloorAtTarget("tower") then
+					pauseInfinityCastle("tower")
+					TowerStatus:UpdateName("Castle: Paused at Floor " .. tostring(Window._towerStopFloor()))
+					task.wait(1)
 				else
 					TowerStatus:UpdateName("Running Infinity Castle...")
 					TowerRunActive = true
@@ -4646,6 +4810,10 @@ ToggleRefs.AutoTower = TowerCastleSec:Toggle({
 							end
 							TowerRunActive = false
 							break
+						end
+						if not TowerPaused and Window._towerFloorAtTarget("tower") then
+							pauseInfinityCastle("tower")
+							TowerStatus:UpdateName("Castle: Paused at Floor " .. tostring(Window._towerStopFloor()))
 						end
 						if (os.clock() - LastTowerActivity) > 120 then
 							TowerRunActive = false
@@ -4695,11 +4863,58 @@ ToggleRefs.TowerHard = TowerCastleSec:Toggle({ Name = "Hard Mode", Default = Fla
 TowerCastleSec:Button({
 	Name = "Pause After Floor",
 	Callback = function()
-		pauseInfinityCastle()
-		TowerStatus:UpdateName("Castle: Paused on wave")
+		local pausedAny = false
+		if Flags.AutoTower then
+			if not TowerPaused then pauseInfinityCastle("tower") end
+			TowerStatus:UpdateName("Castle: Paused on wave")
+			pausedAny = true
+		end
+		if Flags.AutoHardcoreTower then
+			if not HardcoreTowerPaused then pauseInfinityCastle("hardcore") end
+			pausedAny = true
+		end
+		if Flags.AutoHeavensTower then
+			if not HeavensTowerPaused then pauseInfinityCastle("heavens") end
+			pausedAny = true
+		end
+		if not pausedAny then
+			local target = SavedSelections.pauseTargetTower
+			local key = target == "Hardcore Tower" and "hardcore" or (target == "Heavens Tower" and "heavens" or "tower")
+			pauseInfinityCastle(key)
+			if key == "tower" then TowerStatus:UpdateName("Castle: Paused on wave") end
+		end
 	end,
 })
 TowerCastleSec:Button({ Name = "Give Up Run", Callback = function() Window._cleanGiveUpTower() end })
+TowerCastleSec:Dropdown({
+	Name = "Target Tower",
+	Options = TOWER_TARGET_OPTIONS,
+	Default = table.find(TOWER_TARGET_OPTIONS, SavedSelections.pauseTargetTower) or 1,
+	Required = true,
+	Callback = function(v)
+		SavedSelections.pauseTargetTower = v
+		saveConfig()
+	end,
+})
+TowerCastleSec:Input({
+	Name = "Stop at Floor",
+	Placeholder = "Floor number (0 = off)",
+	Default = Window._towerStopFloor() > 0 and tostring(Window._towerStopFloor()) or "",
+	Callback = function(txt)
+		local n = tonumber(txt)
+		n = (n and n > 0) and math.floor(n) or 0
+		SavedSelections.pauseStopFloor = n
+		saveConfig()
+	end,
+})
+ToggleRefs.PauseAtTargetFloor = TowerCastleSec:Toggle({
+	Name = "Pause at Target Floor",
+	Default = SavedSelections.pauseAtTargetFloor == true,
+	Callback = function(on)
+		SavedSelections.pauseAtTargetFloor = on
+		saveConfig()
+	end,
+})
 
 TowerMutationSec:Header({ Name = "Mutation Macro" })
 TowerMutationSec:Dropdown({
@@ -4833,6 +5048,7 @@ do
 		Default = false,
 		Callback = function(on)
 			Flags.AutoHardcoreTower = on
+			HardcoreTowerPaused = false
 			if not on then
 				HardcoreTowerLbl:UpdateName("Hardcore Tower: Stopped")
 				return
@@ -4841,6 +5057,9 @@ do
 			task.spawn(function()
 				while Flags.AutoHardcoreTower and Window._alive do
 					if getHigherPriorityBlocker("Hardcore Tower") then
+						HardcoreTowerLbl:UpdateName("Hardcore: Paused")
+						task.wait(1.0)
+					elseif HardcoreTowerPaused then
 						HardcoreTowerLbl:UpdateName("Hardcore: Paused")
 						task.wait(1.0)
 					else
@@ -4863,23 +5082,53 @@ do
 							payload = { tower = "hardcore", milestone = startFloor, slot = 1 }
 							HardcoreTowerLbl:UpdateName(string.format("Hardcore: Start F%s (cleared %s)", tostring(startFloor), tostring(progress)))
 						end
-						local seqBefore = tonumber(Window._towerSeq) or 0
-						fireRemote("StartBattle", "infinite_room", payload)
-						local started = waitTowerStart("AutoHardcoreTower", seqBefore, 3.0)
-						if not started and Flags.AutoHardcoreTower then
-							fireRemote("OpenHardcoreTower")
-							task.wait(0.2)
-							teleportNearNpc("HardcoreTower", 1.2)
-							task.wait(0.25)
-							fireRemote("StartBattle", "infinite_room", payload)
-							started = waitTowerStart("AutoHardcoreTower", seqBefore, 3.0)
-						end
-						if started then
-							waitTowerEnd("AutoHardcoreTower", 180)
-							task.wait(0.8)
+						if Window._towerTargetApplies("hardcore") and startFloor > Window._towerStopFloor() then
+							pauseInfinityCastle("hardcore")
+							HardcoreTowerLbl:UpdateName("Hardcore: Paused at Floor " .. tostring(Window._towerStopFloor()))
+							task.wait(1.0)
+						elseif HardcoreTowerPaused then
+							task.wait(1.0)
 						else
-							HardcoreTowerLbl:UpdateName("Hardcore: ⚠ Could not start (retrying)")
-							task.wait(2.0)
+							local seqBefore = tonumber(Window._towerSeq) or 0
+							local battleSeqBefore = BattleSeq
+							local function waitStart()
+								local t0 = os.clock()
+								while Flags.AutoHardcoreTower and Window._alive and (os.clock() - t0) < 3.0 do
+									if Window._inTowerBattle or Window._inMainBattle or BattleSeq ~= battleSeqBefore or (tonumber(Window._towerSeq) or 0) ~= seqBefore then return true end
+									task.wait(0.1)
+								end
+								return false
+							end
+							fireRemote("StartBattle", "infinite_room", payload)
+							local started = waitStart()
+							if not started and Flags.AutoHardcoreTower and not HardcoreTowerPaused then
+								fireRemote("OpenHardcoreTower")
+								task.wait(0.2)
+								teleportNearNpc("HardcoreTower", 1.2)
+								task.wait(0.25)
+								fireRemote("StartBattle", "infinite_room", payload)
+								started = waitStart()
+							end
+							if started then
+								local seenBattle = false
+								local tEnd = os.clock()
+								task.wait(0.35)
+								while Flags.AutoHardcoreTower and Window._alive and (os.clock() - tEnd) < 180 do
+									local inB = Window._inTowerBattle or Window._inMainBattle
+									if inB then seenBattle = true end
+									if not HardcoreTowerPaused and Window._towerFloorAtTarget("hardcore") then
+										pauseInfinityCastle("hardcore")
+										HardcoreTowerLbl:UpdateName("Hardcore: Paused at Floor " .. tostring(Window._towerStopFloor()))
+									end
+									if seenBattle and not inB then break end
+									if not Flags.AutoHardcoreTower then break end
+									task.wait(0.25)
+								end
+								task.wait(0.8)
+							else
+								HardcoreTowerLbl:UpdateName("Hardcore: ⚠ Could not start (retrying)")
+								task.wait(2.0)
+							end
 						end
 					end
 				end
@@ -4891,6 +5140,7 @@ do
 		Default = false,
 		Callback = function(on)
 			Flags.AutoHeavensTower = on
+			HeavensTowerPaused = false
 			if not on then
 				HeavensTowerLbl:UpdateName("Heavens Tower: Stopped")
 				return
@@ -4899,6 +5149,9 @@ do
 			task.spawn(function()
 				while Flags.AutoHeavensTower and Window._alive do
 					if getHigherPriorityBlocker("Heavens Tower") then
+						HeavensTowerLbl:UpdateName("Heavens: Paused")
+						task.wait(1.0)
+					elseif HeavensTowerPaused then
 						HeavensTowerLbl:UpdateName("Heavens: Paused")
 						task.wait(1.0)
 					else
@@ -4917,23 +5170,53 @@ do
 							payload = { tower = "heavens", milestone = startFloor, slot = 1 }
 							HeavensTowerLbl:UpdateName(string.format("Heavens: Start F%s (cleared %s)", tostring(startFloor), tostring(progress)))
 						end
-						local seqBefore = tonumber(Window._towerSeq) or 0
-						fireRemote("StartBattle", "infinite_room", payload)
-						local started = waitTowerStart("AutoHeavensTower", seqBefore, 3.0)
-						if not started and Flags.AutoHeavensTower then
-							fireRemote("OpenHeavensTower")
-							task.wait(0.2)
-							teleportNearNpc("HeavensTower", 1.2)
-							task.wait(0.25)
-							fireRemote("StartBattle", "infinite_room", payload)
-							started = waitTowerStart("AutoHeavensTower", seqBefore, 3.0)
-						end
-						if started then
-							waitTowerEnd("AutoHeavensTower", 180)
-							task.wait(0.8)
+						if Window._towerTargetApplies("heavens") and startFloor > Window._towerStopFloor() then
+							pauseInfinityCastle("heavens")
+							HeavensTowerLbl:UpdateName("Heavens: Paused at Floor " .. tostring(Window._towerStopFloor()))
+							task.wait(1.0)
+						elseif HeavensTowerPaused then
+							task.wait(1.0)
 						else
-							HeavensTowerLbl:UpdateName("Heavens: ⚠ Could not start (retrying)")
-							task.wait(2.0)
+							local seqBefore = tonumber(Window._towerSeq) or 0
+							local battleSeqBefore = BattleSeq
+							local function waitStart()
+								local t0 = os.clock()
+								while Flags.AutoHeavensTower and Window._alive and (os.clock() - t0) < 3.0 do
+									if Window._inTowerBattle or Window._inMainBattle or BattleSeq ~= battleSeqBefore or (tonumber(Window._towerSeq) or 0) ~= seqBefore then return true end
+									task.wait(0.1)
+								end
+								return false
+							end
+							fireRemote("StartBattle", "infinite_room", payload)
+							local started = waitStart()
+							if not started and Flags.AutoHeavensTower and not HeavensTowerPaused then
+								fireRemote("OpenHeavensTower")
+								task.wait(0.2)
+								teleportNearNpc("HeavensTower", 1.2)
+								task.wait(0.25)
+								fireRemote("StartBattle", "infinite_room", payload)
+								started = waitStart()
+							end
+							if started then
+								local seenBattle = false
+								local tEnd = os.clock()
+								task.wait(0.35)
+								while Flags.AutoHeavensTower and Window._alive and (os.clock() - tEnd) < 180 do
+									local inB = Window._inTowerBattle or Window._inMainBattle
+									if inB then seenBattle = true end
+									if not HeavensTowerPaused and Window._towerFloorAtTarget("heavens") then
+										pauseInfinityCastle("heavens")
+										HeavensTowerLbl:UpdateName("Heavens: Paused at Floor " .. tostring(Window._towerStopFloor()))
+									end
+									if seenBattle and not inB then break end
+									if not Flags.AutoHeavensTower then break end
+									task.wait(0.25)
+								end
+								task.wait(0.8)
+							else
+								HeavensTowerLbl:UpdateName("Heavens: ⚠ Could not start (retrying)")
+								task.wait(2.0)
+							end
 						end
 					end
 				end
@@ -5746,6 +6029,14 @@ ToggleRefs.RaidScaled = RaidSetupSec:Toggle({
 })
 
 WorldBossSec:Header({ Name = "World Boss" })
+local WbQuestClaimAt = {}
+local function claimWorldBossQuest(id)
+	if type(id) ~= "string" or id == "" then return end
+	local now = os.clock()
+	if WbQuestClaimAt[id] and (now - WbQuestClaimAt[id]) < 8.0 then return end
+	WbQuestClaimAt[id] = now
+	fireRemote("WorldBossAction", "claim", id)
+end
 local function claimWorldBossQuests()
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	local wbg = pg and pg:FindFirstChild("WorldBossGui")
@@ -5757,7 +6048,7 @@ local function claimWorldBossQuests()
 				card = card.Parent
 			end
 			if card and card.Name and card.Name ~= "" then
-				fireRemote("WorldBossAction", "claim", card.Name)
+				claimWorldBossQuest(card.Name)
 			end
 		end
 	end
@@ -5772,7 +6063,7 @@ do
 				for _, v in pairs(t) do
 					if type(v) == "table" then
 						if v.id and v.complete == true and not v.claimed then
-							fireRemote("WorldBossAction", "claim", v.id)
+							claimWorldBossQuest(v.id)
 						else
 							scanTbl(v)
 						end
@@ -5838,11 +6129,16 @@ ToggleRefs.AutoWorldBoss = WorldBossSec:Toggle({
 					else
 						local seqBefore = BattleSeq
 						fireRemote("WorldBossAction", "fight")
-						waitBattleFinish("AutoWorldBoss", seqBefore, 60)
+						local started = waitBattleFinish("AutoWorldBoss", seqBefore, 60)
 						if Flags.AutoClaimWBQuests then
 							claimWorldBossQuests()
 						end
-						task.wait(1.0)
+						if started then
+							task.wait(1.0)
+						else
+							-- Fight failed/rejected (inFight / cooldown): back off 6-8s instead of hammering
+							task.wait(7.0)
+						end
 					end
 				end
 			end
@@ -7303,204 +7599,608 @@ local PRight = PotionsTab:Section({ Side = "Right" })
 QLeft:Header({ Name = "Quests & Rewards" })
 local OpStatus = QLeft:Label({ Text = "Ready" })
 
--- Clean Daily & Weekly Quests Card (kid-friendly + red warnings)
+-- ==================== Trials (Pet Slot 2) ====================
 do
-	local DWSec = QuestsTab:Section({ Side = "Left" })
-	DWSec:Header({ Name = "Daily & Weekly Quests" })
-	local DWListLbl = DWSec:Label({ Text = "Loading quests..." })
-	local DWWarnLbl = DWSec:Label({ Text = "" })
+	(function()
+		local TrialSec = QuestsTab:Section({ Side = "Left" })
+		TrialSec:Header({ Name = "Trials (Pet Slot 2)" })
+		local trialState = nil
+		local trialConfirmId = nil
 
-	local dailyCache, weeklyCache = nil, nil
-	local function niceQuestName(t)
-		local s = tostring(t or "quest"):gsub("_", " ")
-		return (s:gsub("(%a)([%w_']*)", function(a, b) return a:upper() .. b end))
-	end
-	local function renderDW()
-		local lines = {}
-		local warns = {}
-		local function addList(tag, list)
-			if type(list) ~= "table" then return end
-			for _, q in ipairs(list) do
-				if type(q) == "table" then
-					local cur = tonumber(q.progress) or 0
-					local tgt = tonumber(q.target) or 1
-					local nm = niceQuestName(q.type)
-					if q.claimed then
-						table.insert(lines, string.format("• [%s] %s: Done ✓", tag, nm))
-					elseif cur >= tgt then
-						table.insert(lines, string.format("• [%s] %s: READY! (%d/%d)", tag, nm, cur, tgt))
-					else
-						table.insert(lines, string.format("• [%s] %s: %d / %d", tag, nm, cur, tgt))
-						local need = tgt - cur
-						local tl = tostring(q.type or ""):lower()
-						if tl:find("card") then
-							table.insert(warns, string.format("⚠ %s: Need %d more card(s) — open packs/rolls!", nm, need))
-						elseif tl:find("roll") then
-							table.insert(warns, string.format("⚠ %s: Need %d more rolls!", nm, need))
-						elseif tl:find("fish") then
-							table.insert(warns, string.format("⚠ %s: Need %d more casts — turn on Auto Fishing!", nm, need))
-						elseif tl:find("floor") then
-							table.insert(warns, string.format("⚠ %s: Need %d more floors — run Infinity Castle!", nm, need))
-						elseif tl:find("complete") then
-							table.insert(warns, string.format("⚠ Finish %d more %s quest(s)!", need, tag))
-						else
-							table.insert(warns, string.format("⚠ %s: Need %d more!", nm, need))
+		local function compactNum(n)
+			n = tonumber(n) or 0
+			if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
+			if n >= 10000 then return string.format("%.1fK", n / 1000) end
+			return tostring(math.floor(n))
+		end
+
+		local TrialStatusLbl = TrialSec:Label({ Text = "Trials: waiting for sync..." })
+		local TrialDetailLbl = TrialSec:Label({ Text = "" })
+
+		local function grabTrialStateFromGame()
+			local ts = getRemote("TrialSync")
+			if not (ts and getconnections and debug and debug.getupvalues) then return nil end
+			local okC, conns = pcall(getconnections, ts.OnClientEvent)
+			if not okC or type(conns) ~= "table" then return nil end
+			for _, c in ipairs(conns) do
+				if c and c.Function then
+					local okU, uvs = pcall(debug.getupvalues, c.Function)
+					if okU and type(uvs) == "table" then
+						for _, v in pairs(uvs) do
+							if type(v) == "table" and type(rawget(v, "lines")) == "table" and rawget(v, "clears") ~= nil then
+								return v
+							end
 						end
 					end
 				end
 			end
+			return nil
 		end
-		addList("Daily", dailyCache)
-		addList("Weekly", weeklyCache)
-		if #lines == 0 then
-			DWListLbl:UpdateName("No quests loaded yet. Press refresh or toggle ON.", Color3.fromRGB(220, 238, 255))
-		else
-			DWListLbl:UpdateName(table.concat(lines, "\n"), Color3.fromRGB(220, 238, 255))
-		end
-		if #warns > 0 then
-			DWWarnLbl:UpdateName(table.concat(warns, "\n"), Color3.fromRGB(248, 113, 113))
-		else
-			DWWarnLbl:UpdateName("All quests done! ✓", Color3.fromRGB(74, 222, 128))
-		end
-	end
 
-	local rSQ = getRemote("SyncQuests")
-	if rSQ and rSQ:IsA("RemoteEvent") then
-		table.insert(Connections, rSQ.OnClientEvent:Connect(function(d)
-			if type(d) == "table" and type(d.list) == "table" then
-				dailyCache = d.list
-				renderDW()
-			end
-		end))
-	end
-	local rSPQ = getRemote("SyncPeriodicQuests")
-	if rSPQ and rSPQ:IsA("RemoteEvent") then
-		table.insert(Connections, rSPQ.OnClientEvent:Connect(function(_, d)
-			if type(d) == "table" and type(d.list) == "table" then
-				weeklyCache = d.list
-				renderDW()
-			end
-		end))
-	end
-	task.delay(1.8, function()
-		fireRemote("RequestQuests")
-		fireRemote("RequestPeriodicQuests")
-	end)
-
-	ToggleRefs.AutoDailyWeekly = DWSec:Toggle({
-		Name = "Auto Daily & Weekly Quests",
-		Default = Flags.AutoDailyWeekly,
-		Callback = function(on)
-			Flags.AutoDailyWeekly = on
-			if not on then return end
-			task.spawn(function()
-				while Flags.AutoDailyWeekly do
-					fireRemote("RequestQuests")
-					fireRemote("RequestPeriodicQuests")
-					task.wait(0.8)
-					if type(dailyCache) == "table" then
-						for _, q in ipairs(dailyCache) do
-							if type(q) == "table" and not q.claimed and (tonumber(q.progress) or 0) >= (tonumber(q.target) or 1) then
-								fireRemote("ClaimQuest")
-								break
-							end
-						end
+		local renderTrial
+		renderTrial = function()
+			local unlocked = LocalPlayer:GetAttribute("TrialsUnlocked") == true
+			local st = trialState
+			local clears = (type(st) == "table" and tonumber(st.clears)) or 0
+			local keys = (type(st) == "table" and tonumber(st.keys)) or 0
+			local rewardTxt = "3 clears: rz_echidna (Witch of Greed) + 1 Pet Slot"
+			if type(st) == "table" and type(st.milestones) == "table" then
+				for _, m in ipairs(st.milestones) do
+					if type(m) == "table" and tonumber(m.clears) == 3 and type(m.rewards) == "string" and m.rewards ~= "" then
+						rewardTxt = "3 clears: " .. m.rewards
 					end
-					if type(weeklyCache) == "table" then
-						for _, q in ipairs(weeklyCache) do
-							if type(q) == "table" and not q.claimed and (tonumber(q.progress) or 0) >= (tonumber(q.target) or 1) then
-								fireRemote("ClaimPeriodicQuest")
-								break
-							end
-						end
-					end
-					task.wait(15)
 				end
-			end)
-		end,
-	})
+			end
+			local lines = type(st) == "table" and st.lines or nil
+			local goal = nil
+			if type(lines) == "table" then
+				for _, l in ipairs(lines) do
+					if type(l) == "table" and not l.completed and l.ready == true and not l.final then goal = l; break end
+				end
+				if not goal then
+					for _, l in ipairs(lines) do
+						if type(l) == "table" and not l.completed and l.final == true then goal = l; break end
+					end
+				end
+				if not goal then
+					for _, l in ipairs(lines) do
+						if type(l) == "table" and not l.completed then goal = l; break end
+					end
+				end
+			end
+			local summary = string.format("Trials: %s | Clears: %d/3 | Keys: %d | Auto: %s", unlocked and "Unlocked ✓" or "Locked", clears, keys, Flags.AutoTrials and "ON" or "OFF")
+			if clears >= 3 then
+				summary = summary .. "\n✓ 3 clears complete! Pet Slot +1 & rz_echidna unlocked"
+			else
+				summary = summary .. "\nReward: " .. rewardTxt
+			end
+			if type(st) ~= "table" then
+				TrialStatusLbl:UpdateName(summary .. "\nWaiting for TrialSync...", Color3.fromRGB(190, 220, 255))
+				TrialDetailLbl:UpdateName("")
+				return
+			end
+			if not goal then
+				TrialStatusLbl:UpdateName(summary .. "\nAll trials cleared ✓", Color3.fromRGB(125, 255, 160))
+				TrialDetailLbl:UpdateName("")
+				return
+			end
+			local partTxt
+			if goal.final then
+				partTxt = "Final Boss"
+				if keys > 0 then partTxt = partTxt .. " — READY (Auto fights with 1 Trial Key)"
+				else partTxt = partTxt .. " — needs 1 Trial Key (manual/claim daily)" end
+			else
+				partTxt = string.format("%s (Part %s/4)", tostring(goal.partName or "Part"), tostring(goal.partIndex or 1))
+				if goal.ready == true then partTxt = partTxt .. " — READY (Auto claim)" end
+			end
+			local dailyTxt = ""
+			if type(goal.daily) == "table" then
+				if goal.daily.claimed == true then dailyTxt = " | Daily: claimed ✓"
+				elseif goal.daily.ready == true then dailyTxt = " | Daily: READY (Auto claim)"
+				else dailyTxt = " | Daily: in progress" end
+			end
+			TrialStatusLbl:UpdateName(summary .. "\nGoal: " .. tostring(goal.name or goal.id) .. " — " .. partTxt .. dailyTxt, Color3.fromRGB(190, 220, 255))
+			local details, manual = {}, {}
+			for i, o in ipairs(goal.objectives or {}) do
+				if type(o) == "table" then
+					local p, c = tonumber(o.progress) or 0, tonumber(o.count) or 0
+					local txt = tostring(o.text or ("Objective " .. i))
+					table.insert(details, string.format("%s %s (%s/%s)", o.done == true and "✓" or "•", txt, compactNum(p), compactNum(c)))
+					if o.done ~= true then table.insert(manual, "• " .. txt) end
+				end
+			end
+			if #manual > 0 then
+				table.insert(details, "Manual needed (" .. tostring(#manual) .. "):")
+				for i = 1, math.min(#manual, 4) do table.insert(details, manual[i]) end
+			elseif goal.final and keys <= 0 then
+				table.insert(details, "Manual needed: get 1 Trial Key (claim daily Trial quests or clear previous trial parts).")
+			elseif goal.ready == true or goal.final == true then
+				table.insert(details, "Auto Trials will handle the next action when ON.")
+			end
+			if trialConfirmId ~= nil then
+				table.insert(details, "Confirmation pending — Auto Trials confirms it when ON.")
+			end
+			TrialDetailLbl:UpdateName(table.concat(details, "\n"), Color3.fromRGB(220, 238, 255))
+		end
+
+		local lastTrialRequestAt = 0
+		local function requestTrials(force)
+			if not force and (os.clock() - lastTrialRequestAt) < 10.0 then return end
+			lastTrialRequestAt = os.clock()
+			fireRemote("TrialAction", "request")
+		end
+
+		local rTrialSync = getRemote("TrialSync")
+		if rTrialSync and rTrialSync:IsA("RemoteEvent") then
+			table.insert(Connections, rTrialSync.OnClientEvent:Connect(function(data, showUI, extra)
+				if type(data) == "table" then
+					trialState = data
+					if type(extra) == "table" and extra.confirm ~= nil then
+						trialConfirmId = extra.confirm
+					elseif data.chest then
+						trialConfirmId = nil
+					end
+					renderTrial()
+				end
+			end))
+		end
+
+		ToggleRefs.AutoTrials = TrialSec:Toggle({
+			Name = "Auto Trials",
+			Default = Flags.AutoTrials == true,
+			Callback = function(on)
+				Flags.AutoTrials = on
+				saveConfig()
+				renderTrial()
+				if not on then return end
+				task.spawn(function()
+					requestTrials(true)
+					task.wait(0.45)
+					if not Flags.AutoTrials then renderTrial(); return end
+					local lastActionKey, lastActionAt = nil, 0
+					local pendingAt, lastConfirmAt = 0, 0
+					while Flags.AutoTrials and Window._alive do
+						if not Flags.AutoTrials then break end
+						requestTrials(false)
+						local gs = grabTrialStateFromGame()
+						if gs and gs ~= trialState then trialState = gs end
+						local st = trialState
+						if type(st) == "table" then
+							local busyBattle = InBattle or Window._inMainBattle or Window._inTowerBattle
+							if busyBattle then
+								TrialStatusLbl:UpdateName("Trials: waiting for current battle to finish...", Color3.fromRGB(253, 186, 116))
+								task.wait(0.8)
+							else
+								local acted = false
+								if trialConfirmId ~= nil and Flags.AutoTrials then
+									if (os.clock() - lastConfirmAt) > 1.5 then
+										local cid = trialConfirmId
+										trialConfirmId = nil
+										lastConfirmAt = os.clock()
+										if Flags.AutoTrials then
+											TrialStatusLbl:UpdateName("Trials: Confirming...", Color3.fromRGB(125, 211, 252))
+											fireRemote("TrialAction", "confirm", cid)
+										end
+										acted = true
+										task.wait(0.55)
+										if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
+									end
+								end
+								if not acted and Flags.AutoTrials and st.chest then
+									if Flags.AutoTrials then
+										TrialStatusLbl:UpdateName("Trials: Opening trial chest...", Color3.fromRGB(125, 211, 252))
+										fireRemote("TrialAction", "openChest")
+									end
+									acted = true
+									task.wait(0.55)
+									if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
+								end
+								if not acted and Flags.AutoTrials then
+									for _, line in ipairs(st.lines or {}) do
+										if not Flags.AutoTrials then break end
+										if type(line) == "table" and not line.completed and not line.final and line.ready == true then
+											local key = "claim|" .. tostring(line.id) .. "|" .. tostring(line.partIndex)
+											if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.0 then
+												lastActionKey, lastActionAt = key, os.clock()
+												TrialStatusLbl:UpdateName("Trials: Claiming " .. tostring(line.name) .. " part...", Color3.fromRGB(125, 211, 252))
+												if Flags.AutoTrials then fireRemote("TrialAction", "claim", line.id) end
+												acted = true
+												task.wait(0.45)
+												if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
+											end
+											break
+										end
+									end
+								end
+								if not acted and Flags.AutoTrials then
+									for _, line in ipairs(st.lines or {}) do
+										if not Flags.AutoTrials then break end
+										local dl = type(line) == "table" and line.daily or nil
+										if type(dl) == "table" and dl.ready == true and dl.claimed ~= true and dl.blocked ~= true then
+											local key = "daily|" .. tostring(line.id)
+											if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.0 then
+												lastActionKey, lastActionAt = key, os.clock()
+												TrialStatusLbl:UpdateName("Trials: Claiming daily key (" .. tostring(line.name) .. ")...", Color3.fromRGB(125, 211, 252))
+												if Flags.AutoTrials then fireRemote("TrialAction", "claimDaily", line.id) end
+												acted = true
+												task.wait(0.45)
+												if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
+											end
+											break
+										end
+									end
+								end
+								if not acted and Flags.AutoTrials then
+									local pending = LocalPlayer:GetAttribute("TrialPending")
+									if pending ~= nil and pending ~= false and pending ~= "" then
+										if (os.clock() - pendingAt) > 0.6 then
+											TrialStatusLbl:UpdateName("Trials: Engaging trial boss...", Color3.fromRGB(125, 211, 252))
+											if Flags.AutoTrials then fireRemote("TrialAction", "engage") end
+											pendingAt = os.clock()
+											acted = true
+											task.wait(0.7)
+											if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
+										end
+									elseif (tonumber(st.keys) or 0) > 0 then
+										for _, line in ipairs(st.lines or {}) do
+											if not Flags.AutoTrials then break end
+											if type(line) == "table" and not line.completed and line.final == true then
+												local key = "fight|" .. tostring(line.id)
+												if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.5 then
+													lastActionKey, lastActionAt = key, os.clock()
+													TrialStatusLbl:UpdateName("Trials: Starting " .. tostring(line.name) .. " boss...", Color3.fromRGB(125, 211, 252))
+													if Flags.AutoTrials then fireRemote("TrialAction", "fight", line.id) end
+													pendingAt = os.clock()
+													acted = true
+													task.wait(0.8)
+													if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
+												end
+												break
+											end
+										end
+									end
+								end
+							end
+						end
+						if Flags.AutoTrials then renderTrial() end
+						task.wait(0.75)
+					end
+					if not Flags.AutoTrials then renderTrial() end
+				end)
+			end,
+		})
+
+		trialState = grabTrialStateFromGame()
+		fireRemote("TrialAction", "request")
+		renderTrial()
+		task.spawn(function()
+			task.wait(0.9)
+			if not trialState then trialState = grabTrialStateFromGame() end
+			if not trialState then requestTrials(false) end
+			renderTrial()
+		end)
+	end)()
 end
 
--- Clean Christmas Quests Card (kid-friendly + red warnings)
+-- ==================== Evo Quests & Pickups (Bodrik) ====================
 do
-	local XQSec = QuestsTab:Section({ Side = "Right" })
-	XQSec:Header({ Name = "Christmas Quests" })
-	local XQListLbl = XQSec:Label({ Text = "Loading Christmas quests..." })
-	local XQWarnLbl = XQSec:Label({ Text = "" })
+	(function()
+		local EvoSec = QuestsTab:Section({ Side = "Right" })
+		EvoSec:Header({ Name = "Evo Quests (Bodrik)" })
+		local EvoStatusLbl = EvoSec:Label({ Text = "Evo: waiting for sync..." })
+		local EvoProgressLbl = EvoSec:Label({ Text = "" })
+		local EvoManualLbl = EvoSec:Label({ Text = "" })
+		local EvoRoutesLbl = EvoSec:Label({ Text = "Subaru Routes: checking..." })
+		local EvoPickupsLbl = EvoSec:Label({ Text = "Pickups: OFF" })
 
-	local function refreshChristmasQuests(autoClaim)
-		local r = getRemote("ChristmasBakeryAction")
-		if not (r and r:IsA("RemoteFunction")) then
-			XQWarnLbl:UpdateName("⚠ Christmas Bakery not found in this server.", Color3.fromRGB(248, 113, 113))
-			return
-		end
-		local okC, okS, st = pcall(function() return r:InvokeServer("state") end)
-		if not (okC and okS and type(st) == "table") then
-			XQWarnLbl:UpdateName("⚠ Could not read Christmas quests (try again).", Color3.fromRGB(248, 113, 113))
-			return
-		end
-		local lines = { string.format("Oven Level: %d  |  Queued: %d", tonumber(st.ovenLevel) or 1, tonumber(st.queued) or 0) }
-		local warns = {}
-		local quests = st.quests or {}
-		if #quests == 0 then
-			table.insert(lines, "• No active bakery quests right now.")
-		end
-		for i, q in ipairs(quests) do
-			if type(q) == "table" then
-				local p = tonumber(q.progress) or 0
-				local g = tonumber(q.goal) or 1
-				local nm = tostring(q.title or q.desc or q.type or ("Quest " .. i))
-				if p >= g then
-					table.insert(lines, string.format("• %s: READY! (%d/%d)", nm, p, g))
-					if autoClaim and q.slot then
-						invokeRemote("ChristmasBakeryAction", "quest", q.slot)
-						task.wait(0.2)
-					end
-				else
-					table.insert(lines, string.format("• %s: %d / %d", nm, p, g))
-					table.insert(warns, string.format("⚠ %s: Need %d more (bake/give cookies!)", nm, g - p))
-				end
-			end
-		end
-		if type(st.upgrade) == "table" and st.upgrade.ready == true then
-			table.insert(lines, "• Oven Upgrade: READY! ✓")
-			if autoClaim then
-				invokeRemote("ChristmasBakeryAction", "upgrade")
-			end
-		end
-		XQListLbl:UpdateName(table.concat(lines, "\n"), Color3.fromRGB(220, 238, 255))
-		if #warns > 0 then
-			XQWarnLbl:UpdateName(table.concat(warns, "\n"), Color3.fromRGB(248, 113, 113))
-		else
-			XQWarnLbl:UpdateName("Christmas quests ready! ✓", Color3.fromRGB(74, 222, 128))
-		end
-	end
+		local EVO_ROUTE_OPTIONS = { "None", "Pride IF", "Wrath IF", "Greed IF", "Gluttony IF" }
+		local evoState = nil
+		local routeInfo = nil
+		local lastEvoRequestAt = 0
 
-	task.delay(2.5, function() refreshChristmasQuests(false) end)
+		local function compactNum(n)
+			n = tonumber(n) or 0
+			if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
+			if n >= 10000 then return string.format("%.1fK", n / 1000) end
+			return tostring(math.floor(n))
+		end
 
-	ToggleRefs.AutoChristmasQuests = XQSec:Toggle({
-		Name = "Auto Christmas Quests",
-		Default = Flags.AutoChristmasQuests,
-		Callback = function(on)
-			Flags.AutoChristmasQuests = on
-			if not on then return end
-			task.spawn(function()
-				local claimedCal = false
-				while Flags.AutoChristmasQuests do
-					if not claimedCal then
-						claimedCal = true
-						for day = 1, 25 do
-							if not Flags.AutoChristmasQuests then break end
-							invokeRemote("ClaimChristmasDay", day)
-							task.wait(0.08)
+		local kindByText = {}
+		local okEQD, EvoQuestData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("EvoQuestData")) end)
+		if okEQD and type(EvoQuestData) == "table" and type(EvoQuestData.Lines) == "table" then
+			for _, line in pairs(EvoQuestData.Lines) do
+				if type(line) == "table" and type(line.steps) == "table" then
+					for _, step in ipairs(line.steps) do
+						if type(step) == "table" and type(step.objectives) == "table" then
+							for _, obj in ipairs(step.objectives) do
+								if type(obj) == "table" and type(obj.text) == "string" and obj.kind then kindByText[obj.text] = obj.kind end
+							end
 						end
 					end
-					refreshChristmasQuests(true)
-					task.wait(8)
 				end
-			end)
-		end,
-	})
+			end
+		end
+
+		local function grabEvoStateFromGame()
+			local evs = getRemote("EvoQuestSync")
+			if not (evs and getconnections and debug and debug.getupvalues) then return nil end
+			local okC, conns = pcall(getconnections, evs.OnClientEvent)
+			if not okC or type(conns) ~= "table" then return nil end
+			for _, c in ipairs(conns) do
+				if c and c.Function then
+					local okU, uvs = pcall(debug.getupvalues, c.Function)
+					if okU and type(uvs) == "table" then
+						for _, v in pairs(uvs) do
+							if type(v) == "table" and (rawget(v, "active") ~= nil or rawget(v, "lines") ~= nil) then
+								return v
+							end
+						end
+					end
+				end
+			end
+			return nil
+		end
+
+		local function evoRouteLine()
+			if type(routeInfo) == "table" and type(routeInfo.routes) == "table" then
+				local parts = {}
+				for _, k in ipairs({ "pride", "wrath", "greed", "gluttony" }) do
+					local r = routeInfo.routes[k]
+					local nm = string.upper(string.sub(k, 1, 1)) .. string.sub(k, 2)
+					table.insert(parts, nm .. ": " .. ((type(r) == "table" and r.done == true) and "Done" or "Locked"))
+				end
+				return "Subaru Routes: " .. table.concat(parts, " | ") .. " | Form: " .. tostring(routeInfo.form or "none")
+			end
+			local hint = nil
+			if type(evoState) == "table" and type(evoState.lines) == "table" then
+				for _, l in ipairs(evoState.lines) do
+					if type(l) == "table" and l.id == "subaru" and type(l.startHint) == "string" then hint = l.startHint end
+				end
+			end
+			return "Subaru Routes: " .. tostring(hint or "not started")
+		end
+
+		local renderEvo
+		renderEvo = function()
+			local st = evoState
+			local act = (type(st) == "table") and st.active or nil
+			if type(act) == "table" then
+				local lineId = LocalPlayer:GetAttribute("EvoActive")
+				if type(lineId) ~= "string" or lineId == "" then lineId = tostring(act.id or act.line or act.name or "?") end
+				local step = tonumber(act.stepIndex) or 0
+				local total = tonumber(act.steps) or 0
+				local readyTag = act.ready == true and "  |  READY ✓" or ""
+				EvoStatusLbl:UpdateName(string.format("Evo: %s - Step %s/%s: %s%s", tostring(lineId), tostring(step), tostring(total), tostring(act.stepName or "?"), readyTag), Color3.fromRGB(125, 211, 252))
+				local olines, manual = {}, {}
+				for i, o in ipairs(act.objectives or {}) do
+					if type(o) == "table" then
+						local p, c = tonumber(o.progress) or 0, tonumber(o.count) or 0
+						local txt = tostring(o.text or ("Objective " .. i))
+						table.insert(olines, string.format("%s %s  (%s/%s)", o.done == true and "✓" or "•", txt, compactNum(p), compactNum(c)))
+						if o.done ~= true then
+							local kind = kindByText[txt]
+							local low = string.lower(txt)
+							if kind == "item" and (string.find(low, "six eyes", 1, true) or string.find(low, "reid", 1, true) or string.find(low, "wind spirit", 1, true)) then
+								table.insert(manual, "[Auto Pickup] " .. string.sub(txt, 1, 74))
+							else
+								local tag = kind and ("[" .. kind .. "] ") or ""
+								table.insert(manual, tag .. string.sub(txt, 1, 78))
+							end
+						end
+					end
+				end
+				if #olines == 0 then olines = { "• No objectives listed." } end
+				EvoProgressLbl:UpdateName(table.concat(olines, "\n"), Color3.fromRGB(220, 238, 255))
+				if #manual > 0 then
+					EvoManualLbl:UpdateName("Manual needed:\n" .. table.concat(manual, "\n"), Color3.fromRGB(253, 186, 116))
+				else
+					EvoManualLbl:UpdateName("All objectives done ✓", Color3.fromRGB(74, 222, 128))
+				end
+				EvoRoutesLbl:UpdateName(evoRouteLine(), Color3.fromRGB(190, 220, 255))
+			else
+				EvoStatusLbl:UpdateName("Evo: No active quest", Color3.fromRGB(190, 220, 255))
+				local info = {}
+				if type(st) == "table" and type(st.lines) == "table" then
+					for _, l in ipairs(st.lines) do
+						if type(l) == "table" then
+							local nm = tostring(l.name or l.id or "?")
+							if l.completed == true then
+								table.insert(info, "✓ " .. nm .. " (Completed)")
+							elseif (tonumber(l.scrollsOwned) or 0) > 0 then
+								table.insert(info, "• " .. nm .. " — " .. tostring(l.scrollName or l.scroll or "Scroll") .. " x" .. tostring(l.scrollsOwned) .. " (use in Inventory)")
+							end
+						end
+					end
+				end
+				EvoProgressLbl:UpdateName(#info > 0 and table.concat(info, "\n") or "No scrolls owned. Scrolls drop from portal bosses (10%, 20% Nightmare).", Color3.fromRGB(220, 238, 255))
+				EvoManualLbl:UpdateName("Manual: use an Evo Scroll in Inventory to start a questline.", Color3.fromRGB(253, 186, 116))
+				EvoRoutesLbl:UpdateName(evoRouteLine(), Color3.fromRGB(190, 220, 255))
+			end
+		end
+
+		local function requestEvo(force)
+			if not force and (os.clock() - lastEvoRequestAt) < 8.0 then return end
+			lastEvoRequestAt = os.clock()
+			fireRemote("EvoQuestAction", "request")
+		end
+
+		local rEvoSync = getRemote("EvoQuestSync")
+		if rEvoSync and rEvoSync:IsA("RemoteEvent") then
+			table.insert(Connections, rEvoSync.OnClientEvent:Connect(function(data)
+				if type(data) == "table" then
+					evoState = data
+					renderEvo()
+				end
+			end))
+		end
+
+		ToggleRefs.AutoEvoQuests = EvoSec:Toggle({
+			Name = "Auto Evo Quests",
+			Default = Flags.AutoEvoQuests == true,
+			Callback = function(on)
+				Flags.AutoEvoQuests = on
+				saveConfig()
+				if not on then
+					renderEvo()
+					return
+				end
+				task.spawn(function()
+					requestEvo(true)
+					task.wait(0.35)
+					if not Flags.AutoEvoQuests then renderEvo(); return end
+					evoState = grabEvoStateFromGame() or evoState
+					renderEvo()
+					local claimedKey, lastClaimAt = nil, 0
+					while Flags.AutoEvoQuests and Window._alive do
+						requestEvo(false)
+						local gs = grabEvoStateFromGame()
+						if gs then evoState = gs end
+						local act = type(evoState) == "table" and evoState.active or nil
+						if type(act) == "table" and act.ready == true then
+							local key = tostring(act.name or "") .. "|" .. tostring(act.stepIndex or "") .. "|" .. tostring(act.stepName or "")
+							if Flags.AutoEvoQuests and (claimedKey ~= key or (os.clock() - lastClaimAt) > 2.0) then
+								EvoStatusLbl:UpdateName("Evo: Claiming step...", Color3.fromRGB(125, 211, 252))
+								fireRemote("EvoQuestAction", "claim")
+								claimedKey, lastClaimAt = key, os.clock()
+								task.wait(0.45)
+								if Flags.AutoEvoQuests then
+									requestEvo(false)
+									task.wait(0.2)
+									if not Flags.AutoEvoQuests then renderEvo(); return end
+									evoState = grabEvoStateFromGame() or evoState
+								end
+							end
+						else
+							claimedKey = nil
+						end
+						if Flags.AutoEvoQuests then renderEvo() end
+						task.wait(0.6)
+					end
+					if not Flags.AutoEvoQuests then renderEvo() end
+				end)
+			end,
+		})
+
+		local function findPickupPrompts()
+			local out = {}
+			for _, folderName in ipairs({ "EvoPickupSpots", "SixEyesSpots" }) do
+				local folder = workspace:FindFirstChild(folderName)
+				if folder then
+					for _, child in ipairs(folder:GetChildren()) do
+						local prompt = child:FindFirstChildWhichIsA("ProximityPrompt", true)
+						if prompt and prompt.Enabled then
+							local base = prompt.Parent or child
+							local pos = nil
+							if base:IsA("BasePart") then pos = base.Position
+							elseif base:IsA("Model") then pos = base:GetPivot().Position
+							elseif child:IsA("BasePart") then pos = child.Position
+							elseif child:IsA("Model") then pos = child:GetPivot().Position
+							end
+							if pos then table.insert(out, { name = child.Name, prompt = prompt, pos = pos }) end
+						end
+					end
+				end
+			end
+			return out
+		end
+
+		ToggleRefs.AutoEvoPickups = EvoSec:Toggle({
+			Name = "Auto Evo Pickups",
+			Default = Flags.AutoEvoPickups == true,
+			Callback = function(on)
+				Flags.AutoEvoPickups = on
+				saveConfig()
+				if not on then
+					EvoPickupsLbl:UpdateName("Pickups: OFF", Color3.fromRGB(190, 220, 255))
+					return
+				end
+				task.spawn(function()
+					while Flags.AutoEvoPickups and Window._alive do
+						if InBattle or Window._inMainBattle or Window._inTowerBattle then
+							EvoPickupsLbl:UpdateName("Pickups: paused (in battle)", Color3.fromRGB(253, 186, 116))
+							task.wait(0.7)
+						else
+							local prompts = findPickupPrompts()
+							if #prompts == 0 then
+								EvoPickupsLbl:UpdateName("Pickups: waiting for Six Eyes / Reid's Book / Wind Spirit...", Color3.fromRGB(190, 220, 255))
+								task.wait(1.0)
+							else
+								for _, p in ipairs(prompts) do
+									if not Flags.AutoEvoPickups or not Window._alive then break end
+									if p.prompt and p.prompt.Enabled then
+										EvoPickupsLbl:UpdateName("Pickups: approaching " .. tostring(p.name) .. "...", Color3.fromRGB(125, 211, 252))
+										local char = LocalPlayer.Character
+										local hrp = char and char:FindFirstChild("HumanoidRootPart")
+										if hrp then
+											local target = CFrame.new(p.pos + Vector3.new(0, 3, 0))
+											if Window._streamedCFrame then pcall(Window._streamedCFrame, hrp, target, 1.0, 40)
+											else pcall(function() hrp.CFrame = target end) end
+											task.wait(0.45)
+											if Flags.AutoEvoPickups and p.prompt.Enabled then
+												local okT = false
+												if type(fireproximityprompt) == "function" then
+													okT = pcall(fireproximityprompt, p.prompt)
+												else
+													okT = pcall(function()
+														p.prompt.HoldDuration = 0
+														p.prompt:InputHoldBegin()
+														task.wait(0.05)
+														p.prompt:InputHoldEnd()
+													end)
+												end
+												EvoPickupsLbl:UpdateName(okT and ("Pickups: triggered " .. tostring(p.name)) or ("Pickups: found " .. tostring(p.name)), Color3.fromRGB(125, 211, 252))
+												task.wait(0.8)
+												if not Flags.AutoEvoPickups then break end
+											end
+										end
+									end
+								end
+								if Flags.AutoEvoPickups then task.wait(0.6) end
+							end
+						end
+					end
+					EvoPickupsLbl:UpdateName("Pickups: OFF", Color3.fromRGB(190, 220, 255))
+				end)
+			end,
+		})
+
+		local savedRoute = SavedSelections.evoSubaruRoute
+		local routeDefIdx = table.find(EVO_ROUTE_OPTIONS, savedRoute) or 1
+		EvoSec:Dropdown({
+			Name = "Subaru IF Route",
+			Options = EVO_ROUTE_OPTIONS,
+			Default = routeDefIdx,
+			Callback = function(v)
+				SavedSelections.evoSubaruRoute = v
+				saveConfig()
+				local key = v == "Pride IF" and "pride" or v == "Wrath IF" and "wrath" or v == "Greed IF" and "greed" or v == "Gluttony IF" and "gluttony" or nil
+				if not key then return end
+				task.spawn(function()
+					local okG, a, st = invokeRemote("SubaruRoute", "get")
+					if okG and type(st) == "table" then routeInfo = st end
+					local done = type(routeInfo) == "table" and type(routeInfo.routes) == "table" and type(routeInfo.routes[key]) == "table" and routeInfo.routes[key].done == true
+					local okA, res, msg = invokeRemote("SubaruRoute", done and "form" or "choose", key)
+					if okA then
+						EvoRoutesLbl:UpdateName("Subaru Routes: " .. (type(msg) == "string" and msg or ((done and "Form set: " or "Route chosen: ") .. v)), Color3.fromRGB(190, 220, 255))
+					else
+						EvoRoutesLbl:UpdateName("Subaru Routes: SubaruRoute remote did not respond.", Color3.fromRGB(253, 186, 116))
+					end
+				end)
+			end,
+		})
+
+		-- Initial state: read what the game already has (EvoQuestSync may not resend on request), and listen for updates
+		evoState = grabEvoStateFromGame()
+		renderEvo()
+		requestEvo(true)
+		task.spawn(function()
+			task.wait(0.8)
+			if not evoState then evoState = grabEvoStateFromGame() end
+			renderEvo()
+			local okG, a, st = invokeRemote("SubaruRoute", "get")
+			if okG and type(st) == "table" then routeInfo = st; renderEvo() end
+		end)
+	end)()
 end
 
 ToggleRefs.AutoClaimLoop = QLeft:Toggle({
@@ -7901,12 +8601,20 @@ ToggleRefs.AutoOpenGifts = PRight:Toggle({
 		if not on then return end
 		task.spawn(function()
 			fireRemote("RequestItemSync")
+			local lastItemSyncAt = os.clock()
 			task.wait(0.25)
 			while Flags.AutoOpenGifts do
 				local cnt = tonumber(OwnedItemsCache.christmas_gift) or 0
 				if cnt > 0 then
-					fireRemote("WorldBossAction", "openGift", math.clamp(cnt, 1, 10))
-					task.wait(0.45)
+					local batch = math.clamp(cnt, 1, 10)
+					OwnedItemsCache.christmas_gift = math.max(0, cnt - batch)
+					fireRemote("WorldBossAction", "openGift", batch)
+					task.wait(1.75)
+					if (os.clock() - lastItemSyncAt) >= 5.0 then
+						lastItemSyncAt = os.clock()
+						local remain = tonumber(OwnedItemsCache.christmas_gift) or 0
+						if remain > 0 then fireRemote("RequestItemSync") end
+					end
 				else
 					task.wait(2.5)
 				end
@@ -7914,7 +8622,94 @@ ToggleRefs.AutoOpenGifts = PRight:Toggle({
 		end)
 	end,
 })
-ToggleRefs.AutoFuseAll = PRight:Toggle({ Name = "Auto Fuse All Cards", Default = false, Callback = function(on) Flags.AutoFuseAll = on; if on then task.spawn(function() while Flags.AutoFuseAll do fireRemote("FuseCards", "all", nil); task.wait(5) end end) end end })
+do
+	local FuseStatusLbl = PRight:Label({ Text = "Fuse: Idle" })
+	local lastFuseResultAt = 0
+
+	local function getFuseableCount()
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		local fg = pg and pg:FindFirstChild("FuseGui")
+		local ff = fg and fg:FindFirstChild("FuseFrame")
+		local grid = ff and ff:FindFirstChild("CardGrid")
+		local n = 0
+		if grid then
+			for _, ch in ipairs(grid:GetChildren()) do
+				if ch:IsA("Frame") and ch.Name ~= "CardTemplate" and ch.Visible then n += 1 end
+			end
+		end
+		if n > 0 then return n, "grid" end
+		-- fallback: the same list cached by the game's OpenFuseDialog handler (game Fuse All checks #list > 0)
+		local ofd = getRemote("OpenFuseDialog")
+		if ofd and ofd:IsA("RemoteEvent") and getconnections and debug and debug.getupvalues then
+			local okc, conns = pcall(getconnections, ofd.OnClientEvent)
+			if okc and type(conns) == "table" then
+				for _, c in ipairs(conns) do
+					if c and c.Function then
+						local okU, uvs = pcall(debug.getupvalues, c.Function)
+						if okU and type(uvs) == "table" then
+							for _, v in pairs(uvs) do
+								if type(v) == "table" and #v > 0 and type(v[1]) == "table" and rawget(v[1], "cardId") ~= nil then
+									return #v, "cache"
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		return 0, "empty"
+	end
+
+	local rFuseResult = getRemote("FuseResult")
+	if rFuseResult and rFuseResult:IsA("RemoteEvent") then
+		table.insert(Connections, rFuseResult.OnClientEvent:Connect(function(data)
+			if type(data) ~= "table" then return end
+			local msgs = {}
+			for _, v in ipairs(data) do
+				if type(v) == "table" and type(v.text) == "string" then
+					table.insert(msgs, (v.text:gsub("^%[System%]%s*", "")))
+				end
+			end
+			local txt = #msgs > 0 and table.concat(msgs, " | ") or "No result message"
+			if #txt > 170 then txt = string.sub(txt, 1, 167) .. "..." end
+			lastFuseResultAt = os.clock()
+			FuseStatusLbl:UpdateName("Fuse: " .. txt, Color3.fromRGB(220, 238, 255))
+		end))
+	end
+
+	ToggleRefs.AutoFuseAll = PRight:Toggle({
+		Name = "Auto Fuse All Cards",
+		Default = false,
+		Callback = function(on)
+			Flags.AutoFuseAll = on
+			if not on then
+				FuseStatusLbl:UpdateName("Fuse: OFF", Color3.fromRGB(190, 220, 255))
+				return
+			end
+			FuseStatusLbl:UpdateName("Fuse: Checking fuseable cards...", Color3.fromRGB(125, 211, 252))
+			task.spawn(function()
+				while Flags.AutoFuseAll and Window._alive do
+					if not Flags.AutoFuseAll then break end
+					local count = getFuseableCount()
+					local sent = false
+					if count <= 0 then
+						FuseStatusLbl:UpdateName("Fuse: No fuseable cards (waiting...)", Color3.fromRGB(253, 186, 116))
+					else
+						FuseStatusLbl:UpdateName(string.format("Fuse: Sending %d fuseable card(s)...", count), Color3.fromRGB(125, 211, 252))
+						fireRemote("FuseCards", "all", nil)
+						sent = true
+					end
+					local waitTime = sent and 5.0 or 12.0
+					local t0 = os.clock()
+					while Flags.AutoFuseAll and Window._alive and (os.clock() - t0) < waitTime do
+						task.wait(0.25)
+					end
+				end
+				if not Flags.AutoFuseAll then FuseStatusLbl:UpdateName("Fuse: OFF", Color3.fromRGB(190, 220, 255)) end
+			end)
+		end,
+	})
+end
 ToggleRefs.AutoPickupCandy = QRight:Toggle({
 	Name = "Auto Pickup Candy",
 	Default = false,
@@ -10583,7 +11378,7 @@ task.spawn(function()
 	end
 end)
 
-task.delay(0.8, function()
+task.delay(0.4, function()
 	for key, tg in pairs(ToggleRefs) do
 		if Flags[key] == true and tg and tg.UpdateState and tg.GetState and tg:GetState() ~= true then
 			pcall(function() tg:UpdateState(true) end)
