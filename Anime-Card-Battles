@@ -5758,9 +5758,7 @@ do
 	local rWbSync = getRemote("WorldBossSync")
 	if rWbSync and rWbSync:IsA("RemoteEvent") then
 		table.insert(Connections, rWbSync.OnClientEvent:Connect(function(data)
-			if type(data) == "table" and data.open ~= nil then
-				Window._timerState.wbOpen = (data.open == true)
-			end
+			-- data.open only reflects whether the WorldBoss GUI panel is open; real boss state comes from WorldBossStatus attributes
 			if not Flags.AutoClaimWBQuests or type(data) ~= "table" then return end
 			local function scanTbl(t)
 				for _, v in pairs(t) do
@@ -5776,9 +5774,31 @@ do
 			scanTbl(data)
 		end))
 	end
+	local rWbNotify = getRemote("WorldBossNotify")
+	if rWbNotify and rWbNotify:IsA("RemoteEvent") then
+		table.insert(Connections, rWbNotify.OnClientEvent:Connect(function(msg)
+			if type(msg) ~= "string" or msg == "" then return end
+			local low = string.lower(msg)
+			if string.find(low, "wait", 1, true) or string.find(low, "slow", 1, true) or string.find(low, "cooldown", 1, true)
+				or string.find(low, "already", 1, true) or string.find(low, "fight", 1, true) or string.find(low, "busy", 1, true)
+				or string.find(low, "cannot", 1, true) or string.find(low, "can't", 1, true) or string.find(low, "not ", 1, true)
+				or string.find(low, "too ", 1, true) or string.find(low, "rest", 1, true) or string.find(low, "active", 1, true) then
+				if Window._wbNotifyAt and (os.clock() - Window._wbNotifyAt) < 1.0 then return end
+				Window._wbNotifyMsg = msg
+				Window._wbNotifyAt = os.clock()
+				if Flags.AutoWorldBoss then
+					pcall(function() Window:Notify({ Title = "World Boss", Description = msg, Lifetime = 3 }) end)
+				end
+			end
+		end))
+	end
 end
 Window._isWorldBossOpen = function()
-	if Window._timerState and Window._timerState.wbOpen == false then return false end
+	local st = ReplicatedStorage:FindFirstChild("WorldBossStatus")
+	if st then
+		local okA, active = pcall(function() return st:GetAttribute("Active") end)
+		if okA and type(active) == "boolean" then return active == true end
+	end
 	local ms = ReplicatedStorage:FindFirstChild("ModuleScripts")
 	local okWB, WBD = pcall(function() return ms and require(ms:WaitForChild("WorldBossData")) end)
 	if okWB and type(WBD) == "table" and WBD.getCycleState then
@@ -5787,7 +5807,7 @@ Window._isWorldBossOpen = function()
 			return wst.active == true
 		end
 	end
-	return Window._timerState and Window._timerState.wbOpen == true
+	return false
 end
 
 ToggleRefs.AutoWorldBoss = WorldBossSec:Toggle({
@@ -10614,28 +10634,41 @@ do
 			end
 			Window:UpdateTimer("raid", rTxt, rMode)
 
-			-- 2. World Boss (St.Nick)
+			-- 2. World Boss (live state from ReplicatedStorage.WorldBossStatus: Active / EndsAt / NextAt)
 			local wbTxt, wbMode = "World Boss: --:--", "idle"
-			if okWB and type(WBD) == "table" and WBD.getCycleState then
+			local wbStatus = ReplicatedStorage:FindFirstChild("WorldBossStatus")
+			local wbActive, wbEndsAt, wbNextAt = nil, nil, nil
+			if wbStatus then
+				local okA, a = pcall(function() return wbStatus:GetAttribute("Active") end)
+				local okE, e = pcall(function() return wbStatus:GetAttribute("EndsAt") end)
+				local okN, n = pcall(function() return wbStatus:GetAttribute("NextAt") end)
+				if okA and type(a) == "boolean" then wbActive = a end
+				if okE then wbEndsAt = tonumber(e) end
+				if okN then wbNextAt = tonumber(n) end
+			end
+			if wbActive == nil and okWB and type(WBD) == "table" and WBD.getCycleState then
 				local okW, wst = pcall(WBD.getCycleState, now)
 				if okW and type(wst) == "table" then
-					local cyc = tonumber(WBD.CycleSeconds) or 7200
-					local wbOpen = Window._timerState.wbOpen
-					if wst.active and wbOpen ~= false then
-						local rem = (tonumber(wst.endsAt) or now) - now
-						wbTxt = "WB OPEN: " .. fmtTimer(rem)
-						wbMode = "open"
-					else
-						local nxt = tonumber(wst.nextAt) or 0
-						if nxt <= now then
-							nxt = (tonumber(wst.startedAt) or now) + cyc
-						end
-						local rem = nxt - now
-						local prefix = (wst.active and wbOpen == false) and "WB Done: " or "WB: "
-						wbTxt = prefix .. fmtTimer(rem)
-						wbMode = (rem <= 300) and "soon" or "idle"
-					end
+					wbActive, wbEndsAt, wbNextAt = wst.active == true, tonumber(wst.endsAt), tonumber(wst.nextAt)
 				end
+			end
+			if wbActive == true then
+				local rem = (wbEndsAt or now) - now
+				wbTxt = "WB OPEN: " .. fmtTimer(rem)
+				wbMode = "open"
+			elseif wbActive == false then
+				local nxt = wbNextAt or 0
+				if nxt <= now and okWB and type(WBD) == "table" and WBD.getCycleState then
+					local okW, wst = pcall(WBD.getCycleState, now)
+					if okW and type(wst) == "table" then nxt = tonumber(wst.nextAt) or nxt end
+				end
+				local rem = nxt - now
+				wbTxt = "WB: " .. fmtTimer(rem)
+				wbMode = (rem <= 300) and "soon" or "idle"
+			end
+			if Window._wbNotifyMsg and Window._wbNotifyAt and (os.clock() - Window._wbNotifyAt) < 5 then
+				wbTxt = "WB: " .. tostring(Window._wbNotifyMsg):sub(1, 42)
+				wbMode = "idle"
 			end
 			Window:UpdateTimer("wb", wbTxt, wbMode)
 
