@@ -2844,6 +2844,8 @@ local tgAutoStory = StoryAutoSec:Toggle({
 		if not on then StoryStatus:UpdateName("Status: Stopped") return end
 		yieldSlotFor("AutoFarmOrder")
 		task.spawn(function()
+			-- StartWorldIndex = user's saved choice (dropdown); loopWorldIndex = current progress during this run
+			local loopWorldIndex = StartWorldIndex
 			while Flags.AutoFarmOrder do
 				local blocker = getHigherPriorityBlocker("Story Farm")
 				if blocker then
@@ -2851,13 +2853,13 @@ local tgAutoStory = StoryAutoSec:Toggle({
 					task.wait(1.0)
 				else
 				local pausedByPrio = false
-				for wIdx = StartWorldIndex, #WORLDS_ORDER do
+				for wIdx = loopWorldIndex, #WORLDS_ORDER do
 					if not Flags.AutoFarmOrder then break end
 					if getHigherPriorityBlocker("Story Farm") then
 						pausedByPrio = true
 						break
 					end
-					StartWorldIndex = wIdx
+					loopWorldIndex = wIdx
 					local world = WORLDS_ORDER[wIdx]
 					local targetList = {}
 					local picked = SelectedStoryBots[world.name] or {}
@@ -2904,7 +2906,7 @@ local tgAutoStory = StoryAutoSec:Toggle({
 					StoryStatus:UpdateName("Status: Completed!")
 					break
 				else
-					StartWorldIndex = 1
+					loopWorldIndex = StartWorldIndex
 					task.wait(1)
 				end
 				end
@@ -4545,7 +4547,8 @@ do
 	end
 	task.spawn(function()
 		while Window._alive do
-			task.wait(5.0)
+			-- WeatherChanged is live; keep only one light backup sync every 25s
+			task.wait(25.0)
 			local okR, wR, remR = invokeRemote("RequestWeatherState")
 			if okR then
 				updateWeatherState(wR, remR)
@@ -4722,15 +4725,7 @@ ToggleRefs.AutoMutationMacro = TowerMutationSec:Toggle({
 		Flags.AutoMutationMacro = on
 		if not on then TowerStatus:UpdateName("Mutation Macro: Stopped") return end
 		task.spawn(function()
-			local lastWeatherPoll = 0
 			while Flags.AutoMutationMacro do
-				if (os.clock() - lastWeatherPoll) >= 4.0 then
-					lastWeatherPoll = os.clock()
-					local okW, w, wRem = invokeRemote("RequestWeatherState")
-					if okW then
-						updateWeatherState(w, wRem)
-					end
-				end
 				local trig, why = isMutationTriggerActive()
 				local blocker = getHigherPriorityBlocker("Mutation Macro")
 				if blocker then
@@ -5047,9 +5042,18 @@ do
 			BanLossLbl:UpdateName("Last Loss: No real losses yet!")
 			return
 		end
+		local topId, topCnt = nil, 0
+		for cid, cnt in pairs(lossCounts) do
+			if cnt > topCnt then topId, topCnt = cid, cnt end
+		end
+		local topName = topId and ((byId[topId] and byId[topId].name) or tostring(topId)) or nil
 		local shortNames = table.concat(lastNames, ", ")
 		if #shortNames > 78 then shortNames = string.sub(shortNames, 1, 75) .. "..." end
-		BanLossLbl:UpdateName("Lost F" .. tostring(lastFloor) .. " (" .. realLossCount .. "x): " .. shortNames)
+		if topName then
+			BanLossLbl:UpdateName("Top Loss: " .. topName .. " (" .. topCnt .. "x) | Lost F" .. tostring(lastFloor) .. " (" .. realLossCount .. "x)")
+		else
+			BanLossLbl:UpdateName("Lost F" .. tostring(lastFloor) .. " (" .. realLossCount .. "x): " .. shortNames)
+		end
 
 		if not doBan then return end
 		if InBattle then
@@ -5081,7 +5085,11 @@ do
 			end
 			fireRemote("SaveBannedCards", list, team)
 			updateBanHeader()
-			BanLossLbl:UpdateName("Banned +" .. added .. " card(s)! (" .. #list .. "/" .. cap .. ")")
+			if topName then
+				BanLossLbl:UpdateName("Top Loss: " .. topName .. " (" .. topCnt .. "x) | Banned +" .. added .. " (" .. #list .. "/" .. cap .. ")")
+			else
+				BanLossLbl:UpdateName("Banned +" .. added .. " card(s)! (" .. #list .. "/" .. cap .. ")")
+			end
 		end
 	end
 
