@@ -6783,6 +6783,7 @@ DungeonSec:Dropdown({
 local DungeonLbl = DungeonSec:Label({ Text = "Dungeon Status: Idle" })
 local DungeonLastNotify = ""
 local DungeonState = { inDungeon = false, run = nil, savedRun = nil }
+local DungeonStateAt = 0
 do
 	local rSyncDg = getRemote("SyncDungeonState")
 	if rSyncDg and rSyncDg:IsA("RemoteEvent") then
@@ -6793,6 +6794,7 @@ do
 				DungeonState.savedRun = st.run
 				DungeonState.run = nil
 			end
+			DungeonStateAt = os.clock()
 		end))
 	end
 	local rDgNotify = getRemote("DungeonNotify")
@@ -6819,170 +6821,105 @@ DungeonSec:Toggle({
 		Flags.AutoDungeonUseRevive = on
 	end,
 })
-ToggleRefs.AutoDungeon = DungeonSec:Toggle({
-	Name = "Auto Dungeon",
-	Default = false,
-	Callback = function(on)
-		Flags.AutoDungeon = on
-		if not on then
-			fireRemote("DungeonAction", "ToggleAFK", { enabled = false })
-			DungeonLbl:UpdateName("Dungeon Status: Stopped")
-			return
-		end
-		yieldSlotFor("AutoDungeon")
-		task.spawn(function()
-			local afkOn = false
-			local function setAfk(state)
-				if afkOn == state then return end
-				afkOn = state
-				fireRemote("DungeonAction", "ToggleAFK", { enabled = state })
-				task.wait(0.15)
+do
+	local DungeonSettingsOrder = { "autoRestart", "autoPick", "autoMerge", "skipTransition" }
+	ToggleRefs.AutoDungeon = DungeonSec:Toggle({
+		Name = "Auto Dungeon",
+		Default = false,
+		Callback = function(on)
+			Flags.AutoDungeon = on
+			if not on then
+				fireRemote("DungeonAction", "ToggleAFK", { enabled = false })
+				DungeonLbl:UpdateName("Dungeon Status: Stopped")
+				return
 			end
-			local function getRun()
-				return type(DungeonState.run) == "table" and DungeonState.run or nil
-			end
-			local function getEnemyRoot()
-				local enemy = workspace:FindFirstChild("DungeonEnemy")
-				if not enemy then return nil, nil end
-				local prompt = enemy:FindFirstChildWhichIsA("ProximityPrompt", true)
-				local root = enemy:FindFirstChild("HumanoidRootPart") or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart", true)
-				return root, prompt
-			end
-			local function moveToEnemy()
-				local root = getEnemyRoot()
-				local char = LocalPlayer.Character
-				local hrp = char and char:FindFirstChild("HumanoidRootPart")
-				if not (root and hrp) then return false end
-				local okPos, pos = pcall(function() return root.Position end)
-				if not okPos or typeof(pos) ~= "Vector3" then return false end
-				local hum = char:FindFirstChildOfClass("Humanoid")
-				if hum and hum.SeatPart then hum.Sit = false; task.wait(0.1) end
-				hrp.CFrame = CFrame.new(pos + Vector3.new(0, 2, 5), pos)
-				return true
-			end
-			local lastReq = 0
-			local lastFightAt = 0
-			local lastHubAt = 0
-			local lastBlessAt = 0
-			local lastPackAt = 0
-			fireRemote("RequestDungeonState")
-			while Flags.AutoDungeon and Window._alive do
-				local blocker = getHigherPriorityBlocker("Auto Dungeon")
-				if blocker then
-					setAfk(false)
-					DungeonLbl:UpdateName("Dungeon: Paused for " .. blocker)
-					task.wait(1.0)
-				else
-					if (os.clock() - lastReq) >= 1.2 then
-						lastReq = os.clock()
-						fireRemote("RequestDungeonState")
-					end
-					local run = getRun()
-					if DungeonState.inDungeon ~= true then
-						setAfk(false)
-						if type(DungeonState.savedRun) == "table" then
-							if (os.clock() - lastHubAt) >= 2.2 then
-								lastHubAt = os.clock()
-								DungeonLbl:UpdateName("Dungeon: Continuing saved run...")
-								fireRemote("DungeonAction", "ContinueRun", {})
-							end
-						elseif (os.clock() - lastHubAt) >= 2.2 then
-							lastHubAt = os.clock()
-							DungeonLbl:UpdateName("Dungeon: Select + Teleport + StartRun (" .. SelectedDungeon .. ")")
-							fireRemote("DungeonAction", "SelectDungeon", { id = SelectedDungeon })
-							task.wait(0.3)
-							fireRemote("DungeonAction", "Teleport", {})
-							task.wait(1.0)
-							fireRemote("DungeonAction", "StartRun", {})
+			yieldSlotFor("AutoDungeon")
+			task.spawn(function()
+				local lastReq = 0
+				local lastEntryAt = 0
+				local lastAfkAt = 0
+				local lastSettingAt = 0
+				fireRemote("RequestDungeonState")
+				while Flags.AutoDungeon and Window._alive do
+					local blocker = getHigherPriorityBlocker("Auto Dungeon")
+					if blocker then
+						local runB = type(DungeonState.run) == "table" and DungeonState.run or nil
+						if runB and runB.afk == true and (os.clock() - lastAfkAt) >= 1.0 then
+							lastAfkAt = os.clock()
+							fireRemote("DungeonAction", "ToggleAFK", { enabled = false })
 						end
-						task.wait(0.4)
+						DungeonLbl:UpdateName("Dungeon: Paused for " .. blocker)
+						task.wait(1.0)
+					elseif DungeonStateAt == 0 then
+						DungeonLbl:UpdateName("Dungeon: Reading state...")
+						if (os.clock() - lastReq) >= 1.0 then
+							lastReq = os.clock()
+							fireRemote("RequestDungeonState")
+						end
+						task.wait(0.25)
 					else
-						local phase = (run and tostring(run.phase)) or "?"
-						DungeonLbl:UpdateName(string.format("Dungeon: %s • Phase %s • Lives %s", tostring(run and run.id or SelectedDungeon), phase, tostring(run and run.lives or "?")))
-						if phase == "Blessing" then
-							local offer = run and run.blessingOffer
-							local offerId = nil
-							if type(offer) == "table" then
-								for _, v in ipairs(offer) do offerId = v; break end
-								if offerId == nil then
-									for _, v in pairs(offer) do offerId = v; break end
+						if (os.clock() - lastReq) >= 2.0 then
+							lastReq = os.clock()
+							fireRemote("RequestDungeonState")
+						end
+						local run = type(DungeonState.run) == "table" and DungeonState.run or nil
+						local inDungeon = DungeonState.inDungeon == true
+						if not inDungeon then
+							lastAfkAt = 0
+							if type(DungeonState.savedRun) == "table" then
+								if (os.clock() - lastEntryAt) >= 2.5 then
+									lastEntryAt = os.clock()
+									DungeonLbl:UpdateName("Dungeon: Re-entering saved run (remote)...")
+									fireRemote("DungeonAction", "ContinueRun", {})
 								end
-							elseif offer ~= nil then
-								offerId = offer
-							end
-							if type(offerId) == "table" then offerId = offerId.id or offerId[1] end
-							if offerId ~= nil and (os.clock() - lastBlessAt) >= 0.8 then
-								lastBlessAt = os.clock()
-								fireRemote("DungeonAction", "PickBlessing", { id = offerId })
-							end
-							task.wait(0.3)
-						elseif phase == "Revive" then
-							setAfk(false)
-							if Flags.AutoDungeonUseRevive == true then
-								fireRemote("DungeonAction", "Revive", {})
-							else
-								fireRemote("DungeonAction", "DeclineRevive", {})
-							end
-							task.wait(0.8)
-						elseif phase == "Battle" then
-							setAfk(true)
-							if not Window._inMainBattle and not InBattle and (os.clock() - lastFightAt) >= 1.0 then
-								lastFightAt = os.clock()
-								moveToEnemy()
-								local _, prompt = getEnemyRoot()
-								if prompt and fireproximityprompt then
-									pcall(fireproximityprompt, prompt)
-								else
-									fireRemote("DungeonAction", "Fight", {})
+							elseif (os.clock() - lastEntryAt) >= 2.5 then
+								lastEntryAt = os.clock()
+								DungeonLbl:UpdateName("Dungeon: Entering " .. SelectedDungeon .. " (remote)...")
+								fireRemote("DungeonAction", "SelectDungeon", { id = SelectedDungeon })
+								task.wait(0.6)
+								if Flags.AutoDungeon and Window._alive then
+									fireRemote("DungeonAction", "StartRun", {})
 								end
 							end
-							task.wait(0.3)
-						elseif phase == "Ready" then
-							local _, prompt = getEnemyRoot()
-							if prompt then
-								if (os.clock() - lastFightAt) >= 0.7 then
-									lastFightAt = os.clock()
-									moveToEnemy()
-									if fireproximityprompt then
-										pcall(fireproximityprompt, prompt)
-									else
-										fireRemote("DungeonAction", "Fight", {})
-									end
-								end
-							else
-								-- No enemy generated yet: use an Instant Generation Pack from items (cheapest first)
-								if (os.clock() - lastPackAt) >= 2.2 then
-									local packs = type(DungeonState.packs) == "table" and DungeonState.packs or {}
-									local packId = nil
-									for _, pid in ipairs({ "dungeon_pack_5k", "dungeon_pack_10k", "dungeon_pack_20k", "dungeon_pack_50k", "dungeon_pack_100k", "dungeon_pack_250k", "dungeon_pack_500k", "dungeon_pack_1m" }) do
-										if (tonumber(packs[pid]) or 0) > 0 then packId = pid; break end
-									end
-									if packId then
-										lastPackAt = os.clock()
-										DungeonLbl:UpdateName("Dungeon: Using " .. packId .. " (generation pack)...")
-										fireRemote("DungeonAction", "UsePack", { itemId = packId, quantity = 1 })
-										task.wait(0.4)
-									end
-								end
-								if DungeonLastNotify ~= "" then
-									DungeonLbl:UpdateName("Dungeon: " .. DungeonLastNotify)
-								end
-								if (os.clock() - lastFightAt) >= 2.4 then
-									lastFightAt = os.clock()
-									fireRemote("DungeonAction", "Fight", {})
-								end
+							task.wait(0.35)
+						elseif not run then
+							lastAfkAt = 0
+							if (os.clock() - lastEntryAt) >= 2.5 then
+								lastEntryAt = os.clock()
+								DungeonLbl:UpdateName("Dungeon: Starting run (remote)...")
+								fireRemote("DungeonAction", "StartRun", {})
 							end
-							task.wait(0.25)
+							task.wait(0.35)
 						else
+							-- Inside the dungeon with an active run: let the game's built-in AFK run everything
+							local settings = type(DungeonState.settings) == "table" and DungeonState.settings or nil
+							if settings and (os.clock() - lastSettingAt) >= 1.5 then
+								for _, key in ipairs(DungeonSettingsOrder) do
+									if settings[key] ~= true then
+										lastSettingAt = os.clock()
+										fireRemote("DungeonAction", "SetSetting", { key = key, value = true })
+										break
+									end
+								end
+							end
+							if run.afk ~= true then
+								if (os.clock() - lastAfkAt) >= 1.0 then
+									lastAfkAt = os.clock()
+									fireRemote("DungeonAction", "ToggleAFK", { enabled = true })
+								end
+							else
+								lastAfkAt = 0
+							end
+							DungeonLbl:UpdateName(string.format("Dungeon: %s • Stage %s • AFK: %s", tostring(DungeonState.dungeonId or SelectedDungeon), tostring(run.stage or "?"), run.afk == true and "ON" or "enabling..."))
 							task.wait(0.4)
 						end
 					end
 				end
-			end
-			fireRemote("DungeonAction", "ToggleAFK", { enabled = false })
-		end)
-	end,
-})
+				fireRemote("DungeonAction", "ToggleAFK", { enabled = false })
+			end)
+		end,
+	})
+end
 
 -- ==================== 3.2 RAID SHOP (SKILL POINTS) & ALL 3 SKILL TREES ====================
 do
