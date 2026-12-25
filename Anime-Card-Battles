@@ -2243,21 +2243,13 @@ local function yieldSlotFor(newKey)
 end
 
 local CurrentLang = "en"
-local LangEntries = {}
-local function L(en, ar)
-	return (CurrentLang == "ar") and ar or en
-end
 local function regLang(ctrl, en, ar)
+	-- English only
 	if ctrl and ctrl.UpdateName then
-		table.insert(LangEntries, { ctrl = ctrl, en = en, ar = ar })
-		ctrl:UpdateName(L(en, ar))
+		ctrl:UpdateName(en)
 	end
 end
-local function applyLanguage()
-	for _, entry in ipairs(LangEntries) do
-		entry.ctrl:UpdateName(L(entry.en, entry.ar))
-	end
-end
+local function applyLanguage() end
 
 local SavedState = {
 	lang = "en",
@@ -2483,10 +2475,9 @@ local function loadConfig()
 	if not isfile(path) then return end
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
 	if not ok or type(data) ~= "table" then return end
-	if data.lang == "en" or data.lang == "ar" then
-		CurrentLang = data.lang
-		SavedState.lang = data.lang
-	end
+	-- English only (ignore any old saved language)
+	CurrentLang = "en"
+	SavedState.lang = "en"
 	if type(data.transparency) == "number" then
 		SavedState.transparency = math.clamp(data.transparency, 0, 0.85)
 	end
@@ -2786,24 +2777,10 @@ local TpTab       = SysGroup:Tab({ Name = "Teleports", Icon = "🌀" })
 local SettingsTab = SysGroup:Tab({ Name = "Settings", Icon = "⚙" })
 local MicTab      = SysGroup:Tab({ Name = "MIC", Icon = "⚡" })
 
-regLang(StoryTab,    "Story Farm",      "فارم القصة")
-regLang(TowerTab,    "Infinity Castle", "Infinity Castle")
-regLang(RaidsTab,    "Raids",           "الريدات")
-regLang(BossesTab,   "Bosses",          "البوسات")
-regLang(QuestsTab,   "Quests & Events", "المهام والفعاليات")
-regLang(RelicsTab,   "Relics & Skills", "الآثار والمهارات")
-regLang(PotionsTab,  "Potions & Rolls", "البوشنات والسحب")
-regLang(CraftTab,    "Craft",           "الصناعة")
-regLang(ActTab,      "Activities",      "الأنشطة")
-regLang(TpTab,       "Teleports",       "التيلبورتات")
-regLang(SettingsTab, "Settings",        "الإعدادات")
-
 -- ==================== 1. STORY FARM TAB ====================
 local StoryAutoSec = StoryTab:Section({ Side = "Left" })
-local StoryCtrlSec = StoryTab:Section({ Side = "Right" })
 
 local StoryHdr = StoryAutoSec:Header({ Name = "Story Farm" })
-regLang(StoryHdr, "Story Farm", "فارم القصة")
 local StoryStatus = StoryAutoSec:Label({ Text = "Status: Idle" })
 
 local WORLDS_ORDER = {
@@ -2913,12 +2890,11 @@ local tgAutoStory = StoryAutoSec:Toggle({
 		end)
 	end,
 })
-regLang(tgAutoStory, "Start Auto Story Farm", "تشغيل فارم القصة")
 ToggleRefs.AutoFarmOrder = tgAutoStory
 
--- (1) Select Story / World
+-- Step 1 — Select Story / World
 StoryAutoSec:Dropdown({
-	Name = "Story / World (Select Story)",
+	Name = "1. Story / World",
 	Options = worldNames,
 	Default = StartWorldIndex,
 	Required = true,
@@ -2935,27 +2911,9 @@ StoryAutoSec:Dropdown({
 	end,
 })
 
-local StoryOptHdr = StoryCtrlSec:Header({ Name = "Farm Controls (3 Steps)" })
-regLang(StoryOptHdr, "Farm Controls (3 Steps)", "تحكم الفارم")
-
--- (3) Select Difficulty
-StoryAutoSec:Dropdown({
-	Name = "Difficulty (Select Difficulty)",
-	Options = { "Normal", "Medium", "Hard", "Extreme", "Impossible" },
-	Default = table.find(MODES, SelectedMode) or 1,
-	Required = true,
-	Callback = function(val)
-		SelectedMode = string.lower(val)
-		SavedSelections.storyMode = SelectedMode
-		saveConfig()
-	end,
-})
-
--- (2) Select Bots inside the selected world + Select All
-StoryCtrlSec:Header({ Name = "Bots of Selected World" })
-local StoryBotsHint = StoryCtrlSec:Label({ Text = "Pick bots below (none = all bots)" })
-local StoryBotsDD = StoryCtrlSec:Dropdown({
-	Name = "Bots in Selected World",
+-- Step 2 — Select Bots inside the selected world + Select All Bots
+local StoryBotsDD = StoryAutoSec:Dropdown({
+	Name = "2. Bots in Selected World",
 	Options = {},
 	Multi = true,
 	Default = {},
@@ -2975,6 +2933,21 @@ local StoryBotsDD = StoryCtrlSec:Dropdown({
 		saveConfig()
 	end,
 })
+StoryAutoSec:Button({
+	Name = "Select All Bots",
+	Callback = function()
+		local w = WORLDS_ORDER[StartWorldIndex]
+		if not w then return end
+		local set = {}
+		for _, id in ipairs(w.npcs) do set[id] = true end
+		SelectedStoryBots[w.name] = set
+		SavedSelections.storyBots = SavedSelections.storyBots or {}
+		SavedSelections.storyBots[w.name] = set
+		if Window._rebuildStoryBots then Window._rebuildStoryBots() end
+		saveConfig()
+	end,
+})
+local StoryBotsHint = StoryAutoSec:Label({ Text = "Pick bots above (none = all bots)" })
 Window._rebuildStoryBots = function()
 	local w = WORLDS_ORDER[StartWorldIndex]
 	if not w then return end
@@ -2992,30 +2965,26 @@ Window._rebuildStoryBots = function()
 		StoryBotsHint:UpdateName("World: " .. w.name .. " • Selected: " .. ((#defaults > 0) and (#defaults .. " bot(s)") or "ALL"))
 	end
 end
-StoryCtrlSec:Button({
-	Name = "Select All Bots",
-	Callback = function()
-		local w = WORLDS_ORDER[StartWorldIndex]
-		if not w then return end
-		local set = {}
-		for _, id in ipairs(w.npcs) do set[id] = true end
-		SelectedStoryBots[w.name] = set
-		SavedSelections.storyBots = SavedSelections.storyBots or {}
-		SavedSelections.storyBots[w.name] = set
-		if Window._rebuildStoryBots then Window._rebuildStoryBots() end
+
+-- Step 3 — Select Difficulty
+StoryAutoSec:Dropdown({
+	Name = "3. Difficulty",
+	Options = { "Normal", "Medium", "Hard", "Extreme", "Impossible" },
+	Default = table.find(MODES, SelectedMode) or 1,
+	Required = true,
+	Callback = function(val)
+		SelectedMode = string.lower(val)
+		SavedSelections.storyMode = SelectedMode
 		saveConfig()
 	end,
 })
 
-local tgBossOnly = StoryCtrlSec:Toggle({ Name = "Boss Only Rush", Default = Flags.BossOnly, Callback = function(on) Flags.BossOnly = on end })
-local tgSkipCd   = StoryCtrlSec:Toggle({ Name = "Smart Cooldown Skip", Default = Flags.SkipCooldown, Callback = function(on) Flags.SkipCooldown = on end })
-local tgLoopFarm = StoryCtrlSec:Toggle({ Name = "Loop Worlds", Default = Flags.LoopFarm, Callback = function(on) Flags.LoopFarm = on end })
+local tgBossOnly = StoryAutoSec:Toggle({ Name = "Boss Only Rush", Default = Flags.BossOnly, Callback = function(on) Flags.BossOnly = on end })
+local tgSkipCd   = StoryAutoSec:Toggle({ Name = "Smart Cooldown Skip", Default = Flags.SkipCooldown, Callback = function(on) Flags.SkipCooldown = on end })
+local tgLoopFarm = StoryAutoSec:Toggle({ Name = "Loop Worlds", Default = Flags.LoopFarm, Callback = function(on) Flags.LoopFarm = on end })
 ToggleRefs.BossOnly = tgBossOnly
 ToggleRefs.SkipCooldown = tgSkipCd
 ToggleRefs.LoopFarm = tgLoopFarm
-regLang(tgBossOnly, "Boss Only Rush", "البوسات فقط")
-regLang(tgSkipCd, "Smart Cooldown Skip", "تخطي الكولداون")
-regLang(tgLoopFarm, "Loop Worlds", "تكرار العوالم")
 
 if Window._rebuildStoryBots then Window._rebuildStoryBots() end
 
@@ -8900,7 +8869,7 @@ end)()
 		local prevOk = isPrevOwned(e)
 		local canAfford, priceLine, progLine = evaluateAffordability(e)
 		local seller = SELLER_INFO[e.sellerKey]
-		local sellerLine = "Seller (المشرف): " .. tostring(seller and seller.label or "Shop NPC")
+		local sellerLine = "Seller: " .. tostring(seller and seller.label or "Shop NPC")
 
 		local badge
 		local detailColor
@@ -9966,18 +9935,7 @@ do
 	})
 end
 
-SetRight:Header({ Name = "Language & Config" })
-SetRight:Dropdown({
-	Name = "Language / اللغة",
-	Options = { "English", "العربية" },
-	Default = (CurrentLang == "ar") and 2 or 1,
-	Required = true,
-	Callback = function(v)
-		CurrentLang = (v == "العربية") and "ar" or "en"
-		applyLanguage()
-		saveConfig()
-	end,
-})
+SetRight:Header({ Name = "Config" })
 SetRight:Toggle({ Name = "Auto Save Config", Default = Flags.AutoSaveConfig, Callback = function(on) Flags.AutoSaveConfig = on; if on then saveConfig() end end })
 SetRight:Toggle({ Name = "Multi-Account Config", Default = Flags.MultiAccountConfig, Callback = function(on) Flags.MultiAccountConfig = on; saveConfig() end })
 SetRight:Toggle({ Name = "Auto Reconnect", Default = Flags.AutoReconnect, Callback = function(on) Flags.AutoReconnect = on; saveConfig() end })
