@@ -2094,7 +2094,21 @@ end
 local function invokeRemote(name, ...)
 	local r = getRemote(name)
 	if r and r:IsA("RemoteFunction") then
-		return pcall(function(...) return r:InvokeServer(...) end, ...)
+		local args = table.pack(...)
+		local done = false
+		local packed = nil
+		task.spawn(function()
+			packed = table.pack(pcall(function() return r:InvokeServer(table.unpack(args, 1, args.n)) end))
+			done = true
+		end)
+		local t0 = os.clock()
+		while not done and (os.clock() - t0) < 3.0 do
+			task.wait(0.05)
+		end
+		if done and packed then
+			return table.unpack(packed, 1, packed.n)
+		end
+		return false, nil
 	end
 	return false
 end
@@ -2151,28 +2165,28 @@ local Flags = {
 	AutoUpgradeGear = false,
 }
 
--- Gamepass & Battle Slot Detection
+-- Gamepass & Battle Slot Detection (read from ShopData.Gamepasses + InfiniteRoomData at runtime)
 local MarketplaceService = game:GetService("MarketplaceService")
-local GAMEPASS_IDS = {
-	vip = 1814812256,
-	better_borders = 1815776382,
-	battle_speed = 1814686252,
-	dual_battle_slot = 1867646021,
-	extra_pack_slot = 1898953944,
-	instant_floor = 1898359909,
-	x2_weather = 1875988858,
-	x2_drops = 1880158658,
-	plus5_luck = 1906489507,
-}
+local GAMEPASSES = {}
+local DualSlotPassId = "dual_battle_slot"
+do
+	local function mod(n) return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild(n)) end
+	local okS, ShopData = pcall(mod, "ShopData")
+	local okIR, IRData = pcall(mod, "InfiniteRoomData")
+	for _, p in ipairs(okS and type(ShopData) == "table" and ShopData.Gamepasses or {}) do
+		if type(p) == "table" and p.id and tonumber(p.gamepassId) then GAMEPASSES[p.id] = { id = tonumber(p.gamepassId), name = tostring(p.name or p.id) } end
+	end
+	if okIR and type(IRData) == "table" and type(IRData.DualSlotPassId) == "string" then DualSlotPassId = IRData.DualSlotPassId end
+end
 local OwnedPasses = {}
 local BattleSlotMode = "auto" -- "auto", "1", "2", "3"
 local TowerPaused = false
 local TowerPausedByRaid = false
 
 task.spawn(function()
-	for key, passId in pairs(GAMEPASS_IDS) do
+	for key, pass in pairs(GAMEPASSES) do
 		local ok, owns = pcall(function()
-			return MarketplaceService:UserOwnsGamePassAsync(LocalPlayer.UserId, passId)
+			return MarketplaceService:UserOwnsGamePassAsync(LocalPlayer.UserId, pass.id)
 		end)
 		if ok then OwnedPasses[key] = (owns == true) end
 	end
@@ -2183,12 +2197,12 @@ local function getMaxBattleSlots()
 	elseif BattleSlotMode == "2" then return 2
 	elseif BattleSlotMode == "3" then return 3 end
 	local slots = 1
-	if OwnedPasses.dual_battle_slot then slots += 1 end
+	if OwnedPasses[DualSlotPassId] then slots += 1 end
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	local bg2 = pg and pg:FindFirstChild("BattleGui2")
 	if bg2 and bg2.Enabled then
 		slots = math.max(slots, 2)
-		if OwnedPasses.dual_battle_slot then slots = 3 end
+		if OwnedPasses[DualSlotPassId] then slots = 3 end
 	end
 	return math.clamp(slots, 1, 3)
 end
@@ -2268,14 +2282,15 @@ end
 local PRIORITY_MODES = {
 	"Mutation Macro", "Auto Raid", "Auto Sea Boss", "Auto World Boss",
 	"AutoFarmPortal", "Auto Infinity Castle", "Auto Dungeon", "Story Farm",
-	"Auto Fishing", "Auto Mine", "Auto Dig", "None",
+	"Auto Fishing", "Auto Mine", "Auto Dig", "Hardcore Tower", "Heavens Tower", "None",
 }
 local PriorityOrder = {
-	"Mutation Macro", "Auto Raid", "Auto Fishing",
-	"None", "None", "None", "None", "None", "None", "None",
+	"Mutation Macro", "Story Farm", "Auto Raid", "Auto Sea Boss", "Auto World Boss",
+	"AutoFarmPortal", "Auto Infinity Castle", "Auto Dungeon", "Auto Mine", "Auto Dig",
 }
 local SavedSelections = {
 	fishZone = "Dock (Lobby)",
+	customFishSpot = nil,
 	storyMode = "normal",
 	startWorld = 1,
 	raidDiff = "nightmare",
@@ -2383,20 +2398,19 @@ do
 		return 100 + (meta and meta.defRank or 50)
 	end
 
+	-- SMART CONCURRENCY: a task is only paused when it conflicts on the SAME resource with a higher-priority demanding task:
+	--   move   -> only 1 move task at a time
+	--   slot   -> up to getMaxBattleSlots() slot tasks at a time
+	--   castle -> only 1 castle controller at a time
+	-- Tasks that use different resources (e.g. Auto Fishing[move] + Auto Infinity Castle[slot+castle], or Auto Mine / Auto Dig)
+	-- run together even if their priority slots are far apart.
 	getHigherPriorityBlocker = function(myModeName)
 		local myMeta = MODE_META[myModeName]
 		-- Always yield physical movement while Raid Shop / Relic NPC purchase is running
 		if Window and Window._buyingRaidShop and myMeta and myMeta.move then
 			return "Raid Shop"
 		end
-		-- Always pause Auto Infinity Castle while Ticket/Mutation Macro is actively rolling tickets
-		if myModeName == "Auto Infinity Castle" then
-			if Flags.AutoTicketMacro then return "Auto Macro Loop" end
-			if Flags.AutoMutationMacro and isMutationTriggerActive() then return "Mutation Macro" end
-			if Window and Window._macroRunning then return "Ticket Macro" end
-		end
 		if not Flags.EnablePriority or not myMeta then return nil end
-
 		local myRank = getPriorityRank(myModeName)
 		local myUsesSlot = modeUsesSlot(myModeName)
 		local maxSlots = getMaxBattleSlots()
@@ -2412,32 +2426,27 @@ do
 		if #candidates == 0 then return nil end
 		table.sort(candidates, function(a, b) return a.rank < b.rank end)
 
-		local usedHigherSlots = 0
-		local firstSlotBlocker = nil
+		local slotBlockers = {}
 		for _, c in ipairs(candidates) do
 			local m = c.name
 			local mMeta = MODE_META[m]
 			if mMeta then
-				if mMeta.exclusive then
-					return m
-				end
+				-- move: exclusive physical resource
 				if myMeta.move and mMeta.move then
 					return m
 				end
+				-- castle: exclusive controller resource
 				if myMeta.castle and mMeta.castle then
 					return m
 				end
-				if myModeName == "Auto Infinity Castle" and m == "Auto Raid" and Flags.AutoPauseCastleForRaid then
-					return m
-				end
+				-- slot: limited pool of battle slots
 				if myUsesSlot and modeUsesSlot(m) then
-					usedHigherSlots += 1
-					if not firstSlotBlocker then firstSlotBlocker = m end
-					if usedHigherSlots >= maxSlots then
-						return firstSlotBlocker
-					end
+					table.insert(slotBlockers, m)
 				end
 			end
+		end
+		if myUsesSlot and #slotBlockers >= maxSlots then
+			return slotBlockers[1]
 		end
 		return nil
 	end
@@ -2512,10 +2521,23 @@ local function loadConfig()
 		end
 	end
 	if type(data.selections) == "table" then
-		for _, k in ipairs({ "fishZone", "storyMode", "startWorld", "storyBots", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem" }) do
+		for _, k in ipairs({ "fishZone", "customFishSpot", "storyMode", "startWorld", "storyBots", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem" }) do
 			if data.selections[k] ~= nil then
 				SavedSelections[k] = data.selections[k]
 			end
+		end
+		if type(SavedSelections.customFishSpot) == "table" then
+			local c = SavedSelections.customFishSpot
+			local p, d = c.pos, c.dir
+			local px, py, pz = type(p) == "table" and tonumber(p[1]) or nil, type(p) == "table" and tonumber(p[2]) or nil, type(p) == "table" and tonumber(p[3]) or nil
+			if px and py and pz then
+				local dx, dy, dz = type(d) == "table" and tonumber(d[1]) or -1, type(d) == "table" and tonumber(d[2]) or 0, type(d) == "table" and tonumber(d[3]) or 0
+				SavedSelections.customFishSpot = { pos = { px, py, pz }, dir = { dx or -1, dy or 0, dz or 0 }, name = type(c.name) == "string" and c.name or "Saved Spot" }
+			else
+				SavedSelections.customFishSpot = nil
+			end
+		else
+			SavedSelections.customFishSpot = nil
 		end
 		if type(SavedSelections.slotMode) == "string" then
 			BattleSlotMode = SavedSelections.slotMode
@@ -3609,9 +3631,11 @@ Window._equipBestPet = function(category, force)
 	return okEq
 end
 
--- Authoritative Potion Detection (SyncPotion + WeatherGui Icon + u438 overrides + 30s safety cooldown)
+-- Authoritative Potion Detection (SyncPotion + WeatherGui Icon by slot family + 30s safety cooldown per slot)
 Window._syncPotionData = nil
+Window._potionSyncReady = false
 Window._lastPotionUsedAt = {}
+Window._lastPotionSlotUsedAt = {}
 Window._potionIconOverrides = {
 	luck_potion_1 = "rbxassetid://96607862527407",
 	luck_potion_2 = "rbxassetid://114272981681130",
@@ -3623,12 +3647,44 @@ Window._potionIconOverrides = {
 	star_potion = "rbxassetid://83577538449717",
 	boss_potion = "rbxassetid://129499790469959",
 }
+local POTION_SLOT_KEYS = {
+	luck_potion_1 = "luck", luck_potion_2 = "luck", luck_potion_3 = "luck", hw_luck_potion = "luck", xmas_luck_potion = "luck",
+	roll_speed_1 = "rollSpeed", roll_speed_2 = "rollSpeed", roll_speed_3 = "rollSpeed", hw_roll_speed_potion = "rollSpeed",
+	corrupted_potion = "corrupted", star_potion = "star", boss_potion = "boss",
+	evolution_potion = "evo", climber_potion = "climber", neptune_potion = "neptune", event_potion = "event",
+	xmas_fortune_potion = "xmas:fortune", xmas_gingerbread_potion = "xmas:gingerbread", xmas_snowfall_potion = "xmas:snowfall",
+}
+Window._potionSlotKey = function(pid)
+	return POTION_SLOT_KEYS[pid] or tostring(pid)
+end
 do
 	local rSyncPot = getRemote("SyncPotion")
 	if rSyncPot and rSyncPot:IsA("RemoteEvent") then
 		table.insert(Connections, rSyncPot.OnClientEvent:Connect(function(data)
-			if type(data) == "table" then Window._syncPotionData = data end
+			Window._syncPotionData = type(data) == "table" and data or {}
+			Window._potionSyncReady = true
 		end))
+	end
+end
+
+-- Do not fire UseItem for potions before SyncPotion arrives or the WeatherGui PotionGrid has been live for a short settle window
+Window._waitPotionSync = function(maxWait)
+	if Window._potionSyncReady then return true end
+	maxWait = tonumber(maxWait) or 2.0
+	local t0, gridSince = os.clock(), nil
+	while true do
+		if Window._syncPotionData ~= nil then Window._potionSyncReady = true; return true end
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		local wg = pg and pg:FindFirstChild("WeatherGui")
+		local grid = wg and wg:FindFirstChild("PotionIndicator") and wg.PotionIndicator:FindFirstChild("PotionGrid")
+		if grid then
+			gridSince = gridSince or os.clock()
+			if (os.clock() - gridSince) >= 1.2 then Window._potionSyncReady = true; return true end
+		else
+			gridSince = nil
+		end
+		if (os.clock() - t0) >= maxWait then return false end
+		task.wait(0.1)
 	end
 end
 
@@ -3648,60 +3704,73 @@ Window._getActivePotionIcons = function()
 	return activeImgs
 end
 
+Window._potionIconSlotMap = nil
+Window._getPotionIconSlotMap = function(byId)
+	if Window._potionIconSlotMap then return Window._potionIconSlotMap end
+	local map = {}
+	if type(byId) == "table" then
+		for pid, info in pairs(byId) do
+			if type(info) == "table" and info.type == "potion" and info.usable == true and type(info.image) == "string" and info.image ~= "" then
+				map[info.image] = Window._potionSlotKey(pid)
+			end
+		end
+	end
+	for pid, ov in pairs(Window._potionIconOverrides) do
+		if type(ov) == "string" and ov ~= "" then map[ov] = Window._potionSlotKey(pid) end
+	end
+	if type(byId) == "table" and next(byId) then Window._potionIconSlotMap = map end
+	return map
+end
+
 Window._isPotionActive = function(pid, byId, activeImgs)
-	-- Layer 1: Server SyncPotion data (exact potion id matching per slot)
+	local slotKey = Window._potionSlotKey(pid)
+	-- Layer 1: Server SyncPotion data — ANY active potion in the same slot blocks every id of that slot
 	local sp = Window._syncPotionData
 	if type(sp) == "table" then
 		local nowT = os.time()
 		local function slotActive(slot)
 			if type(slot) ~= "table" then return false end
-			if slot.id ~= nil and slot.id ~= pid then return false end
 			if slot.paused == true or slot.userPaused == true then return true end
 			return (tonumber(slot.expiresAt) or 0) > nowT
 		end
-		local slotKey = nil
-		if pid == "luck_potion_1" or pid == "luck_potion_2" or pid == "luck_potion_3" or pid == "hw_luck_potion" or pid == "xmas_luck_potion" then
-			slotKey = "luck"
-		elseif pid == "roll_speed_1" or pid == "roll_speed_2" or pid == "roll_speed_3" or pid == "hw_roll_speed_potion" then
-			slotKey = "rollSpeed"
-		elseif pid == "corrupted_potion" then slotKey = "corrupted"
-		elseif pid == "star_potion" then slotKey = "star"
-		elseif pid == "boss_potion" then slotKey = "boss"
-		elseif pid == "evolution_potion" then slotKey = "evo"
-		elseif pid == "climber_potion" then slotKey = "climber"
-		elseif pid == "neptune_potion" then slotKey = "neptune"
-		elseif pid == "event_potion" then slotKey = "event" end
-		if slotKey and slotActive(sp[slotKey]) then return true end
+		if slotActive(sp[slotKey]) then return true end
 		if type(sp.xmas) == "table" then
 			for _, x in ipairs(sp.xmas) do
-				if type(x) == "table" and x.id == pid then
-					if x.paused == true or x.userPaused == true then return true end
-					if (tonumber(x.expiresAt) or 0) > nowT then return true end
-				end
+				if type(x) == "table" and slotActive(x) and (x.id == pid or Window._potionSlotKey(x.id) == slotKey) then return true end
 			end
 		end
 	end
-	-- Layer 2: WeatherGui PotionSlot.Icon (exact potion id only, NO cross-slot contamination)
+	-- Layer 2: WeatherGui PotionSlot.Icon matched by potion slot family (e.g. any roll speed icon blocks roll_speed_1/2/3)
 	activeImgs = activeImgs or Window._getActivePotionIcons()
+	local iconSlot = Window._getPotionIconSlotMap(byId)
+	for img in pairs(activeImgs) do
+		if iconSlot[img] == slotKey then return true end
+	end
 	local ov = Window._potionIconOverrides[pid]
 	if ov and activeImgs[ov] then return true end
 	local info = byId and byId[pid]
 	if info and info.image and activeImgs[info.image] then return true end
-	-- Layer 3: 30s safety cooldown to prevent spamming while server syncs
+	-- Layer 3: 30s safety cooldown per id AND per slot family (prevents using another id of the same type while server syncs)
 	local lastAt = Window._lastPotionUsedAt[pid]
 	if lastAt and (os.clock() - lastAt) < 30 then return true end
+	local slotAt = Window._lastPotionSlotUsedAt[slotKey]
+	if slotAt and (os.clock() - slotAt) < 30 then return true end
 	return false
 end
 
 Window._usePotionOnce = function(pid, byId, activeImgs)
+	if not Window._potionSyncReady then return false end
 	if Window._isPotionActive(pid, byId, activeImgs) then return false end
-	Window._lastPotionUsedAt[pid] = os.clock()
+	local nowC = os.clock()
+	Window._lastPotionUsedAt[pid] = nowC
+	Window._lastPotionSlotUsedAt[Window._potionSlotKey(pid)] = nowC
 	fireRemote("UseItem", pid, 1)
 	return true
 end
 
 Window._popBestLuckPotions = function()
 	local popped = {}
+	if not Window._waitPotionSync(2.0) then return popped end
 	local okI, ItemData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ItemData")) end)
 	local byId = (okI and type(ItemData) == "table" and ItemData.ById) or {}
 	if not next(OwnedItemsCache) then
@@ -3716,6 +3785,7 @@ Window._popBestLuckPotions = function()
 			if Window._usePotionOnce(pid, byId, activeImgs) then
 				popped[pid] = true
 				task.wait(0.2)
+				activeImgs = Window._getActivePotionIcons()
 			end
 		end
 	end
@@ -3727,6 +3797,7 @@ Window._popBestLuckPotions = function()
 				if Window._usePotionOnce(pid, byId, activeImgs) then
 					popped[pid] = true
 					task.wait(0.2)
+					activeImgs = Window._getActivePotionIcons()
 				end
 				break
 			end
@@ -3739,6 +3810,7 @@ Window._popBestLuckPotions = function()
 			if Window._usePotionOnce(pid, byId, activeImgs) then
 				popped[pid] = true
 				task.wait(0.2)
+				activeImgs = Window._getActivePotionIcons()
 			end
 		end
 	end
@@ -5794,6 +5866,96 @@ do
 	task.delay(1.0, function() fireRemote("SeaBossAction", "sync") end)
 end
 
+-- ==================== Streaming / Gameplay-Paused helpers ====================
+Window._isGameplayPaused = function()
+	local lp = LocalPlayer
+	local okP, v = pcall(function() return lp.GameplayPaused == true end)
+	if okP and v then return true end
+	local okA, a = pcall(function() return lp:GetAttribute("GameplayPaused") == true end)
+	if okA and a then return true end
+	return false
+end
+Window._hideGameplayPausedUI = function()
+	local roots = { game:GetService("CoreGui"), (gethui and gethui()) or nil }
+	for _, root in ipairs(roots) do
+		if root then
+			local okD, desc = pcall(function() return root:GetDescendants() end)
+			if okD and desc then
+				for _, d in ipairs(desc) do
+					local n = string.lower(tostring(d.Name))
+					if n:find("gameplaypause") or n:find("gameplay paused") or n == "streamingpausedialog" then
+						pcall(function()
+							if d:IsA("ScreenGui") then d.Enabled = false
+							elseif d:IsA("GuiObject") then d.Visible = false end
+						end)
+					end
+				end
+			end
+		end
+	end
+end
+-- Ask Roblox to stream around targetPos BEFORE a far CFrame move (prevents "Gameplay Paused")
+Window._streamAround = function(targetPos, timeout)
+	if typeof(targetPos) ~= "Vector3" then return false end
+	if Window._streamPending then return false end
+	local lp = LocalPlayer
+	local done = false
+	local waitMax = tonumber(timeout) or 2.0
+	Window._streamPending = true
+	task.spawn(function()
+		pcall(function()
+			if lp.RequestStreamAroundAsync then
+				lp:RequestStreamAroundAsync(targetPos, waitMax)
+			end
+		end)
+		Window._streamPending = false
+		done = true
+	end)
+	local t0 = os.clock()
+	while (not done) and (os.clock() - t0) < (waitMax + 0.3) do
+		if Window._isGameplayPaused() then Window._hideGameplayPausedUI() end
+		task.wait(0.05)
+	end
+	return done
+end
+-- Wait briefly while Roblox's streaming pause is active (short timeout so the script never hangs)
+Window._waitNotPaused = function(timeout)
+	local t0 = os.clock()
+	local dur = tonumber(timeout) or 2.0
+	local lastHide = 0
+	while Window._isGameplayPaused() and (os.clock() - t0) < dur do
+		if (os.clock() - lastHide) >= 0.25 then
+			lastHide = os.clock()
+			Window._hideGameplayPausedUI()
+		end
+		task.wait(0.1)
+	end
+	return not Window._isGameplayPaused()
+end
+-- Safe CFrame teleport: pre-streams far destinations, waits out any pause, moves, then waits again
+Window._streamedCFrame = function(hrp, targetCFrame, streamTimeout, moveThreshold)
+	if not (hrp and typeof(targetCFrame) == "CFrame") then return false end
+	local targetPos = targetCFrame.Position
+	local dist = 0
+	local okPos, curPos = pcall(function() return hrp.Position end)
+	if okPos and typeof(curPos) == "Vector3" then dist = (curPos - targetPos).Magnitude end
+	if dist > (moveThreshold or 80) then
+		local now = os.clock()
+		-- throttle repeated far teleports to the same target (each far jump can trigger Gameplay Paused)
+		if Window._lastFarTeleportAt and (now - Window._lastFarTeleportAt) < 1.0 and Window._lastFarTeleportTarget and (Window._lastFarTeleportTarget - targetPos).Magnitude < 10 then
+			return false
+		end
+		Window._lastFarTeleportAt = now
+		Window._lastFarTeleportTarget = targetPos
+		Window._streamAround(targetPos, streamTimeout or 2.0)
+		Window._waitNotPaused(1.2)
+	end
+	local okSet = pcall(function() hrp.CFrame = targetCFrame end)
+	if not okSet then return false end
+	Window._waitNotPaused(1.5)
+	return true
+end
+
 local function tpToSeaBoss()
 	local okS, SBD = pcall(function() return require(ReplicatedStorage.ModuleScripts.SeaBossData) end)
 	local rng = (okS and SBD and tonumber(SBD.FightRange)) or 30
@@ -5833,6 +5995,7 @@ local function tpToSeaBoss()
 			task.wait(0.15)
 			if inLobbyMap() then break end
 		end
+		Window._waitNotPaused(2.0)
 		task.wait(0.5)
 	end
 	if not bossReady() then return false end
@@ -5844,19 +6007,20 @@ local function tpToSeaBoss()
 		if hum and hum.SeatPart then hum.Sit = false; task.wait(0.1) end
 		local dock = SeaBossState.dockPosition
 		if (hrp.Position - dock).Magnitude > (rng - 4) then
-			hrp.CFrame = CFrame.new(dock + Vector3.new(0, 4, 0))
-			task.wait(0.25)
+			-- Pre-stream the new Dagon area + wait out any "Gameplay Paused" before/after the far move
+			Window._streamedCFrame(hrp, CFrame.new(dock + Vector3.new(0, 4, 0)), 2.5, 60)
+			task.wait(0.3)
 		end
 		return (hrp.Position - dock).Magnitude <= rng
 	end
-	-- Move to the NEW Dagon area: official SeaBossAction("teleport") when allowed + direct fallback,
-	-- then wait for the new SeaBossZone to stream in around the new dockPosition.
+	-- Move to the NEW Dagon area: official SeaBossAction("teleport") when allowed + streamed direct fallback,
+	-- then wait for the new SeaBossZone to stream in around the new dockPosition. (Syncs/teleports throttled to avoid pause spam)
 	local deadline = os.clock() + 8.0
 	local lastTeleportTry = 0
 	local lastSyncAt = 0
 	while os.clock() < deadline do
 		if not bossReady() then
-			if (os.clock() - lastSyncAt) >= 1.0 then
+			if (os.clock() - lastSyncAt) >= 2.5 then
 				lastSyncAt = os.clock()
 				fireRemote("SeaBossAction", "sync")
 			end
@@ -5866,15 +6030,17 @@ local function tpToSeaBoss()
 			local dock = SeaBossState.dockPosition
 			local far = hrp == nil or (hrp.Position - dock).Magnitude > (rng - 4)
 			if far then
+				Window._waitNotPaused(1.0)
 				-- 1) Official server teleport (same remote the in-game Dagon waypoint uses)
-				if SeaBossState.canTeleport == true and (os.clock() - lastTeleportTry) >= 1.2 then
+				if SeaBossState.canTeleport == true and (os.clock() - lastTeleportTry) >= 2.0 then
 					lastTeleportTry = os.clock()
 					fireRemote("SeaBossAction", "teleport")
-					task.wait(0.35)
+					task.wait(0.4)
+					Window._waitNotPaused(1.0)
 					hrp = getHrp()
 					if hrp and (hrp.Position - dock).Magnitude <= rng then far = false end
 				end
-				-- 2) Direct move fallback
+				-- 2) Streamed direct move fallback only (never raw CFrame into unstreamed far areas)
 				if far then
 					ensureNearDock()
 					hrp = getHrp()
@@ -5885,11 +6051,11 @@ local function tpToSeaBoss()
 			if not far and sbz then
 				return true
 			end
-			if (os.clock() - lastSyncAt) >= 1.5 then
+			if (os.clock() - lastSyncAt) >= 3.0 then
 				lastSyncAt = os.clock()
 				fireRemote("SeaBossAction", "sync")
 			end
-			task.wait(0.25)
+			task.wait(0.35)
 		end
 	end
 	local hrp = getHrp()
@@ -6078,6 +6244,24 @@ Window._getSeaBossFishSpot = function()
 	local edgeR = math.max(4, (islandRadius or 0) - 4)
 	if islandRadius and islandRadius >= 18 then edgeR = islandRadius - 3 end
 	local standPos = islandCenter + dir * edgeR
+	-- While Dagon is active, keep the stand point INSIDE FightRange (30) of dockPosition:
+	-- if the island edge facing the vortex is farther than FightRange, stop on the line from dock toward that edge at (FightRange - 4).
+	if dock then
+		local okSB, SBData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("SeaBossData")) end)
+		local fightR = (okSB and SBData and tonumber(SBData.FightRange)) or 30
+		local maxR = math.max(4, fightR - 4)
+		local standFromDock = Vector3.new(standPos.X - dock.X, 0, standPos.Z - dock.Z)
+		if standFromDock.Magnitude > maxR then
+			local dirFromDock = standFromDock.Unit
+			local dockFlat = Vector3.new(dock.X, waterY, dock.Z)
+			local clamped = dockFlat + dirFromDock * maxR
+			-- If dock is basically at the island centre, aim along the vortex direction instead
+			if Vector3.new(dock.X - islandCenter.X, 0, dock.Z - islandCenter.Z).Magnitude < 2 then
+				clamped = dockFlat + dir * maxR
+			end
+			standPos = clamped
+		end
+	end
 	local spot = {
 		pos = Vector3.new(standPos.X, waterY, standPos.Z),
 		dir = dir,
@@ -6183,22 +6367,22 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 						if hrp and SeaBossState and typeof(SeaBossState.dockPosition) == "Vector3" then
 							local dock = SeaBossState.dockPosition
 							if (hrp.Position - dock).Magnitude > (fightRange - 2) then
-								-- Keep FightRange while staying on the side of the island edge facing the vortex/circle
+								-- Keep FightRange while staying on the side of the island edge facing the vortex/circle (streamed + throttled)
 								local flat = Vector3.new(hrp.Position.X - dock.X, 0, hrp.Position.Z - dock.Z)
 								if flat.Magnitude < 0.01 then flat = Vector3.new(-1, 0, 0) end
 								flat = flat.Unit
-								hrp.CFrame = CFrame.new(dock + flat * math.max(6, fightRange - 6) + Vector3.new(0, 3, 0))
+								Window._streamedCFrame(hrp, CFrame.new(dock + flat * math.max(6, fightRange - 6) + Vector3.new(0, 3, 0)), 2.0, 80)
 								task.wait(0.15)
 							end
 						end
 					end
-					if (os.clock() - lastSync) >= 2.0 then
+					if (os.clock() - lastSync) >= 3.0 then
 						lastSync = os.clock()
 						fireRemote("SeaBossAction", "sync")
 					end
 					task.wait(arrived and 0.7 or 0.3)
 				else
-					if (os.clock() - lastSync) >= 2.0 then
+					if (os.clock() - lastSync) >= 3.0 then
 						lastSync = os.clock()
 						fireRemote("SeaBossAction", "sync")
 					end
@@ -7546,19 +7730,25 @@ ToggleRefs.AutoPopPotions = PLeft:Toggle({
 			local okI, ItemData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ItemData")) end)
 			local byId = (okI and type(ItemData) == "table" and ItemData.ById) or {}
 			while Flags.AutoPopPotions do
-				local activeImgs = getActivePotionImages()
-				local usedAny = false
-				for _, id in ipairs(POTION_IDS) do
-					if not Flags.AutoPopPotions then break end
-					if SelectedPotions[id] then
-						if Window._usePotionOnce(id, byId, activeImgs) then
-							OpStatus:UpdateName("Popped 1x: " .. id)
-							usedAny = true
-							task.wait(0.35)
+				if not Window._waitPotionSync(2.0) then
+					OpStatus:UpdateName("Potions: Waiting for sync...")
+					task.wait(1.0)
+				else
+					local activeImgs = getActivePotionImages()
+					local usedAny = false
+					for _, id in ipairs(POTION_IDS) do
+						if not Flags.AutoPopPotions then break end
+						if SelectedPotions[id] then
+							if Window._usePotionOnce(id, byId, activeImgs) then
+								OpStatus:UpdateName("Popped 1x: " .. id)
+								usedAny = true
+								task.wait(0.35)
+								activeImgs = getActivePotionImages()
+							end
 						end
 					end
+					task.wait(usedAny and 3.0 or 2.0)
 				end
-				task.wait(usedAny and 3.0 or 2.0)
 			end
 		end)
 	end,
@@ -7869,38 +8059,66 @@ local function fishEnsureRod()
 	return false
 end
 
-local FISH_ZONE_OPTS = {
-	"Dock (Lobby)",
-	"Coastal Shallows (+0 Luck)",
-	"Coral Reef (+0.05 Luck)",
-	"Deep Blue (+0.10 Luck)",
-	"Abyssal Trench (+0.15 Luck)",
-	"Tempest Sea (+0.20 Luck)",
-	"Golden Shoals (+0.25 Luck)",
-	"Windward Waters (+0.30 Luck)",
-	"Crystal Reach (+0.35 Luck)",
-	"Abandoned Island (+0.25 Luck)",
-	"Twin Beaches (+0.30 Luck)",
-	"Windmill Isle (+0.35 Luck)",
-	"Sky Quarry (+0.40 Luck — Best)",
+-- Fishing locations are built at runtime from FishingData (Zones + Landmarks)
+local FISH_ZONE_OPTS = { "Dock (Lobby)" }
+local FISH_ZONE_DIST, FISH_ZONE_LANDMARK, FISH_ISLANDS = {}, {}, {}
+do
+	local okF, FD = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("FishingData")) end)
+	local function luckTag(v)
+		v = tonumber(v) or 0
+		return v <= 0 and "+0" or string.format("+%.2f", v)
+	end
+	if okF and type(FD) == "table" then
+		for _, z in ipairs(type(FD.Zones) == "table" and FD.Zones or {}) do
+			if type(z) == "table" and z.name and tonumber(z.half) then
+				local label = string.format("%s (%s Luck)", tostring(z.name), luckTag(z.luck))
+				FISH_ZONE_OPTS[#FISH_ZONE_OPTS + 1] = label
+				-- Stand at 90% of the zone half-width: past the inner zone, still inside this zone wall
+				FISH_ZONE_DIST[label] = math.floor(tonumber(z.half) * 0.9)
+			end
+		end
+		local best = nil
+		for _, lm in ipairs(type(FD.Landmarks) == "table" and FD.Landmarks or {}) do
+			if type(lm) == "table" and lm.id and lm.name then
+				FISH_ISLANDS[#FISH_ISLANDS + 1] = { id = tostring(lm.id), name = tostring(lm.name) }
+				if not best or (tonumber(lm.luck) or 0) > (tonumber(best.luck) or 0) then best = lm end
+			end
+		end
+		for _, isl in ipairs(FISH_ISLANDS) do
+			local lm = FD.LandmarksById and FD.LandmarksById[isl.id] or {}
+			local label = string.format("%s (%s Luck%s)", isl.name, luckTag(lm.luck), lm == best and " — Best" or "")
+			FISH_ZONE_OPTS[#FISH_ZONE_OPTS + 1] = label
+			FISH_ZONE_LANDMARK[label] = isl.id
+		end
+	end
+end
+-- Fixed saved standing position (captured live from LocalPlayer HumanoidRootPart.Position)
+local FISH_ZONE_CUSTOM = {
+	["My Spot (-498, 14, -40262)"] = {
+		pos = Vector3.new(-498.0, 14.01, -40262.0),
+		dir = Vector3.new(-1, 0, 0),
+	},
 }
-local FISH_ZONE_DIST = {
-	["Coastal Shallows (+0 Luck)"] = 700,
-	["Coral Reef (+0.05 Luck)"] = 1550,
-	["Deep Blue (+0.10 Luck)"] = 2300,
-	["Abyssal Trench (+0.15 Luck)"] = 3400,
-	["Tempest Sea (+0.20 Luck)"] = 4700,
-	["Golden Shoals (+0.25 Luck)"] = 5800,
-	["Windward Waters (+0.30 Luck)"] = 7100,
-	["Crystal Reach (+0.35 Luck)"] = 8600,
-}
--- Real island landmarks from FishingData.Landmarks (luck bonus higher than the zone itself; Sky Quarry +0.40 is the best in game)
-local FISH_ZONE_LANDMARK = {
-	["Abandoned Island (+0.25 Luck)"] = "abandoned_island",
-	["Twin Beaches (+0.30 Luck)"] = "twin_beaches",
-	["Windmill Isle (+0.35 Luck)"] = "windmill_isle",
-	["Sky Quarry (+0.40 Luck — Best)"] = "sky_quarry",
-}
+for customLabel in pairs(FISH_ZONE_CUSTOM) do FISH_ZONE_OPTS[#FISH_ZONE_OPTS + 1] = customLabel end
+-- User-saved checkpoint spot (stored in SavedSelections.customFishSpot / config JSON)
+local SAVED_SPOT_LABEL = "Saved Spot (Checkpoint)"
+Window._getSavedSpotVec = function()
+	local c = SavedSelections.customFishSpot
+	local p = type(c) == "table" and c.pos or nil
+	local x, y, z = type(p) == "table" and tonumber(p[1]) or nil, type(p) == "table" and tonumber(p[2]) or nil, type(p) == "table" and tonumber(p[3]) or nil
+	if not (x and y and z) then return nil end
+	local d = type(c) == "table" and c.dir or nil
+	local dx = type(d) == "table" and tonumber(d[1]) or -1
+	local dy = type(d) == "table" and tonumber(d[2]) or 0
+	local dz = type(d) == "table" and tonumber(d[3]) or 0
+	return Vector3.new(x, y, z), Vector3.new(dx or -1, dy or 0, dz or 0)
+end
+Window._syncSavedSpotOption = function()
+	local has, idx = Window._getSavedSpotVec() ~= nil, table.find(FISH_ZONE_OPTS, SAVED_SPOT_LABEL)
+	if has and not idx then FISH_ZONE_OPTS[#FISH_ZONE_OPTS + 1] = SAVED_SPOT_LABEL
+	elseif not has and idx then table.remove(FISH_ZONE_OPTS, idx) end
+end
+Window._syncSavedSpotOption()
 local function fishGetPlat()
 	local plat = workspace:FindFirstChild("SkyBlueFishPlat")
 	if not plat or not plat:IsA("BasePart") then
@@ -7941,6 +8159,16 @@ local function fishGetSpot()
 		local standPos = plat.Position + Vector3.new(0, 3.2, 0)
 		local dir = fishNormalizeDir(Window._fishCastDir, hrp.CFrame.LookVector)
 		return { pos = standPos, castDir = dir }
+	end
+	-- User-saved checkpoint spot (exact saved position + view direction)
+	if SelectedFishZone == SAVED_SPOT_LABEL then
+		local sp, sd = Window._getSavedSpotVec()
+		if sp then return { pos = sp, castDir = fishNormalizeDir(sd, Vector3.new(-1, 0, 0)) } end
+	end
+	-- Saved custom standing position option
+	local customSpot = FISH_ZONE_CUSTOM[SelectedFishZone]
+	if customSpot then
+		return { pos = customSpot.pos, castDir = customSpot.dir or Vector3.new(-1, 0, 0) }
 	end
 	-- Real island landmarks from FishingData (higher Luck than normal zone spots)
 	local landmarkId = FISH_ZONE_LANDMARK[SelectedFishZone]
@@ -7988,10 +8216,33 @@ local function fishMoveToSpot()
 		hum.Sit = false
 		task.wait(0.1)
 	end
+	-- Never push the character while Roblox's streaming "Gameplay Paused" screen is active
+	if Window._waitNotPaused then Window._waitNotPaused(1.0) end
 	local standPos = spot.pos
-	if (hrp.Position - standPos).Magnitude > 6 then
-		hrp.CFrame = CFrame.lookAt(standPos, standPos + spot.castDir)
-		task.wait(0.25)
+	local dist = (hrp.Position - standPos).Magnitude
+	if dist > 6 then
+		local nowT = os.clock()
+		local nearRecenter = dist <= 60
+		-- Reduce repeat recentering jitter: near moves to the same spot at most once every 1.5s
+		local skip = false
+		if nearRecenter and Window._lastFishRecenterAt and (nowT - Window._lastFishRecenterAt) < 1.5 and Window._lastFishRecenterTarget and (Window._lastFishRecenterTarget - standPos).Magnitude < 4 then
+			skip = true
+		end
+		if not skip then
+			if nearRecenter then
+				Window._lastFishRecenterAt = nowT
+				Window._lastFishRecenterTarget = standPos
+			end
+			local targetCF = CFrame.lookAt(standPos, standPos + spot.castDir)
+			if Window._streamedCFrame then
+				-- Far moves: short-timeout RequestStreamAroundAsync first, waits out pause, throttles repeated far jumps
+				Window._streamedCFrame(hrp, targetCF, nearRecenter and 1.0 or 1.5, 60)
+			else
+				hrp.CFrame = targetCF
+			end
+			if Window._waitNotPaused then Window._waitNotPaused(1.2) end
+			task.wait(0.3)
+		end
 	end
 	return spot.castDir
 end
@@ -8012,14 +8263,21 @@ Window._fishOneTick = function(zoneOverride, customPos, customDir)
 	local prevZone = SelectedFishZone
 	local prevCustom = Window._fishCustomPos
 	local prevDir = Window._fishCastDir
+	-- Keep this tick's own custom spot/dir in locals too: a SeaBoss invalidation during this tick may clear the globals
+	local tickCustomPos = nil
+	local tickCastDir = nil
 	if type(customPos) == "table" and typeof(customPos.pos) == "Vector3" then
 		-- rich spot object: { pos = Vector3, dir = Vector3 } (e.g. SeaBoss island edge + cast direction toward vortex)
-		Window._fishCustomPos = customPos.pos
-		Window._fishCastDir = (typeof(customPos.dir) == "Vector3" and customPos.dir) or customDir
+		tickCustomPos = customPos.pos
+		tickCastDir = (typeof(customPos.dir) == "Vector3" and customPos.dir) or customDir
+		Window._fishCustomPos = tickCustomPos
+		Window._fishCastDir = tickCastDir
 	elseif typeof(customPos) == "Vector3" then
-		Window._fishCustomPos = customPos
-		Window._fishCastDir = customDir
-	elseif type(zoneOverride) == "string" and (FISH_ZONE_DIST[zoneOverride] or FISH_ZONE_LANDMARK[zoneOverride]) then
+		tickCustomPos = customPos
+		tickCastDir = customDir
+		Window._fishCustomPos = tickCustomPos
+		Window._fishCastDir = tickCastDir
+	elseif type(zoneOverride) == "string" and (FISH_ZONE_DIST[zoneOverride] or FISH_ZONE_LANDMARK[zoneOverride] or FISH_ZONE_CUSTOM[zoneOverride] or (zoneOverride == SAVED_SPOT_LABEL and Window._getSavedSpotVec() ~= nil)) then
 		SelectedFishZone = zoneOverride
 	end
 	if not isInLobby() then
@@ -8027,6 +8285,7 @@ Window._fishOneTick = function(zoneOverride, customPos, customDir)
 		SelectedFishZone = prevZone
 		Window._fishCustomPos = prevCustom
 		Window._fishCastDir = prevDir
+		Window._waitNotPaused(2.0)
 		task.wait(2.0)
 		return
 	end
@@ -8074,10 +8333,23 @@ Window._fishOneTick = function(zoneOverride, customPos, customDir)
 			if type(st) == "table" and st.fishing == true then
 				FishState = "waiting"
 			else
+				-- Re-assert this tick's custom spot if it was cleared mid-tick (never fall back to the user's saved zone mid-tick)
+				if tickCustomPos ~= nil then
+					Window._fishCustomPos = tickCustomPos
+					Window._fishCastDir = tickCastDir
+				end
 				fishMoveToSpot()
-				fishEnsureRod()
-				pcall(function() fireRemote("FishingSetAuto", true) end)
-				fishDoCast()
+				if Window._waitNotPaused and Window._waitNotPaused(1.5) == false then
+					-- Still in a streaming pause: don't throw the rod yet; retry next tick
+				else
+					fishEnsureRod()
+					pcall(function() fireRemote("FishingSetAuto", true) end)
+					if tickCustomPos ~= nil then
+						Window._fishCustomPos = tickCustomPos
+						Window._fishCastDir = tickCastDir
+					end
+					fishDoCast()
+				end
 			end
 		end
 		task.wait(0.5)
@@ -8223,29 +8495,88 @@ ToggleRefs.AutoFish = FishSec:Toggle({
 	end,
 })
 
-FishSec:Dropdown({
-	Name = "Fishing Location",
-	Options = FISH_ZONE_OPTS,
-	Default = table.find(FISH_ZONE_OPTS, SelectedFishZone) or 1,
-	Required = true,
-	Callback = function(v)
-		SelectedFishZone = v
-		SavedSelections.fishZone = v
-		FishState = "idle"
-		FishReelSent = false
-	end,
-})
+do
+	local function savedSpotText()
+		local pos, dir = Window._getSavedSpotVec()
+		if not pos then return "Saved Spot: None" end
+		return string.format("Saved Spot: (%.1f, %.1f, %.1f) — dir (%.2f, %.2f, %.2f)", pos.X, pos.Y, pos.Z, dir.X, dir.Y, dir.Z)
+	end
+	local SavedSpotLbl = FishSec:Label({ Text = savedSpotText() })
+	local FishLocationDD
+	FishLocationDD = FishSec:Dropdown({
+		Name = "Fishing Location",
+		Options = FISH_ZONE_OPTS,
+		Default = table.find(FISH_ZONE_OPTS, SelectedFishZone) or 1,
+		Required = true,
+		Callback = function(v)
+			SelectedFishZone = v
+			SavedSelections.fishZone = v
+			FishState = "idle"
+			FishReelSent = false
+			if v == SAVED_SPOT_LABEL and not Window._getSavedSpotVec() then
+				SelectedFishZone = "Dock (Lobby)"
+				SavedSelections.fishZone = SelectedFishZone
+				FishLocationDD:SetOptions(FISH_ZONE_OPTS, 1)
+			end
+		end,
+	})
 
-FishSec:Button({
-	Name = "Teleport to Zone",
-	Callback = function()
-		if not isInLobby() then
-			fireRemote("TeleportToWorld", "lobby")
-			task.wait(1.8)
-		end
-		fishMoveToSpot()
-	end,
-})
+	FishSec:Button({
+		Name = "Save Current Spot as Checkpoint",
+		Callback = function()
+			local char = LocalPlayer.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if not hrp then
+				Window:Notify({ Title = "Saved Spot", Description = "Character not ready.", Lifetime = 2.5 })
+				return
+			end
+			local p, look = hrp.Position, hrp.CFrame.LookVector
+			SavedSelections.customFishSpot = {
+				pos = { p.X, p.Y, p.Z },
+				dir = { look.X, look.Y, look.Z },
+				name = "Saved Spot",
+			}
+			Window._syncSavedSpotOption()
+			SelectedFishZone = SAVED_SPOT_LABEL
+			SavedSelections.fishZone = SAVED_SPOT_LABEL
+			FishLocationDD:SetOptions(FISH_ZONE_OPTS, SAVED_SPOT_LABEL)
+			SavedSpotLbl:UpdateName(savedSpotText())
+			FishState = "idle"
+			FishReelSent = false
+			saveConfig(true)
+			Window:Notify({ Title = "Saved Spot", Description = string.format("Checkpoint saved: (%.1f, %.1f, %.1f)", p.X, p.Y, p.Z), Lifetime = 2.5 })
+		end,
+	})
+
+	FishSec:Button({
+		Name = "Clear Saved Spot",
+		Callback = function()
+			SavedSelections.customFishSpot = nil
+			Window._syncSavedSpotOption()
+			if SelectedFishZone == SAVED_SPOT_LABEL then
+				SelectedFishZone = "Dock (Lobby)"
+				SavedSelections.fishZone = SelectedFishZone
+			end
+			FishLocationDD:SetOptions(FISH_ZONE_OPTS, table.find(FISH_ZONE_OPTS, SelectedFishZone) or 1)
+			SavedSpotLbl:UpdateName(savedSpotText())
+			FishState = "idle"
+			FishReelSent = false
+			saveConfig(true)
+			Window:Notify({ Title = "Saved Spot", Description = "Saved checkpoint cleared.", Lifetime = 2.5 })
+		end,
+	})
+
+	FishSec:Button({
+		Name = "Teleport to Zone",
+		Callback = function()
+			if not isInLobby() then
+				fireRemote("TeleportToWorld", "lobby")
+				task.wait(1.8)
+			end
+			fishMoveToSpot()
+		end,
+	})
+end
 
 DigSec:Header({ Name = "Digging" })
 ToggleRefs.AutoDig = DigSec:Toggle({
@@ -9587,26 +9918,22 @@ do
 
 	local IslandSec = ActTab:Section({ Side = "Right" })
 	IslandSec:Header({ Name = "Islands & Fishing Rebirth" })
-	local ISLAND_MAP = {
-		["Abandoned Island (Sacrifice)"] = "abandoned_island",
-		["Twin Beaches (Shovel/Detector)"] = "twin_beaches",
-		["Windmill Isle (Dig/Craft)"] = "windmill_isle",
-		["Sky Quarry (Mining)"] = "sky_quarry",
-	}
-	IslandSec:Dropdown({
-		Name = "Teleport to Island",
-		Options = {
-			"Abandoned Island (Sacrifice)",
-			"Twin Beaches (Shovel/Detector)",
-			"Windmill Isle (Dig/Craft)",
-			"Sky Quarry (Mining)",
-		},
-		Default = 1,
-		Callback = function(v)
-			local id = ISLAND_MAP[v]
-			if id then fireRemote("FishingIslandTeleport", id) end
-		end,
-	})
+	local islandNames, ISLAND_MAP = {}, {}
+	for _, isl in ipairs(FISH_ISLANDS) do
+		table.insert(islandNames, isl.name)
+		ISLAND_MAP[isl.name] = isl.id
+	end
+	if #islandNames > 0 then
+		IslandSec:Dropdown({
+			Name = "Teleport to Island",
+			Options = islandNames,
+			Default = 1,
+			Callback = function(v)
+				local id = ISLAND_MAP[v]
+				if id then fireRemote("FishingIslandTeleport", id) end
+			end,
+		})
+	end
 	IslandSec:Button({
 		Name = "TP to Magical Book (Fishing Rebirth)",
 		Callback = function()
@@ -9649,27 +9976,31 @@ TpLeft:Dropdown({
 	Callback = function(v) fireRemote("TeleportToWorld", WORLD_TP_MAP[v] or "lobby") end,
 })
 
-local ISLAND_MAP = {
-	["Abandoned Island"] = "abandoned_island", ["Twin Beaches"] = "twin_beaches",
-	["Windmill Isle"] = "windmill_isle", ["Sky Quarry"] = "sky_quarry",
-}
-TpLeft:Dropdown({
-	Name = "Fishing Islands",
-	Options = { "Abandoned Island", "Twin Beaches", "Windmill Isle", "Sky Quarry" },
-	Default = 4,
-	Callback = function(v)
-		local id = ISLAND_MAP[v]
-		fireRemote("FishingIslandTeleport", id)
-		task.delay(0.5, function()
-			local ok, FD = pcall(function() return require(ReplicatedStorage.ModuleScripts.FishingData) end)
-			if ok and FD and FD.LandmarksById and FD.LandmarksById[id] then
-				local center = FD.landmarkCenter(FD.LandmarksById[id])
-				local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-				if center and hrp then hrp.CFrame = CFrame.new(center + Vector3.new(0, 15, 0)) end
-			end
-		end)
-	end,
-})
+local islandNames, ISLAND_MAP = {}, {}
+for _, isl in ipairs(FISH_ISLANDS) do
+	table.insert(islandNames, isl.name)
+	ISLAND_MAP[isl.name] = isl.id
+end
+if #islandNames > 0 then
+	TpLeft:Dropdown({
+		Name = "Fishing Islands",
+		Options = islandNames,
+		Default = math.min(4, #islandNames),
+		Callback = function(v)
+			local id = ISLAND_MAP[v]
+			if not id then return end
+			fireRemote("FishingIslandTeleport", id)
+			task.delay(0.5, function()
+				local ok, FD = pcall(function() return require(ReplicatedStorage.ModuleScripts.FishingData) end)
+				if ok and FD and FD.LandmarksById and FD.LandmarksById[id] then
+					local center = FD.landmarkCenter(FD.LandmarksById[id])
+					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+					if center and hrp then hrp.CFrame = CFrame.new(center + Vector3.new(0, 15, 0)) end
+				end
+			end)
+		end,
+	})
+end
 
 TpLeft:Dropdown({
 	Name = "Raids",
@@ -9847,17 +10178,15 @@ SetLeft:Button({
 
 SetRight:Header({ Name = "Slots, Gamepasses & Game Settings" })
 local SlotInfoLabel = SetRight:Label({ Text = "Slots: Detecting..." })
-task.delay(2, function()
+local function refreshSlotInfo()
 	local gpList = {}
-	if OwnedPasses.vip then table.insert(gpList, "VIP") end
-	if OwnedPasses.dual_battle_slot then table.insert(gpList, "DualSlot") end
-	if OwnedPasses.instant_floor then table.insert(gpList, "InstantFloor") end
-	if OwnedPasses.battle_speed then table.insert(gpList, "+0.5xSpd") end
-	if OwnedPasses.x2_drops then table.insert(gpList, "x2Drops") end
-	if OwnedPasses.plus5_luck then table.insert(gpList, "+5Luck") end
-	local gpTxt = (#gpList > 0) and table.concat(gpList, ", ") or "None"
-	SlotInfoLabel:UpdateName(string.format("Slots: %d | Passes: %s", getMaxBattleSlots(), gpTxt))
-end)
+	for key, owned in pairs(OwnedPasses) do
+		if owned then gpList[#gpList + 1] = (GAMEPASSES[key] and GAMEPASSES[key].name) or tostring(key) end
+	end
+	table.sort(gpList)
+	SlotInfoLabel:UpdateName(string.format("Slots: %d | Passes: %s", getMaxBattleSlots(), #gpList > 0 and table.concat(gpList, ", ") or "None"))
+end
+task.spawn(function() task.wait(1.5); refreshSlotInfo(); task.wait(2.5); refreshSlotInfo() end)
 
 do
 	local slotDefaultIdx = 1
@@ -9875,7 +10204,7 @@ do
 			elseif v == "3 Slots" then BattleSlotMode = "3"
 			else BattleSlotMode = "auto" end
 			SavedSelections.slotMode = BattleSlotMode
-			SlotInfoLabel:UpdateName("Active Max Slots: " .. tostring(getMaxBattleSlots()))
+			refreshSlotInfo()
 		end,
 	})
 end
@@ -10074,7 +10403,7 @@ SetRight:Button({
 SetRight:Button({
 	Name = "Reset Config to Defaults",
 	Callback = function()
-		PriorityOrder = { "Mutation Macro", "Auto Raid", "Auto Fishing", "None", "None", "None", "None", "None", "None", "None" }
+		PriorityOrder = { "Mutation Macro", "Story Farm", "Auto Raid", "Auto Sea Boss", "Auto World Boss", "AutoFarmPortal", "Auto Infinity Castle", "Auto Dungeon", "Auto Mine", "Auto Dig" }
 		for k in pairs(Flags) do
 			if k == "AutoSaveConfig" or k == "MultiAccountConfig" or k == "EnablePriority" or k == "SkipCooldown" or k == "LoopFarm" or k == "AutoPauseCastleForRaid" or k == "StartupAnimation" or k == "AutoUsePotionLuck" or k == "AutoUsePetLuck" then
 				Flags[k] = true
