@@ -5795,8 +5795,28 @@ do
 end
 
 local function tpToSeaBoss()
+	local okS, SBD = pcall(function() return require(ReplicatedStorage.ModuleScripts.SeaBossData) end)
+	local rng = (okS and SBD and tonumber(SBD.FightRange)) or 30
+	local okF, FD = pcall(function() return require(ReplicatedStorage.ModuleScripts.FishingData) end)
+	local zc = (okF and FD and typeof(FD.ZoneCenter) == "Vector3" and FD.ZoneCenter) or Vector3.new(-330, 0, -40350)
 	local function bossReady()
 		return SeaBossState ~= nil and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3"
+	end
+	local function getHrp()
+		local char = LocalPlayer.Character
+		return char and char:FindFirstChild("HumanoidRootPart")
+	end
+	local function inLobbyMap()
+		local npcs = workspace:FindFirstChild("NPCs")
+		if npcs and (npcs:FindFirstChild("FishermanNPC") ~= nil or npcs:FindFirstChild("FishingGuideNPC") ~= nil) then return true end
+		-- Streaming-safe fallback: the sea/lobby map is one large region around FishingData.ZoneCenter
+		local hrp = getHrp()
+		if hrp then
+			local dx = math.abs(hrp.Position.X - zc.X)
+			local dz = math.abs(hrp.Position.Z - zc.Z)
+			if dx < 12000 and dz < 12000 and hrp.Position.Y > -250 and hrp.Position.Y < 2500 then return true end
+		end
+		return false
 	end
 	if not bossReady() then
 		fireRemote("SeaBossAction", "sync")
@@ -5806,68 +5826,111 @@ local function tpToSeaBoss()
 			if bossReady() then break end
 		end
 	end
-	local function inLobbyNow()
-		local npcs = workspace:FindFirstChild("NPCs")
-		return npcs ~= nil and (npcs:FindFirstChild("FishermanNPC") ~= nil or npcs:FindFirstChild("FishingGuideNPC") ~= nil)
-	end
-	if not inLobbyNow() then
+	if not inLobbyMap() then
 		fireRemote("TeleportToWorld", "lobby")
 		local tl = os.clock()
 		while (os.clock() - tl) < 5.0 do
 			task.wait(0.15)
-			if inLobbyNow() then break end
+			if inLobbyMap() then break end
 		end
+		task.wait(0.5)
 	end
 	if not bossReady() then return false end
-	local okS, SBD = pcall(function() return require(ReplicatedStorage.ModuleScripts.SeaBossData) end)
-	local rng = (okS and SBD and tonumber(SBD.FightRange)) or 30
-	local function getHrp()
-		local char = LocalPlayer.Character
-		return char and char:FindFirstChild("HumanoidRootPart")
-	end
 	local function ensureNearDock()
 		local hrp = getHrp()
 		if not (hrp and bossReady()) then return false end
 		local char = LocalPlayer.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		if hum and hum.SeatPart then hum.Sit = false; task.wait(0.1) end
-		if (hrp.Position - SeaBossState.dockPosition).Magnitude > (rng - 4) then
-			hrp.CFrame = CFrame.new(SeaBossState.dockPosition + Vector3.new(0, 4, 0))
-			task.wait(0.2)
+		local dock = SeaBossState.dockPosition
+		if (hrp.Position - dock).Magnitude > (rng - 4) then
+			hrp.CFrame = CFrame.new(dock + Vector3.new(0, 4, 0))
+			task.wait(0.25)
 		end
-		return (hrp.Position - SeaBossState.dockPosition).Magnitude <= rng
+		return (hrp.Position - dock).Magnitude <= rng
 	end
-	-- Streaming-aware wait for Workspace.SeaBossZone + dockPosition
-	local deadline = os.clock() + 6.0
+	-- Move to the NEW Dagon area: official SeaBossAction("teleport") when allowed + direct fallback,
+	-- then wait for the new SeaBossZone to stream in around the new dockPosition.
+	local deadline = os.clock() + 8.0
 	local lastTeleportTry = 0
 	local lastSyncAt = 0
 	while os.clock() < deadline do
-		local sbz = workspace:FindFirstChild("SeaBossZone")
 		if not bossReady() then
-			if (os.clock() - lastSyncAt) >= 1.2 then
+			if (os.clock() - lastSyncAt) >= 1.0 then
 				lastSyncAt = os.clock()
 				fireRemote("SeaBossAction", "sync")
 			end
 			task.wait(0.2)
 		else
-			local nearOk = ensureNearDock()
-			if sbz and nearOk then
+			local hrp = getHrp()
+			local dock = SeaBossState.dockPosition
+			local far = hrp == nil or (hrp.Position - dock).Magnitude > (rng - 4)
+			if far then
+				-- 1) Official server teleport (same remote the in-game Dagon waypoint uses)
+				if SeaBossState.canTeleport == true and (os.clock() - lastTeleportTry) >= 1.2 then
+					lastTeleportTry = os.clock()
+					fireRemote("SeaBossAction", "teleport")
+					task.wait(0.35)
+					hrp = getHrp()
+					if hrp and (hrp.Position - dock).Magnitude <= rng then far = false end
+				end
+				-- 2) Direct move fallback
+				if far then
+					ensureNearDock()
+					hrp = getHrp()
+					if hrp and (hrp.Position - dock).Magnitude <= rng then far = false end
+				end
+			end
+			local sbz = Window._findSeaBossZone and Window._findSeaBossZone(dock, 450) or nil
+			if not far and sbz then
 				return true
 			end
-			if SeaBossState.canTeleport == true and (os.clock() - lastTeleportTry) >= 1.5 then
-				lastTeleportTry = os.clock()
-				fireRemote("SeaBossAction", "teleport")
-				task.wait(0.4)
-			elseif (os.clock() - lastSyncAt) >= 1.5 then
+			if (os.clock() - lastSyncAt) >= 1.5 then
 				lastSyncAt = os.clock()
 				fireRemote("SeaBossAction", "sync")
 			end
-			task.wait(0.2)
+			task.wait(0.25)
 		end
 	end
-	local sbz = workspace:FindFirstChild("SeaBossZone")
-	if sbz and ensureNearDock() then return true end
+	local hrp = getHrp()
+	if hrp and bossReady() and (hrp.Position - SeaBossState.dockPosition).Magnitude <= rng then
+		return true
+	end
 	return false
+end
+
+-- Finds the SeaBossZone folder (there can be old + new zones during a relocation). If nearPos given, picks the closest within maxDist.
+Window._findSeaBossZone = function(nearPos, maxDist)
+	local function zoneApproxPos(zone)
+		local okP, piv = pcall(function() return zone:GetPivot().Position end)
+		if okP and typeof(piv) == "Vector3" then return piv end
+		local sx, sz, n = 0, 0, 0
+		for _, c in ipairs(zone:GetChildren()) do
+			local okC, p = pcall(function() return c:GetPivot().Position end)
+			if okC and typeof(p) == "Vector3" then
+				sx += p.X; sz += p.Z; n += 1
+			elseif c:IsA("BasePart") then
+				sx += c.Position.X; sz += c.Position.Z; n += 1
+			end
+		end
+		if n > 0 then return Vector3.new(sx / n, 0, sz / n) end
+		return nil
+	end
+	if typeof(nearPos) ~= "Vector3" then
+		return workspace:FindFirstChild("SeaBossZone")
+	end
+	local best, bestDist = nil, math.huge
+	for _, ch in ipairs(workspace:GetChildren()) do
+		if ch.Name == "SeaBossZone" then
+			local p = zoneApproxPos(ch)
+			if p then
+				local d = (Vector3.new(p.X, 0, p.Z) - Vector3.new(nearPos.X, 0, nearPos.Z)).Magnitude
+				if d < bestDist then bestDist = d; best = ch end
+			end
+		end
+	end
+	if best and maxDist and bestDist > maxDist then return nil end
+	return best
 end
 
 -- Clears cached SeaBoss fishing spot + stale custom platform (when boss dies / island moves / respawns elsewhere)
@@ -5889,10 +5952,19 @@ end
 -- Finds SeaBoss island edge + cast direction (WITH OR WITHOUT Abyssal Compass):
 -- stands on the island EDGE facing the water/vortex circle and casts toward the Vortex / circle, never the island centre.
 Window._getSeaBossFishSpot = function()
-	local sbz = workspace:FindFirstChild("SeaBossZone")
 	local sbActive = SeaBossState ~= nil and SeaBossState.active == true
 	local dock = (SeaBossState and typeof(SeaBossState.dockPosition) == "Vector3") and SeaBossState.dockPosition or nil
 	local compass = (SeaBossState and typeof(SeaBossState.compassTarget) == "Vector3") and SeaBossState.compassTarget or nil
+	-- When boss is active, only use a SeaBossZone that is actually at the new dock area (ignore stale old-location zones)
+	local sbz = nil
+	if Window._findSeaBossZone then
+		if dock or compass then
+			sbz = Window._findSeaBossZone(dock or compass, 450)
+		else
+			sbz = Window._findSeaBossZone(nil)
+		end
+	end
+	if not sbz and not (dock or compass) then sbz = workspace:FindFirstChild("SeaBossZone") end
 	local okF, FD = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("FishingData")) end)
 	local waterY = (okF and FD and tonumber(FD.WaterY)) or 6.27
 	local mapCenter = (okF and FD and typeof(FD.ZoneCenter) == "Vector3" and FD.ZoneCenter) or Vector3.new(-330, 0, -40350)
@@ -6054,14 +6126,30 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 			return
 		end
 		yieldSlotFor("AutoSeaBoss")
+		if LocalPlayer:GetAttribute("SeaBossAuto") ~= true then
+			pcall(function() fireRemote("SeaBossAction", "auto") end)
+		end
 		task.spawn(function()
 			local lastSync = 0
+			local lastDockPos = nil
 			local fishingForBoss = false
 			local okS, SBD = pcall(function() return require(ReplicatedStorage.ModuleScripts.SeaBossData) end)
 			local fightRange = (okS and SBD and tonumber(SBD.FightRange)) or 30
 			fireRemote("SeaBossAction", "sync")
 			task.wait(0.3)
 			while Flags.AutoSeaBoss do
+				local okAuto = (SeaBossState ~= nil and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3")
+				-- Detect Dagon relocating / respawning in a new area (dockPosition moved) and clear old spot/platform
+				if okAuto then
+					local dockNow = SeaBossState.dockPosition
+					if lastDockPos ~= nil and (dockNow - lastDockPos).Magnitude > 5 then
+						Window._invalidateSeaBossSpot("dock relocated")
+						lastDockPos = nil
+					end
+					if lastDockPos == nil then lastDockPos = dockNow end
+				else
+					lastDockPos = nil
+				end
 				local blocker = Window._buyingRaidShop and "Raid Shop" or getHigherPriorityBlocker("Auto Sea Boss")
 				if blocker then
 					if LocalPlayer:GetAttribute("SeaBossAuto") == true then
@@ -6073,19 +6161,21 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 						pcall(function() fireRemote("FishingStop") end)
 					end
 					task.wait(1.0)
-				elseif SeaBossState and SeaBossState.active == true and typeof(SeaBossState.dockPosition) == "Vector3" then
-					-- Active boss fight: stay in FightRange, drive auto + stopAtShare, and keep fishing into vortex/circle
+				elseif okAuto then
+					-- Active boss fight: go to the (possibly NEW) Dagon area, stay in FightRange, drive auto + stopAtShare, fish into vortex/circle
 					fishingForBoss = true
-					tpToSeaBoss()
+					local arrived = tpToSeaBoss()
 					if LocalPlayer:GetAttribute("SeaBossAuto") ~= true then
 						fireRemote("SeaBossAction", "auto")
 					end
 					if Flags.SeaBossStopAt5 ~= nil and (LocalPlayer:GetAttribute("SeaBossStopAtShare") == true) ~= (Flags.SeaBossStopAt5 == true) then
 						fireRemote("SeaBossAction", "stopAtShare")
 					end
-					if Window._fishOneTick then
+					if arrived and Window._fishOneTick then
 						local hiddenSpot = Window._getSeaBossFishSpot and Window._getSeaBossFishSpot() or nil
-						Window._fishOneTick("Crystal Reach (+0.35 Luck)", hiddenSpot)
+						if hiddenSpot ~= nil then
+							Window._fishOneTick("Crystal Reach (+0.35 Luck)", hiddenSpot)
+						end
 					end
 					do
 						local char = LocalPlayer.Character
@@ -6102,16 +6192,13 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 							end
 						end
 					end
-					if (os.clock() - lastSync) >= 4.0 then
+					if (os.clock() - lastSync) >= 2.0 then
 						lastSync = os.clock()
 						fireRemote("SeaBossAction", "sync")
 					end
-					task.wait(0.7)
+					task.wait(arrived and 0.7 or 0.3)
 				else
-					if LocalPlayer:GetAttribute("SeaBossAuto") == true then
-						fireRemote("SeaBossAction", "auto")
-					end
-					if (os.clock() - lastSync) >= 4.0 then
+					if (os.clock() - lastSync) >= 2.0 then
 						lastSync = os.clock()
 						fireRemote("SeaBossAction", "sync")
 					end
@@ -6124,9 +6211,19 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 						end
 						task.wait(1.0)
 					elseif Window._fishOneTick then
-						fishingForBoss = true
 						local hiddenSpot = Window._getSeaBossFishSpot and Window._getSeaBossFishSpot() or nil
-						Window._fishOneTick("Crystal Reach (+0.35 Luck)", hiddenSpot)
+						if hiddenSpot ~= nil then
+							fishingForBoss = true
+							Window._fishOneTick("Crystal Reach (+0.35 Luck)", hiddenSpot)
+						else
+							-- Dagon dead / island gone: keep waiting for the respawn sync in place (do NOT jump to Crystal Reach)
+							if fishingForBoss and not Flags.AutoFish then
+								fishingForBoss = false
+								pcall(function() fireRemote("FishingSetAuto", false) end)
+								pcall(function() fireRemote("FishingStop") end)
+							end
+							task.wait(0.5)
+						end
 					else
 						task.wait(0.8)
 					end
