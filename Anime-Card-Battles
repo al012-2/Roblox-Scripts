@@ -5803,8 +5803,22 @@ do
 	if rSbSync and rSbSync:IsA("RemoteEvent") then
 		table.insert(Connections, rSbSync.OnClientEvent:Connect(function(data)
 			if type(data) == "table" then
+				local prev = SeaBossState
 				SeaBossState = data
 				Window._timerState.seaBoss = data
+				if Window._invalidateSeaBossSpot then
+					local prevDock = prev and typeof(prev.dockPosition) == "Vector3" and prev.dockPosition or nil
+					local newDock = typeof(data.dockPosition) == "Vector3" and data.dockPosition or nil
+					local moved = prevDock ~= nil and newDock ~= nil and (prevDock - newDock).Magnitude > 5
+					local prevCompass = prev and typeof(prev.compassTarget) == "Vector3" and prev.compassTarget or nil
+					local newCompass = typeof(data.compassTarget) == "Vector3" and data.compassTarget or nil
+					local compassMoved = prevCompass ~= nil and newCompass ~= nil and (prevCompass - newCompass).Magnitude > 5
+					local compassAppeared = prevCompass == nil and newCompass ~= nil
+					local compassGone = prevCompass ~= nil and newCompass == nil
+					if prev == nil or prev.active ~= data.active or moved or compassMoved or compassAppeared or compassGone or prev.formIndex ~= data.formIndex then
+						Window._invalidateSeaBossSpot("sync change")
+					end
+				end
 			end
 		end))
 	end
@@ -5887,32 +5901,162 @@ local function tpToSeaBoss()
 	return false
 end
 
--- Finds Dagon's hidden spawn spot WITH OR WITHOUT Abyssal Compass!
-Window._getSeaBossFishSpot = function()
-	if SeaBossState and typeof(SeaBossState.compassTarget) == "Vector3" then
-		return SeaBossState.compassTarget
+-- Clears cached SeaBoss fishing spot + stale custom platform (when boss dies / island moves / respawns elsewhere)
+Window._invalidateSeaBossSpot = function(reason)
+	Window._seaBossSpotCache = nil
+	Window._fishCustomPos = nil
+	Window._fishCastDir = nil
+	local plat = workspace:FindFirstChild("SkyBlueFishPlat")
+	if plat then
+		pcall(function() plat:Destroy() end)
 	end
+	-- Stop the stale cast that was thrown at the old island spot so the next tick can move + cast at the new spot
+	if Flags and Flags.AutoSeaBoss and not Flags.AutoFish then
+		pcall(function() fireRemote("FishingSetAuto", false) end)
+		pcall(function() fireRemote("FishingStop") end)
+	end
+end
+
+-- Finds SeaBoss island edge + cast direction (WITH OR WITHOUT Abyssal Compass):
+-- stands on the island EDGE facing the water/vortex circle and casts toward the Vortex / circle, never the island centre.
+Window._getSeaBossFishSpot = function()
 	local sbz = workspace:FindFirstChild("SeaBossZone")
+	local sbActive = SeaBossState ~= nil and SeaBossState.active == true
+	local dock = (SeaBossState and typeof(SeaBossState.dockPosition) == "Vector3") and SeaBossState.dockPosition or nil
+	local compass = (SeaBossState and typeof(SeaBossState.compassTarget) == "Vector3") and SeaBossState.compassTarget or nil
+	local okF, FD = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("FishingData")) end)
+	local waterY = (okF and FD and tonumber(FD.WaterY)) or 6.27
+	local mapCenter = (okF and FD and typeof(FD.ZoneCenter) == "Vector3" and FD.ZoneCenter) or Vector3.new(-330, 0, -40350)
+
+	local vortex = sbz and sbz:FindFirstChild("Vortex", true) or nil
+	if vortex and not vortex:IsA("BasePart") then vortex = nil end
+
+	-- Signature of SeaBossZone contents to detect island removal / relocation / new boss respawn
+	local zoneSig = nil
 	if sbz then
-		local vortex = sbz:FindFirstChild("Vortex", true)
-		if vortex and vortex:IsA("BasePart") then
-			return vortex.Position
-		end
-		local sum = Vector3.zero
-		local count = 0
+		local parts = {}
 		for _, ch in ipairs(sbz:GetChildren()) do
-			local ok, p = pcall(function() return ch:GetPivot().Position end)
-			if ok and typeof(p) == "Vector3" then
-				sum += Vector3.new(p.X, 0, p.Z)
-				count += 1
+			local okP, piv = pcall(function() return ch:GetPivot().Position end)
+			if okP and typeof(piv) == "Vector3" then
+				table.insert(parts, tostring(ch.Name) .. string.format("@%.0f,%.0f,%.0f", piv.X, piv.Y, piv.Z))
 			end
 		end
-		if count > 0 then
-			local avg = sum / count
-			return Vector3.new(avg.X, 6.27, avg.Z)
+		table.sort(parts)
+		zoneSig = table.concat(parts, "|")
+	end
+	local cached = Window._seaBossSpotCache
+	if cached then
+		local stale = false
+		if sbz == nil or cached.zone ~= sbz then stale = true
+		elseif cached.zoneSig ~= zoneSig then stale = true
+		elseif cached.active ~= sbActive then stale = true
+		elseif cached.compass == nil and compass ~= nil then stale = true
+		elseif cached.compass ~= nil and compass == nil then stale = true
+		elseif cached.compass and compass and (cached.compass - compass).Magnitude > 5 then stale = true
+		elseif cached.dock == nil and dock ~= nil then stale = true
+		elseif cached.dock ~= nil and dock == nil then stale = true
+		elseif cached.dock and dock and (cached.dock - dock).Magnitude > 5 then stale = true
+		elseif cached.vortex ~= nil and cached.vortex.Parent == nil then stale = true
+		end
+		if stale then
+			Window._invalidateSeaBossSpot("island/boss changed")
+			cached = nil
 		end
 	end
-	return nil
+
+	-- Island centre + radius from SeaBossZone props/models (used ONLY to find the edge, never as stand point)
+	local islandCenter, islandRadius = nil, 0
+	if sbz then
+		local pts = {}
+		local function collectFrom(inst)
+			if inst:IsA("BasePart") then
+				if not tostring(inst.Name):lower():find("vortex") then table.insert(pts, inst.Position) end
+			elseif inst:IsA("Model") then
+				local childParts = {}
+				for _, d in ipairs(inst:GetDescendants()) do
+					if d:IsA("BasePart") then table.insert(childParts, d) end
+				end
+				if #childParts == 0 then
+					local okP, piv = pcall(function() return inst:GetPivot().Position end)
+					if okP and typeof(piv) == "Vector3" then table.insert(pts, piv) end
+				else
+					for _, p in ipairs(childParts) do
+						if not tostring(p.Name):lower():find("vortex") then table.insert(pts, p.Position) end
+					end
+				end
+			end
+		end
+		for _, ch in ipairs(sbz:GetChildren()) do collectFrom(ch) end
+		if #pts > 0 then
+			local sx, sz = 0, 0
+			for _, p in ipairs(pts) do sx += p.X; sz += p.Z end
+			islandCenter = Vector3.new(sx / #pts, waterY, sz / #pts)
+			local maxR = 0
+			for _, p in ipairs(pts) do
+				local r = (Vector3.new(p.X, 0, p.Z) - Vector3.new(islandCenter.X, 0, islandCenter.Z)).Magnitude
+				if r > maxR then maxR = r end
+			end
+			islandRadius = maxR
+		end
+	end
+	if not islandCenter and dock then
+		islandCenter = Vector3.new(dock.X, waterY, dock.Z)
+		islandRadius = 0
+	end
+
+	-- Cast target priority: Vortex part > compassTarget > dockPosition
+	local target = nil
+	if vortex and vortex:IsA("BasePart") then target = vortex.Position
+	elseif compass then target = compass
+	elseif dock then target = dock end
+
+	if not islandCenter then
+		if target then
+			return { pos = Vector3.new(target.X, waterY, target.Z), dir = Vector3.new(-1, 0, 0), vortex = vortex, islandCenter = nil, islandRadius = 0, target = target }
+		end
+		return nil
+	end
+	islandCenter = Vector3.new(islandCenter.X, waterY, islandCenter.Z)
+
+	-- Cast direction: toward Vortex/circle if it's away from island centre; otherwise outward toward open water
+	local dir = nil
+	if target then
+		local flat = Vector3.new(target.X - islandCenter.X, 0, target.Z - islandCenter.Z)
+		if flat.Magnitude > math.max(6, islandRadius * 0.35) and flat.Magnitude < 3000 then
+			dir = flat.Unit
+		end
+	end
+	if not dir then
+		local outward = Vector3.new(islandCenter.X - mapCenter.X, 0, islandCenter.Z - mapCenter.Z)
+		if outward.Magnitude > 1 then dir = outward.Unit else dir = Vector3.new(-1, 0, 0) end
+	end
+	dir = Vector3.new(dir.X, 0, dir.Z)
+	if dir.Magnitude < 0.001 then dir = Vector3.new(-1, 0, 0) else dir = dir.Unit end
+
+	-- Stand on the island EDGE facing the water/circle (not the centre)
+	local edgeR = math.max(4, (islandRadius or 0) - 4)
+	if islandRadius and islandRadius >= 18 then edgeR = islandRadius - 3 end
+	local standPos = islandCenter + dir * edgeR
+	local spot = {
+		pos = Vector3.new(standPos.X, waterY, standPos.Z),
+		dir = dir,
+		vortex = vortex,
+		islandCenter = islandCenter,
+		islandRadius = islandRadius,
+		target = target,
+	}
+	Window._seaBossSpotCache = {
+		zone = sbz,
+		zoneSig = zoneSig,
+		active = sbActive,
+		dock = dock,
+		compass = compass,
+		vortex = vortex,
+		pos = spot.pos,
+		dir = spot.dir,
+		at = os.clock(),
+	}
+	return spot
 end
 
 Window._isOtherMovementBusy = function()
@@ -5978,8 +6122,13 @@ ToggleRefs.AutoSeaBoss = WorldBossSec:Toggle({
 						local char = LocalPlayer.Character
 						local hrp = char and char:FindFirstChild("HumanoidRootPart")
 						if hrp and SeaBossState and typeof(SeaBossState.dockPosition) == "Vector3" then
-							if (hrp.Position - SeaBossState.dockPosition).Magnitude > (fightRange - 4) then
-								hrp.CFrame = CFrame.new(SeaBossState.dockPosition + Vector3.new(0, 4, 0))
+							local dock = SeaBossState.dockPosition
+							if (hrp.Position - dock).Magnitude > (fightRange - 2) then
+								-- Keep FightRange while staying on the side of the island edge facing the vortex/circle
+								local flat = Vector3.new(hrp.Position.X - dock.X, 0, hrp.Position.Z - dock.Z)
+								if flat.Magnitude < 0.01 then flat = Vector3.new(-1, 0, 0) end
+								flat = flat.Unit
+								hrp.CFrame = CFrame.new(dock + flat * math.max(6, fightRange - 6) + Vector3.new(0, 3, 0))
 								task.wait(0.15)
 							end
 						end
@@ -7664,6 +7813,10 @@ local FISH_ZONE_OPTS = {
 	"Golden Shoals (+0.25 Luck)",
 	"Windward Waters (+0.30 Luck)",
 	"Crystal Reach (+0.35 Luck)",
+	"Abandoned Island (+0.25 Luck)",
+	"Twin Beaches (+0.30 Luck)",
+	"Windmill Isle (+0.35 Luck)",
+	"Sky Quarry (+0.40 Luck — Best)",
 }
 local FISH_ZONE_DIST = {
 	["Coastal Shallows (+0 Luck)"] = 700,
@@ -7675,6 +7828,33 @@ local FISH_ZONE_DIST = {
 	["Windward Waters (+0.30 Luck)"] = 7100,
 	["Crystal Reach (+0.35 Luck)"] = 8600,
 }
+-- Real island landmarks from FishingData.Landmarks (luck bonus higher than the zone itself; Sky Quarry +0.40 is the best in game)
+local FISH_ZONE_LANDMARK = {
+	["Abandoned Island (+0.25 Luck)"] = "abandoned_island",
+	["Twin Beaches (+0.30 Luck)"] = "twin_beaches",
+	["Windmill Isle (+0.35 Luck)"] = "windmill_isle",
+	["Sky Quarry (+0.40 Luck — Best)"] = "sky_quarry",
+}
+local function fishGetPlat()
+	local plat = workspace:FindFirstChild("SkyBlueFishPlat")
+	if not plat or not plat:IsA("BasePart") then
+		plat = Instance.new("Part")
+		plat.Name = "SkyBlueFishPlat"
+		plat.Size = Vector3.new(18, 1, 18)
+		plat.Anchored = true
+		plat.CanCollide = true
+		plat.Transparency = 1
+		plat.Parent = workspace
+	end
+	return plat
+end
+local function fishNormalizeDir(dir, fallback)
+	if typeof(dir) == "Vector3" then
+		local flat = Vector3.new(dir.X, 0, dir.Z)
+		if flat.Magnitude > 0.01 then return flat.Unit end
+	end
+	return fallback or Vector3.new(-1, 0, 0)
+end
 local SelectedFishZone = (type(SavedSelections.fishZone) == "string" and table.find(FISH_ZONE_OPTS, SavedSelections.fishZone) and SavedSelections.fishZone) or "Dock (Lobby)"
 
 local function fishGetSpot()
@@ -7690,33 +7870,31 @@ local function fishGetSpot()
 	local waterY = (okF and FD and FD.WaterY) or 6.27
 	if typeof(Window._fishCustomPos) == "Vector3" then
 		local cp = Window._fishCustomPos
-		local plat = workspace:FindFirstChild("SkyBlueFishPlat")
-		if not plat then
-			plat = Instance.new("Part")
-			plat.Name = "SkyBlueFishPlat"
-			plat.Size = Vector3.new(18, 1, 18)
-			plat.Anchored = true
-			plat.CanCollide = true
-			plat.Transparency = 1
-			plat.Parent = workspace
-		end
+		local plat = fishGetPlat()
 		plat.Position = Vector3.new(cp.X, waterY + 2.2, cp.Z)
 		local standPos = plat.Position + Vector3.new(0, 3.2, 0)
-		return { pos = standPos, castDir = Vector3.new(-1, 0, 0) }
+		local dir = fishNormalizeDir(Window._fishCastDir, hrp.CFrame.LookVector)
+		return { pos = standPos, castDir = dir }
+	end
+	-- Real island landmarks from FishingData (higher Luck than normal zone spots)
+	local landmarkId = FISH_ZONE_LANDMARK[SelectedFishZone]
+	if landmarkId and okF and FD and FD.LandmarksById and FD.LandmarksById[landmarkId] then
+		local lm = FD.LandmarksById[landmarkId]
+		local okC, lmCenter = pcall(function() return FD.landmarkCenter(lm) end)
+		if okC and typeof(lmCenter) == "Vector3" then
+			local outDir = fishNormalizeDir(lm.direction, Vector3.new(-1, 0, 0))
+			local halfX = (type(lm.size) == "table" and tonumber(lm.size.X)) or 600
+			local edge = math.max(8, halfX * 0.5 - 12)
+			local base = lmCenter + outDir * edge
+			local plat = fishGetPlat()
+			plat.Position = Vector3.new(base.X, waterY + 2.2, base.Z)
+			return { pos = plat.Position + Vector3.new(0, 3.2, 0), castDir = outDir }
+		end
 	end
 	local dist = FISH_ZONE_DIST[SelectedFishZone]
 
 	if dist then
-		local plat = workspace:FindFirstChild("SkyBlueFishPlat")
-		if not plat then
-			plat = Instance.new("Part")
-			plat.Name = "SkyBlueFishPlat"
-			plat.Size = Vector3.new(18, 1, 18)
-			plat.Anchored = true
-			plat.CanCollide = true
-			plat.Transparency = 1
-			plat.Parent = workspace
-		end
+		local plat = fishGetPlat()
 		plat.Position = center + Vector3.new(-dist, waterY + 2.2, 0)
 		local standPos = plat.Position + Vector3.new(0, 3.2, 0)
 		return { pos = standPos, castDir = Vector3.new(-1, 0, 0) }
@@ -7763,19 +7941,26 @@ local function fishDoCast()
 end
 
 -- Reusable single-tick fisher used by Auto Sea Boss while waiting for Dagon to spawn
-Window._fishOneTick = function(zoneOverride, customPos)
+Window._fishOneTick = function(zoneOverride, customPos, customDir)
 	if Window._buyingRaidShop then task.wait(0.4); return end
 	local prevZone = SelectedFishZone
 	local prevCustom = Window._fishCustomPos
-	if typeof(customPos) == "Vector3" then
+	local prevDir = Window._fishCastDir
+	if type(customPos) == "table" and typeof(customPos.pos) == "Vector3" then
+		-- rich spot object: { pos = Vector3, dir = Vector3 } (e.g. SeaBoss island edge + cast direction toward vortex)
+		Window._fishCustomPos = customPos.pos
+		Window._fishCastDir = (typeof(customPos.dir) == "Vector3" and customPos.dir) or customDir
+	elseif typeof(customPos) == "Vector3" then
 		Window._fishCustomPos = customPos
-	elseif type(zoneOverride) == "string" and FISH_ZONE_DIST[zoneOverride] then
+		Window._fishCastDir = customDir
+	elseif type(zoneOverride) == "string" and (FISH_ZONE_DIST[zoneOverride] or FISH_ZONE_LANDMARK[zoneOverride]) then
 		SelectedFishZone = zoneOverride
 	end
 	if not isInLobby() then
 		pcall(function() fireRemote("TeleportToWorld", "lobby") end)
 		SelectedFishZone = prevZone
 		Window._fishCustomPos = prevCustom
+		Window._fishCastDir = prevDir
 		task.wait(2.0)
 		return
 	end
@@ -7805,6 +7990,14 @@ Window._fishOneTick = function(zoneOverride, customPos)
 	else
 		local sinceThrow = now - FishLastThrowAt
 		local sinceResult = now - FishLastResultAt
+		-- If server already stopped fishing (e.g. old island/spot is gone) release the stale "waiting" state early
+		if FishState ~= "idle" and FishState ~= "throwing" and FishState ~= "resolving" and sinceThrow > 2.5 and sinceResult > 1.2 then
+			local stCheck = fishGetState()
+			if type(stCheck) == "table" and stCheck.fishing ~= true then
+				FishState = "idle"
+				FishReelSent = false
+			end
+		end
 		local stuck = (FishState == "throwing" and sinceThrow > 4)
 			or (FishState == "waiting" and sinceThrow > 22)
 			or (FishState == "bite" and (now - FishLastBiteAt) > 6)
@@ -7825,6 +8018,7 @@ Window._fishOneTick = function(zoneOverride, customPos)
 	end
 	SelectedFishZone = prevZone
 	Window._fishCustomPos = prevCustom
+	Window._fishCastDir = prevDir
 end
 
 local function fishDoReel()
