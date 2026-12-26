@@ -2198,24 +2198,20 @@ task.spawn(function()
 end)
 
 local function getMaxBattleSlots()
-	if BattleSlotMode == "1" then return 1
-	elseif BattleSlotMode == "2" then return 2
-	elseif BattleSlotMode == "3" then return 3 end
-	local slots = 1
-	if OwnedPasses[DualSlotPassId] then slots += 1 end
+	-- The game only has two battle slots (BattleGui + BattleGui2 / Dual Battle Slot)
+	if BattleSlotMode == "1" then return 1 end
+	if BattleSlotMode == "2" or BattleSlotMode == "3" then return 2 end
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	local bg2 = pg and pg:FindFirstChild("BattleGui2")
-	if bg2 and bg2.Enabled then
-		slots = math.max(slots, 2)
-		if OwnedPasses[DualSlotPassId] then slots = 3 end
-	end
-	return math.clamp(slots, 1, 3)
+	if OwnedPasses[DualSlotPassId] or (bg2 and bg2.Enabled) then return 2 end
+	return 1
 end
 
-local function pauseInfinityCastle(towerKey)
+local function pauseInfinityCastle(towerKey, slot)
 	towerKey = towerKey or "tower"
+	slot = tonumber(slot) or 1
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
-	local bg = pg and pg:FindFirstChild("BattleGui")
+	local bg = pg and pg:FindFirstChild(slot == 2 and "BattleGui2" or "BattleGui")
 	if towerKey == "hardcore" or towerKey == "heavens" then
 		if towerKey == "hardcore" then HardcoreTowerPaused = true else HeavensTowerPaused = true end
 		if bg then
@@ -2226,10 +2222,11 @@ local function pauseInfinityCastle(towerKey)
 				pcall(function() bg:SetAttribute("BreakAfterFloor", true) end)
 			end
 		end
-		fireRemote("EndTowerRemote", 1, "infinite_room")
+		fireRemote("EndTowerRemote", slot, "infinite_room")
 		return
 	end
 	TowerPaused = true
+	bg = pg and pg:FindFirstChild("BattleGui")
 	fireRemote("SaveTowerFloor")
 	if bg then
 		local qb = bg:FindFirstChild("QuickBreakButton", true)
@@ -2404,11 +2401,17 @@ do
 		elseif modeName == "Auto Dig" then
 			return Flags.AutoDig == true
 		elseif modeName == "Auto Infinity Castle" then
-			return Flags.AutoTower == true
+			if Flags.AutoTower ~= true or TowerPaused or TowerPausedByRaid then return false end
+			if Window and Window._towerFloorAtTarget and Window._towerFloorAtTarget("tower") then return false end
+			return true
 		elseif modeName == "Hardcore Tower" then
-			return Flags.AutoHardcoreTower == true
+			if Flags.AutoHardcoreTower ~= true or HardcoreTowerPaused then return false end
+			if Window and Window._towerFloorAtTarget and Window._towerFloorAtTarget("hardcore") then return false end
+			return true
 		elseif modeName == "Heavens Tower" then
-			return Flags.AutoHeavensTower == true
+			if Flags.AutoHeavensTower ~= true or HeavensTowerPaused then return false end
+			if Window and Window._towerFloorAtTarget and Window._towerFloorAtTarget("heavens") then return false end
+			return true
 		elseif modeName == "AutoFarmPortal" then
 			return Flags.AutoFarmPortal == true and (Window and Window._portalDemanding == true)
 		elseif modeName == "Story Farm" then
@@ -2669,9 +2672,36 @@ local function waitBattleFinish(flagKey, seqBefore, timeoutSec)
 	return true
 end
 
+local isBattleSlotOccupied, isBattleSlotBusy, pickFreeBattleSlot, reserveBattleSlot, releaseBattleSlot
 do
 	local slotActive = { [1] = false, [2] = false, [3] = false }
 	local slotIsTower = { [1] = false, [2] = false, [3] = false }
+	local slotPending = { [1] = 0, [2] = 0 }
+	isBattleSlotOccupied = function(s)
+		return (s == 1 or s == 2) and slotActive[s] == true
+	end
+	isBattleSlotBusy = function(s)
+		if type(s) ~= "number" or s < 1 or s > 2 then return true end
+		if slotActive[s] == true then return true end
+		local p = slotPending[s] or 0
+		return p > 0 and (os.clock() - p) < 6.0
+	end
+	pickFreeBattleSlot = function(preferred)
+		local maxS = getMaxBattleSlots()
+		if type(preferred) == "number" and preferred >= 1 and preferred <= maxS and not isBattleSlotBusy(preferred) then
+			return preferred
+		end
+		for s = 1, maxS do
+			if not isBattleSlotBusy(s) then return s end
+		end
+		return nil
+	end
+	reserveBattleSlot = function(s)
+		if type(s) == "number" and slotPending[s] ~= nil then slotPending[s] = os.clock() end
+	end
+	releaseBattleSlot = function(s)
+		if type(s) == "number" and slotPending[s] ~= nil then slotPending[s] = 0 end
+	end
 	local function recomputeBattleStates()
 		local anyB, mainB, towB = false, false, false
 		for s = 1, 3 do
@@ -2694,6 +2724,7 @@ do
 			local isTow = (type(data) == "table" and data.mode == "tower") or (slotIsTower[slot] == true and (type(data) ~= "table" or data.mode == nil))
 			slotActive[slot] = false
 			slotIsTower[slot] = false
+			if slotPending[slot] ~= nil then slotPending[slot] = 0 end
 			recomputeBattleStates()
 			if isTow then
 				if Window then Window._towerSeq = (tonumber(Window._towerSeq) or 0) + 1 end
@@ -2712,6 +2743,7 @@ do
 			local isTow = type(data) == "table" and (tonumber(data.towerFloor) ~= nil or data.mode == "tower")
 			slotActive[slot] = true
 			slotIsTower[slot] = isTow
+			if slotPending[slot] ~= nil then slotPending[slot] = 0 end
 			recomputeBattleStates()
 		end))
 	end
@@ -5327,8 +5359,9 @@ do
 			yieldSlotFor("AutoHardcoreTower")
 			task.spawn(function()
 				while Flags.AutoHardcoreTower and Window._alive do
-					if getHigherPriorityBlocker("Hardcore Tower") then
-						HardcoreTowerLbl:UpdateName("Hardcore: Paused")
+					local prioBlocker = getHigherPriorityBlocker("Hardcore Tower")
+					if prioBlocker then
+						HardcoreTowerLbl:UpdateName("Hardcore: Paused (" .. tostring(prioBlocker) .. ")")
 						task.wait(1.0)
 					elseif HardcoreTowerPaused then
 						HardcoreTowerLbl:UpdateName("Hardcore: Paused")
@@ -5343,14 +5376,14 @@ do
 						local payload, startFloor
 						if pausedMilestone and pausedMilestone > 0 then
 							startFloor = pausedMilestone
-							payload = { continue = true, tower = "hardcore", slot = 1 }
+							payload = { continue = true, tower = "hardcore" }
 							HardcoreTowerLbl:UpdateName("Hardcore: Continue floor " .. tostring(startFloor))
 						else
 							startFloor = 1000
 							for m = 1, 1000, 5 do
 								if m > progress then startFloor = m; break end
 							end
-							payload = { tower = "hardcore", milestone = startFloor, slot = 1 }
+							payload = { tower = "hardcore", milestone = startFloor }
 							HardcoreTowerLbl:UpdateName(string.format("Hardcore: Start F%s (cleared %s)", tostring(startFloor), tostring(progress)))
 						end
 						if Window._towerTargetApplies("hardcore") and startFloor > Window._towerStopFloor() then
@@ -5360,45 +5393,54 @@ do
 						elseif HardcoreTowerPaused then
 							task.wait(1.0)
 						else
-							local seqBefore = tonumber(Window._towerSeq) or 0
-							local battleSeqBefore = BattleSeq
-							local function waitStart()
-								local t0 = os.clock()
-								while Flags.AutoHardcoreTower and Window._alive and (os.clock() - t0) < 3.0 do
-									if Window._inTowerBattle or Window._inMainBattle or BattleSeq ~= battleSeqBefore or (tonumber(Window._towerSeq) or 0) ~= seqBefore then return true end
-									task.wait(0.1)
-								end
-								return false
-							end
-							fireRemote("StartBattle", "infinite_room", payload)
-							local started = waitStart()
-							if not started and Flags.AutoHardcoreTower and not HardcoreTowerPaused then
-								fireRemote("OpenHardcoreTower")
-								task.wait(0.2)
-								teleportNearNpc("HardcoreTower", 1.2)
-								task.wait(0.25)
-								fireRemote("StartBattle", "infinite_room", payload)
-								started = waitStart()
-							end
-							if started then
-								local seenBattle = false
-								local tEnd = os.clock()
-								task.wait(0.35)
-								while Flags.AutoHardcoreTower and Window._alive and (os.clock() - tEnd) < 180 do
-									local inB = Window._inTowerBattle or Window._inMainBattle
-									if inB then seenBattle = true end
-									if not HardcoreTowerPaused and Window._towerFloorAtTarget("hardcore") then
-										pauseInfinityCastle("hardcore")
-										HardcoreTowerLbl:UpdateName("Hardcore: Paused at Floor " .. tostring(Window._towerStopFloor()))
-									end
-									if seenBattle and not inB then break end
-									if not Flags.AutoHardcoreTower then break end
-									task.wait(0.25)
-								end
+							local mySlot = pickFreeBattleSlot(1)
+							if not mySlot then
+								HardcoreTowerLbl:UpdateName("Hardcore: Waiting for free battle slot...")
 								task.wait(0.8)
 							else
-								HardcoreTowerLbl:UpdateName("Hardcore: ⚠ Could not start (retrying)")
-								task.wait(2.0)
+								payload.slot = mySlot
+								reserveBattleSlot(mySlot)
+								local function waitStart()
+									local t0 = os.clock()
+									while Flags.AutoHardcoreTower and Window._alive and (os.clock() - t0) < 4.0 do
+										if isBattleSlotOccupied(mySlot) then return true end
+										task.wait(0.1)
+									end
+									return false
+								end
+								fireRemote("StartBattle", "infinite_room", payload)
+								local started = waitStart()
+								if not started and Flags.AutoHardcoreTower and not HardcoreTowerPaused then
+									fireRemote("OpenHardcoreTower")
+									task.wait(0.2)
+									if not (Window._isOtherMovementBusy and Window._isOtherMovementBusy()) then
+										teleportNearNpc("HardcoreTower", 1.2)
+										task.wait(0.25)
+									end
+									fireRemote("StartBattle", "infinite_room", payload)
+									started = waitStart()
+								end
+								if started then
+									local seenBattle = isBattleSlotOccupied(mySlot)
+									local tEnd = os.clock()
+									task.wait(0.35)
+									while Flags.AutoHardcoreTower and Window._alive and (os.clock() - tEnd) < 180 do
+										local inB = isBattleSlotOccupied(mySlot)
+										if inB then seenBattle = true end
+										if not HardcoreTowerPaused and Window._towerFloorAtTarget("hardcore") then
+											pauseInfinityCastle("hardcore", mySlot)
+											HardcoreTowerLbl:UpdateName("Hardcore: Paused at Floor " .. tostring(Window._towerStopFloor()))
+										end
+										if seenBattle and not inB then break end
+										if not Flags.AutoHardcoreTower then break end
+										task.wait(0.25)
+									end
+									task.wait(0.8)
+								else
+									releaseBattleSlot(mySlot)
+									HardcoreTowerLbl:UpdateName("Hardcore: ⚠ Could not start (retrying)")
+									task.wait(2.0)
+								end
 							end
 						end
 					end
@@ -5419,8 +5461,9 @@ do
 			yieldSlotFor("AutoHeavensTower")
 			task.spawn(function()
 				while Flags.AutoHeavensTower and Window._alive do
-					if getHigherPriorityBlocker("Heavens Tower") then
-						HeavensTowerLbl:UpdateName("Heavens: Paused")
+					local prioBlocker = getHigherPriorityBlocker("Heavens Tower")
+					if prioBlocker then
+						HeavensTowerLbl:UpdateName("Heavens: Paused (" .. tostring(prioBlocker) .. ")")
 						task.wait(1.0)
 					elseif HeavensTowerPaused then
 						HeavensTowerLbl:UpdateName("Heavens: Paused")
@@ -5434,11 +5477,11 @@ do
 						local payload, startFloor
 						if pausedFloor and pausedFloor > 0 then
 							startFloor = pausedFloor
-							payload = { continue = true, tower = "heavens", slot = 1 }
+							payload = { continue = true, tower = "heavens" }
 							HeavensTowerLbl:UpdateName("Heavens: Continue floor " .. tostring(startFloor))
 						else
 							startFloor = math.clamp(progress + 1, 1, 1000)
-							payload = { tower = "heavens", milestone = startFloor, slot = 1 }
+							payload = { tower = "heavens", milestone = startFloor }
 							HeavensTowerLbl:UpdateName(string.format("Heavens: Start F%s (cleared %s)", tostring(startFloor), tostring(progress)))
 						end
 						if Window._towerTargetApplies("heavens") and startFloor > Window._towerStopFloor() then
@@ -5448,45 +5491,54 @@ do
 						elseif HeavensTowerPaused then
 							task.wait(1.0)
 						else
-							local seqBefore = tonumber(Window._towerSeq) or 0
-							local battleSeqBefore = BattleSeq
-							local function waitStart()
-								local t0 = os.clock()
-								while Flags.AutoHeavensTower and Window._alive and (os.clock() - t0) < 3.0 do
-									if Window._inTowerBattle or Window._inMainBattle or BattleSeq ~= battleSeqBefore or (tonumber(Window._towerSeq) or 0) ~= seqBefore then return true end
-									task.wait(0.1)
-								end
-								return false
-							end
-							fireRemote("StartBattle", "infinite_room", payload)
-							local started = waitStart()
-							if not started and Flags.AutoHeavensTower and not HeavensTowerPaused then
-								fireRemote("OpenHeavensTower")
-								task.wait(0.2)
-								teleportNearNpc("HeavensTower", 1.2)
-								task.wait(0.25)
-								fireRemote("StartBattle", "infinite_room", payload)
-								started = waitStart()
-							end
-							if started then
-								local seenBattle = false
-								local tEnd = os.clock()
-								task.wait(0.35)
-								while Flags.AutoHeavensTower and Window._alive and (os.clock() - tEnd) < 180 do
-									local inB = Window._inTowerBattle or Window._inMainBattle
-									if inB then seenBattle = true end
-									if not HeavensTowerPaused and Window._towerFloorAtTarget("heavens") then
-										pauseInfinityCastle("heavens")
-										HeavensTowerLbl:UpdateName("Heavens: Paused at Floor " .. tostring(Window._towerStopFloor()))
-									end
-									if seenBattle and not inB then break end
-									if not Flags.AutoHeavensTower then break end
-									task.wait(0.25)
-								end
+							local mySlot = pickFreeBattleSlot(1)
+							if not mySlot then
+								HeavensTowerLbl:UpdateName("Heavens: Waiting for free battle slot...")
 								task.wait(0.8)
 							else
-								HeavensTowerLbl:UpdateName("Heavens: ⚠ Could not start (retrying)")
-								task.wait(2.0)
+								payload.slot = mySlot
+								reserveBattleSlot(mySlot)
+								local function waitStart()
+									local t0 = os.clock()
+									while Flags.AutoHeavensTower and Window._alive and (os.clock() - t0) < 4.0 do
+										if isBattleSlotOccupied(mySlot) then return true end
+										task.wait(0.1)
+									end
+									return false
+								end
+								fireRemote("StartBattle", "infinite_room", payload)
+								local started = waitStart()
+								if not started and Flags.AutoHeavensTower and not HeavensTowerPaused then
+									fireRemote("OpenHeavensTower")
+									task.wait(0.2)
+									if not (Window._isOtherMovementBusy and Window._isOtherMovementBusy()) then
+										teleportNearNpc("HeavensTower", 1.2)
+										task.wait(0.25)
+									end
+									fireRemote("StartBattle", "infinite_room", payload)
+									started = waitStart()
+								end
+								if started then
+									local seenBattle = isBattleSlotOccupied(mySlot)
+									local tEnd = os.clock()
+									task.wait(0.35)
+									while Flags.AutoHeavensTower and Window._alive and (os.clock() - tEnd) < 180 do
+										local inB = isBattleSlotOccupied(mySlot)
+										if inB then seenBattle = true end
+										if not HeavensTowerPaused and Window._towerFloorAtTarget("heavens") then
+											pauseInfinityCastle("heavens", mySlot)
+											HeavensTowerLbl:UpdateName("Heavens: Paused at Floor " .. tostring(Window._towerStopFloor()))
+										end
+										if seenBattle and not inB then break end
+										if not Flags.AutoHeavensTower then break end
+										task.wait(0.25)
+									end
+									task.wait(0.8)
+								else
+									releaseBattleSlot(mySlot)
+									HeavensTowerLbl:UpdateName("Heavens: ⚠ Could not start (retrying)")
+									task.wait(2.0)
+								end
 							end
 						end
 					end
@@ -7975,70 +8027,70 @@ do
 						local st = trialState
 						if type(st) == "table" then
 							local busyBattle = InBattle or Window._inMainBattle or Window._inTowerBattle
-							if busyBattle then
-								TrialStatusLbl:UpdateName("Trials: waiting for current battle to finish...", Color3.fromRGB(253, 186, 116))
-								task.wait(0.8)
-							else
-								local acted = false
-								if trialConfirmId ~= nil and Flags.AutoTrials then
-									if (os.clock() - lastConfirmAt) > 1.5 then
-										local cid = trialConfirmId
-										trialConfirmId = nil
-										lastConfirmAt = os.clock()
-										if Flags.AutoTrials then
-											TrialStatusLbl:UpdateName("Trials: Confirming...", Color3.fromRGB(125, 211, 252))
-											fireRemote("TrialAction", "confirm", cid)
-										end
-										acted = true
-										task.wait(0.55)
-										if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
-									end
-								end
-								if not acted and Flags.AutoTrials and st.chest then
+							local acted = false
+							if trialConfirmId ~= nil and Flags.AutoTrials then
+								if (os.clock() - lastConfirmAt) > 1.5 then
+									local cid = trialConfirmId
+									trialConfirmId = nil
+									lastConfirmAt = os.clock()
 									if Flags.AutoTrials then
-										TrialStatusLbl:UpdateName("Trials: Opening trial chest...", Color3.fromRGB(125, 211, 252))
-										fireRemote("TrialAction", "openChest")
+										TrialStatusLbl:UpdateName("Trials: Confirming...", Color3.fromRGB(125, 211, 252))
+										fireRemote("TrialAction", "confirm", cid)
 									end
 									acted = true
 									task.wait(0.55)
 									if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
 								end
-								if not acted and Flags.AutoTrials then
-									for _, line in ipairs(st.lines or {}) do
-										if not Flags.AutoTrials then break end
-										if type(line) == "table" and not line.completed and not line.final and line.ready == true then
-											local key = "claim|" .. tostring(line.id) .. "|" .. tostring(line.partIndex)
-											if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.0 then
-												lastActionKey, lastActionAt = key, os.clock()
-												TrialStatusLbl:UpdateName("Trials: Claiming " .. tostring(line.name) .. " part...", Color3.fromRGB(125, 211, 252))
-												if Flags.AutoTrials then fireRemote("TrialAction", "claim", line.id) end
-												acted = true
-												task.wait(0.45)
-												if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
-											end
-											break
+							end
+							if not acted and Flags.AutoTrials and st.chest then
+								if Flags.AutoTrials then
+									TrialStatusLbl:UpdateName("Trials: Opening trial chest...", Color3.fromRGB(125, 211, 252))
+									fireRemote("TrialAction", "openChest")
+								end
+								acted = true
+								task.wait(0.55)
+								if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
+							end
+							if not acted and Flags.AutoTrials then
+								for _, line in ipairs(st.lines or {}) do
+									if not Flags.AutoTrials then break end
+									if type(line) == "table" and not line.completed and not line.final and line.ready == true then
+										local key = "claim|" .. tostring(line.id) .. "|" .. tostring(line.partIndex)
+										if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.0 then
+											lastActionKey, lastActionAt = key, os.clock()
+											TrialStatusLbl:UpdateName("Trials: Claiming " .. tostring(line.name) .. " part...", Color3.fromRGB(125, 211, 252))
+											if Flags.AutoTrials then fireRemote("TrialAction", "claim", line.id) end
+											acted = true
+											task.wait(0.45)
+											if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
 										end
+										break
 									end
 								end
-								if not acted and Flags.AutoTrials then
-									for _, line in ipairs(st.lines or {}) do
-										if not Flags.AutoTrials then break end
-										local dl = type(line) == "table" and line.daily or nil
-										if type(dl) == "table" and dl.ready == true and dl.claimed ~= true and dl.blocked ~= true then
-											local key = "daily|" .. tostring(line.id)
-											if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.0 then
-												lastActionKey, lastActionAt = key, os.clock()
-												TrialStatusLbl:UpdateName("Trials: Claiming daily key (" .. tostring(line.name) .. ")...", Color3.fromRGB(125, 211, 252))
-												if Flags.AutoTrials then fireRemote("TrialAction", "claimDaily", line.id) end
-												acted = true
-												task.wait(0.45)
-												if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
-											end
-											break
+							end
+							if not acted and Flags.AutoTrials then
+								for _, line in ipairs(st.lines or {}) do
+									if not Flags.AutoTrials then break end
+									local dl = type(line) == "table" and line.daily or nil
+									if type(dl) == "table" and dl.ready == true and dl.claimed ~= true and dl.blocked ~= true then
+										local key = "daily|" .. tostring(line.id)
+										if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.0 then
+											lastActionKey, lastActionAt = key, os.clock()
+											TrialStatusLbl:UpdateName("Trials: Claiming daily key (" .. tostring(line.name) .. ")...", Color3.fromRGB(125, 211, 252))
+											if Flags.AutoTrials then fireRemote("TrialAction", "claimDaily", line.id) end
+											acted = true
+											task.wait(0.45)
+											if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
 										end
+										break
 									end
 								end
-								if not acted and Flags.AutoTrials then
+							end
+							if not acted and Flags.AutoTrials then
+								if busyBattle then
+									TrialStatusLbl:UpdateName("Trials: waiting for current battle to finish...", Color3.fromRGB(253, 186, 116))
+									task.wait(0.8)
+								else
 									local pending = LocalPlayer:GetAttribute("TrialPending")
 									if pending ~= nil and pending ~= false and pending ~= "" then
 										if (os.clock() - pendingAt) > 0.6 then
@@ -8070,6 +8122,7 @@ do
 								end
 							end
 						end
+
 						if Flags.AutoTrials then renderTrial() end
 						task.wait(0.75)
 					end
@@ -11293,17 +11346,15 @@ task.spawn(function() task.wait(1.5); refreshSlotInfo(); task.wait(2.5); refresh
 do
 	local slotDefaultIdx = 1
 	if SavedSelections.slotMode == "1" then slotDefaultIdx = 2
-	elseif SavedSelections.slotMode == "2" then slotDefaultIdx = 3
-	elseif SavedSelections.slotMode == "3" then slotDefaultIdx = 4 end
+	elseif SavedSelections.slotMode == "2" or SavedSelections.slotMode == "3" then slotDefaultIdx = 3 end
 	SetRight:Dropdown({
 		Name = "Battle Slots",
-		Options = { "Auto-Detect", "1 Slot", "2 Slots", "3 Slots" },
+		Options = { "Auto-Detect", "1 Slot", "2 Slots" },
 		Default = slotDefaultIdx,
 		Required = true,
 		Callback = function(v)
 			if v == "1 Slot" then BattleSlotMode = "1"
 			elseif v == "2 Slots" then BattleSlotMode = "2"
-			elseif v == "3 Slots" then BattleSlotMode = "3"
 			else BattleSlotMode = "auto" end
 			SavedSelections.slotMode = BattleSlotMode
 			refreshSlotInfo()
