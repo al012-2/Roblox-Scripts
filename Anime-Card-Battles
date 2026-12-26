@@ -11673,7 +11673,8 @@ end)
 
 task.delay(0.4, function()
 	for key, tg in pairs(ToggleRefs) do
-		if Flags[key] == true and tg and tg.UpdateState and tg.GetState and tg:GetState() ~= true then
+		if Flags[key] == true and tg and tg.UpdateState then
+			-- Callback is not fired by Toggle creation, so fire it even when the saved state is already ON
 			pcall(function() tg:UpdateState(true) end)
 		end
 	end
