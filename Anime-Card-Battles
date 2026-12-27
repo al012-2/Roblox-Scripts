@@ -8419,7 +8419,7 @@ local OpStatus = QLeft:Label({ Text = "Ready" })
 
 -- ==================== Shared Quest Party Manager & Autonomous Objective Engine ====================
 do
-	;(function()
+	(function()
 		local okCD, CardData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("CardData")) end)
 		local okEQD, EvoQuestData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("EvoQuestData")) end)
 		local okTQD, TrialQuestData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("TrialQuestData")) end)
