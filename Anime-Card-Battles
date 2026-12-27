@@ -1208,6 +1208,7 @@ do
 				function TabFunctions:Section(SSettings)
 					local SectionFunctions = {}
 					local section = Instance.new("Frame")
+					SectionFunctions._frame = section
 					section.Name = "Section"
 					section.AutomaticSize = Enum.AutomaticSize.Y
 					section.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -1689,8 +1690,8 @@ do
 						st.Color = Color3.fromRGB(255, 255, 255)
 						st.Transparency = 0.88
 
-						box.FocusLost:Connect(function(enter)
-							if enter and ISettings.Callback then
+						box.FocusLost:Connect(function()
+							if ISettings.Callback then
 								task.spawn(ISettings.Callback, box.Text)
 							end
 						end)
@@ -2162,10 +2163,13 @@ local Flags = {
 	AutoFarmPortal = false,
 	AutoFishQuests = false,
 	AutoTrials = false,
+	AutoSolveTrials = false,
 	AutoEvoQuests = false,
+	AutoSolveEvo = false,
 	AutoEvoPickups = false,
 	AutoBanCastle = false,
 	AutoUpgradeGear = false,
+	AutoBuyRaidShop = false,
 }
 
 -- Gamepass & Battle Slot Detection (read from ShopData.Gamepasses + InfiniteRoomData at runtime)
@@ -2298,15 +2302,36 @@ local function getConfigPath()
 	return "SkyBlueMacLib_Shared.json"
 end
 
-local PRIORITY_MODES = {
-	"Mutation Macro", "Auto Raid", "Auto Sea Boss", "Auto World Boss",
-	"AutoFarmPortal", "Auto Infinity Castle", "Auto Dungeon", "Story Farm",
-	"Auto Fishing", "Auto Mine", "Auto Dig", "Hardcore Tower", "Heavens Tower", "None",
+local DEFAULT_PRIORITY_ORDER = {
+	"Mutation Macro", "Auto Macro Loop", "Auto Raid", "Auto Sea Boss",
+	"Auto World Boss", "Auto Evo Solver", "Auto Trials Solver",
+	"AutoFarmPortal", "Story Farm", "Auto Dungeon",
+	"Auto Infinity Castle", "Hardcore Tower", "Heavens Tower",
+	"Auto Fishing", "Auto Dig", "Auto Mine",
 }
-local PriorityOrder = {
-	"Mutation Macro", "Story Farm", "Auto Raid", "Auto Sea Boss", "Auto World Boss",
-	"AutoFarmPortal", "Auto Infinity Castle", "Auto Dungeon", "Auto Mine", "Auto Dig",
-}
+local PRIORITY_MODES = {}
+for _, m in ipairs(DEFAULT_PRIORITY_ORDER) do table.insert(PRIORITY_MODES, m) end
+
+local function normalizePriorityOrder(rawList)
+	local out, seen = {}, {}
+	if type(rawList) == "table" then
+		for _, v in ipairs(rawList) do
+			if type(v) == "string" and v ~= "None" and not seen[v] and table.find(DEFAULT_PRIORITY_ORDER, v) then
+				seen[v] = true
+				table.insert(out, v)
+			end
+		end
+	end
+	for _, m in ipairs(DEFAULT_PRIORITY_ORDER) do
+		if not seen[m] then
+			seen[m] = true
+			table.insert(out, m)
+		end
+	end
+	return out
+end
+
+local PriorityOrder = normalizePriorityOrder(DEFAULT_PRIORITY_ORDER)
 local SavedSelections = {
 	fishZone = "Dock (Lobby)",
 	customFishSpot = nil,
@@ -2332,6 +2357,11 @@ local SavedSelections = {
 	pauseStopFloor = 0,
 	pauseAtTargetFloor = false,
 	evoSubaruRoute = "None",
+	raidShopSource = "All Raids (Buy Across All 6)",
+	raidShopItems = nil,
+	mainParty = "Party 1",
+	trialParty = "Party 2",
+	evoParty = "Party 4",
 }
 
 local CurrentWeatherId = "none"
@@ -2356,18 +2386,21 @@ do
 		["Auto Raid"]            = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 3 },
 		["Auto Sea Boss"]        = { move = true,  slot = "boss", castle = false, exclusive = false, defRank = 4 },
 		["Auto World Boss"]      = { move = false, slot = true,   castle = false, exclusive = false, defRank = 5 },
-		["AutoFarmPortal"]       = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 6 },
-		["Story Farm"]           = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 7 },
-		["Auto Dungeon"]         = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 8 },
-		["Auto Infinity Castle"] = { move = false, slot = true,   castle = true,  exclusive = false, defRank = 9 },
-		["Hardcore Tower"]       = { move = false, slot = true,   castle = false, exclusive = false, defRank = 10 },
-		["Heavens Tower"]        = { move = false, slot = true,   castle = false, exclusive = false, defRank = 11 },
-		["Auto Fishing"]         = { move = true,  slot = false,  castle = false, exclusive = false, defRank = 12 },
-		["Auto Mine"]            = { move = true,  slot = false,  castle = false, exclusive = false, defRank = 13 },
-		["Auto Dig"]             = { move = true,  slot = false,  castle = false, exclusive = false, defRank = 14 },
+		["Auto Evo Solver"]      = { move = true,  slot = true,   castle = true,  exclusive = false, defRank = 6 },
+		["Auto Trials Solver"]   = { move = true,  slot = true,   castle = true,  exclusive = false, defRank = 7 },
+		["AutoFarmPortal"]       = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 8 },
+		["Story Farm"]           = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 9 },
+		["Auto Dungeon"]         = { move = true,  slot = true,   castle = false, exclusive = false, defRank = 10 },
+		["Auto Infinity Castle"] = { move = false, slot = true,   castle = true,  exclusive = false, defRank = 11 },
+		["Hardcore Tower"]       = { move = false, slot = true,   castle = false, exclusive = false, defRank = 12 },
+		["Heavens Tower"]        = { move = false, slot = true,   castle = false, exclusive = false, defRank = 13 },
+		["Auto Fishing"]         = { move = true,  slot = false,  castle = false, exclusive = false, defRank = 14 },
+		["Auto Mine"]            = { move = true,  slot = false,  castle = false, exclusive = false, defRank = 15 },
+		["Auto Dig"]             = { move = true,  slot = false,  castle = false, exclusive = false, defRank = 16 },
 	}
 	local ALL_COORD_MODES = {
 		"Mutation Macro", "Auto Macro Loop", "Auto Raid", "Auto Sea Boss", "Auto World Boss",
+		"Auto Evo Solver", "Auto Trials Solver",
 		"AutoFarmPortal", "Story Farm", "Auto Dungeon", "Auto Infinity Castle",
 		"Hardcore Tower", "Heavens Tower", "Auto Fishing", "Auto Mine", "Auto Dig",
 	}
@@ -2412,6 +2445,10 @@ do
 			if Flags.AutoHeavensTower ~= true or HeavensTowerPaused then return false end
 			if Window and Window._towerFloorAtTarget and Window._towerFloorAtTarget("heavens") then return false end
 			return true
+		elseif modeName == "Auto Evo Solver" then
+			return Flags.AutoSolveEvo == true and (Window and Window._evoSolverDemanding == true)
+		elseif modeName == "Auto Trials Solver" then
+			return Flags.AutoSolveTrials == true and (Window and Window._trialSolverDemanding == true)
 		elseif modeName == "AutoFarmPortal" then
 			return Flags.AutoFarmPortal == true and (Window and Window._portalDemanding == true)
 		elseif modeName == "Story Farm" then
@@ -2543,15 +2580,10 @@ local function loadConfig()
 		end
 	end
 	if type(data.priorityOrder) == "table" then
-		for i = 1, 10 do
-			local v = data.priorityOrder[i]
-			if type(v) == "string" and table.find(PRIORITY_MODES, v) then
-				PriorityOrder[i] = v
-			end
-		end
+		PriorityOrder = normalizePriorityOrder(data.priorityOrder)
 	end
 	if type(data.selections) == "table" then
-		for _, k in ipairs({ "fishZone", "customFishSpot", "storyMode", "startWorld", "storyWorlds", "storyBots", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem", "pauseTargetTower", "pauseStopFloor", "pauseAtTargetFloor", "evoSubaruRoute" }) do
+		for _, k in ipairs({ "fishZone", "customFishSpot", "storyMode", "startWorld", "storyWorlds", "storyBots", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem", "pauseTargetTower", "pauseStopFloor", "pauseAtTargetFloor", "evoSubaruRoute", "raidShopSource", "raidShopItems", "mainParty", "trialParty", "evoParty" }) do
 			if data.selections[k] ~= nil then
 				SavedSelections[k] = data.selections[k]
 			end
@@ -4434,35 +4466,37 @@ Window._planSmartTickets = function()
 		if id ~= "instant_ticket" and val > 0 and remaining < val then
 			return {}
 		end
-		if Window._getTicketCount(id) <= 0 then return {} end
-		return { { id = id, count = 1, val = val } }
+		local have = Window._getTicketCount(id)
+		if have <= 0 then return {} end
+		local count = 1
+		if id ~= "instant_ticket" and val > 0 then
+			count = math.min(have, math.floor(remaining / val))
+			if count < 1 then return {} end
+		end
+		return { { id = id, count = count, val = val } }
 	end
 
 	if remaining < 250 then
 		return {}
 	end
 	local plan = {}
-	local totalUsed = 0
-	-- Greedy descending: stack any ticket sizes that fit (e.g. 4x1000 + 1x500 + 1x250 = 4750)
+	-- Greedy descending: stack any ticket sizes that fit, using the exact amount needed in bulk
 	for _, e in ipairs(TICKET_DEFS) do
 		local have = Window._getTicketCount(e.id)
-		if have > 0 and remaining >= e.val and totalUsed < 25 then
+		if have > 0 and remaining >= e.val then
 			local need = math.floor(remaining / e.val)
-			local take = math.min(need, have, 25 - totalUsed)
+			local take = math.min(need, have)
 			if take > 0 then
 				table.insert(plan, { id = e.id, count = take, val = e.val })
 				remaining -= take * e.val
-				totalUsed += take
 			end
 		end
 	end
 	return plan
 end
 
--- Closed-loop server-confirmed Floor Ticket applier:
--- Sends 1 ticket at a time, waits for SyncTowerFloor (TowerSavedFloor) confirmation + 0.50s server debounce,
--- and retries automatically if any packet hits server rate-limiting so 0 tickets get skipped!
-;(function()
+-- Bulk Floor Ticket applier (matches the game's Use amount dialog: UseItem(itemId, qty))
+; (function()
 	local TICKET_DEFS = {
 		{ id = "floor_key_10000", val = 10000 },
 		{ id = "floor_key_5000",  val = 5000 },
@@ -4471,83 +4505,110 @@ end
 		{ id = "floor_key_250",   val = 250 },
 	}
 
-	local function useOneFloorTicketVerified(ticketId, val, prefix, usedMap, usedOrder)
-		local bestFloor = Window._getBestTowerFloor()
-		local beforeFloor = Window._getSavedTowerFloor()
-		if bestFloor > 0 and (beforeFloor + val) > bestFloor then
-			return false, "overshoot"
+	local function addUsed(usedMap, usedOrder, val, n)
+		if not n or n <= 0 then return end
+		if not usedMap[val] then
+			usedMap[val] = 0
+			table.insert(usedOrder, val)
 		end
+		usedMap[val] += n
+	end
 
-		for attempt = 1, 5 do
-			Window._ticketGuardUntil = os.clock() + 15.0
-			beforeFloor = Window._getSavedTowerFloor()
+	local function applyFloorTicketBulk(ticketId, val, wantQty, prefix, usedMap, usedOrder)
+		local want = tonumber(wantQty) or 1
+		for attempt = 1, 4 do
+			local bestFloor = Window._getBestTowerFloor()
+			local beforeFloor = Window._getSavedTowerFloor()
 			if bestFloor > 0 and (beforeFloor + val) > bestFloor then
-				return false, "overshoot"
+				return false, "overshoot", 0
 			end
-			local tSend = os.clock()
-			TowerStatus:UpdateName(string.format("%s+%d (%d -> %d)%s", prefix or "Tickets: ", val, beforeFloor, beforeFloor + val, attempt > 1 and (" [retry " .. attempt .. "]") or ""))
-			-- Omit 3rd arg (confirmOvershoot) so server FloorTicketConfirm safety net stays active
-			fireRemote("UseItem", ticketId, 1)
+			local have = Window._getTicketCount(ticketId)
+			if have <= 0 then return false, "none", 0 end
+			local qty = math.min(want, have)
+			if bestFloor > 0 then
+				local maxFit = math.floor(math.max(0, bestFloor - beforeFloor) / val)
+				if maxFit < 1 then return false, "overshoot", 0 end
+				qty = math.min(qty, maxFit)
+			end
+			if qty < 1 then return false, "none", 0 end
 
-			local confirmed = false
-			local abortDenom = false
+			Window._ticketGuardUntil = os.clock() + 20.0
+			local tSend = os.clock()
+			TowerStatus:UpdateName(string.format("%s+%dx%d (%d -> ~%d)%s", prefix or "Tickets: ", qty, val, beforeFloor, beforeFloor + qty * val, attempt > 1 and (" [try " .. attempt .. "]") or ""))
+			fireRemote("UseItem", ticketId, qty)
+
+			local confirmedFloor = nil
+			local abortReason = nil
 			local retryNow = false
-			while (os.clock() - tSend) < 0.95 do
+			while (os.clock() - tSend) < 4.0 do
 				task.wait(0.05)
 				local nowFloor = Window._getSavedTowerFloor()
 				if nowFloor > beforeFloor then
-					confirmed = true
+					confirmedFloor = nowFloor
 					break
 				end
 				if (tonumber(Window._lastTicketAutoCancelledAt) or 0) >= tSend then
-					abortDenom = true
+					abortReason = "auto-cancelled"
 					break
 				end
 				if (tonumber(Window._lastUseItemMsgAt) or 0) >= tSend then
 					local msg = string.lower(tostring(Window._lastUseItemMsg or ""))
 					Window._lastUseItemMsgAt = 0
 					if msg:find("running") then
-						-- Castle was still active on server; stop it cleanly and retry this ticket
 						Window._cleanGiveUpTower()
 						fireRemote("EndTowerRemote", 1)
 						task.wait(0.65)
+						want = qty
 						retryNow = true
 						break
 					elseif msg:find("wait") or msg:find("slow") or msg:find("cooldown") then
-						task.wait(0.42)
+						task.wait(0.45)
+						want = qty
 						retryNow = true
 						break
 					elseif msg:find("best floor") or msg:find("max") or msg:find("don't have") or msg:find("not enough") or msg:find("no ") then
-						abortDenom = true
+						abortReason = "rejected: " .. msg
 						break
 					end
 				end
 			end
 
-			if confirmed then
-				if not usedMap[val] then
-					usedMap[val] = 0
-					table.insert(usedOrder, val)
-				end
-				usedMap[val] += 1
-				if OwnedItemsCache[ticketId] then
-					OwnedItemsCache[ticketId] = math.max(0, (tonumber(OwnedItemsCache[ticketId]) or 1) - 1)
-				end
-				-- Respect server UseItem cooldown (~0.30s-0.45s) so the NEXT ticket succeeds on attempt #1
+			if confirmedFloor then
+				local delta = confirmedFloor - beforeFloor
+				local used = math.floor(delta / val + 0.5)
+				if used < 1 then used = qty end
+				if used > qty then used = qty end
+				addUsed(usedMap, usedOrder, val, used)
+				OwnedItemsCache[ticketId] = math.max(0, have - used)
 				local elapsed = os.clock() - tSend
-				if elapsed < 0.50 then
-					task.wait(0.50 - elapsed)
+				if elapsed < 0.50 then task.wait(0.50 - elapsed) end
+				return true, "ok", used
+			end
+
+			if retryNow then
+				-- retry with fresh floor state
+			elseif abortReason then
+				if abortReason == "auto-cancelled" and attempt < 3 then
+					local txt = tostring(Window._lastTicketOvershootText or "")
+					local bestFromMsg = Window._parseTowerTicketOvershoot(txt)
+					if bestFromMsg and bestFromMsg > 0 then
+						Window._bestFloorSeen = math.max(tonumber(Window._bestFloorSeen) or 0, bestFromMsg)
+					end
+					local nowBest = Window._getBestTowerFloor()
+					local nowSaved = Window._getSavedTowerFloor()
+					local maxFit = (nowBest > 0) and math.floor(math.max(0, nowBest - nowSaved) / val) or 0
+					local nextWant = math.min(qty - 1, maxFit)
+					if nextWant >= 1 then
+						want = nextWant
+						retryNow = true
+					end
 				end
-				return true, "ok"
-			end
-			if abortDenom then
-				return false, "aborted"
-			end
-			if not retryNow then
-				task.wait(0.38)
+				if not retryNow then return false, abortReason, 0 end
+			else
+				return false, "timeout", 0
 			end
 		end
-		return false, "timeout"
+		return false, "timeout", 0
 	end
 
 	Window._executeTicketPlan = function(plan, statusPrefix, allowSmartTopUp)
@@ -4555,7 +4616,7 @@ end
 		local actionStart = os.clock()
 		Window._lastTicketAutoCancelledAt = nil
 		Window._lastTicketOvershootText = nil
-		Window._ticketGuardUntil = actionStart + 30.0
+		Window._ticketGuardUntil = actionStart + 60.0
 
 		local usedMap = {}
 		local usedOrder = {}
@@ -4575,31 +4636,28 @@ end
 					actionStart = actionStart,
 				}
 			elseif (tonumber(entry.val) or 0) > 0 then
-				for _ = 1, (tonumber(entry.count) or 0) do
-					if totalConfirmed >= 25 then break end
-					local okUse = useOneFloorTicketVerified(entry.id, entry.val, statusPrefix, usedMap, usedOrder)
-					if okUse then
-						totalConfirmed += 1
-					else
-						break
-					end
+				local okUse, _, usedN = applyFloorTicketBulk(entry.id, entry.val, tonumber(entry.count) or 1, statusPrefix, usedMap, usedOrder)
+				if okUse then
+					totalConfirmed += (tonumber(usedN) or 1)
 				end
 			end
 		end
 
-		-- Smart top-up: if any remainder >= 250 can still fit with smaller owned tickets, fill it up to bestFloor!
-		if allowSmartTopUp and totalConfirmed < 25 then
+		-- Smart top-up: fill any remainder that still fits with smaller owned tickets
+		if allowSmartTopUp then
 			local bestFloor = Window._getBestTowerFloor()
 			for _, def in ipairs(TICKET_DEFS) do
-				while totalConfirmed < 25 do
+				for _ = 1, 8 do
 					local curFloor = Window._getSavedTowerFloor()
 					local rem = bestFloor - curFloor
-					if rem < def.val or Window._getTicketCount(def.id) <= 0 then
-						break
-					end
-					local okUse = useOneFloorTicketVerified(def.id, def.val, statusPrefix, usedMap, usedOrder)
+					if rem < def.val then break end
+					local have = Window._getTicketCount(def.id)
+					if have <= 0 then break end
+					local fit = math.min(have, math.floor(rem / def.val))
+					if fit < 1 then break end
+					local okUse, _, usedN = applyFloorTicketBulk(def.id, def.val, fit, statusPrefix, usedMap, usedOrder)
 					if okUse then
-						totalConfirmed += 1
+						totalConfirmed += (tonumber(usedN) or 1)
 					else
 						break
 					end
@@ -4607,7 +4665,7 @@ end
 			end
 		end
 
-		Window._ticketGuardUntil = os.clock() + 1.6
+		Window._ticketGuardUntil = os.clock() + 2.0
 		local parts = {}
 		for _, v in ipairs(usedOrder) do
 			table.insert(parts, tostring(usedMap[v]) .. "x" .. tostring(v))
@@ -4622,6 +4680,32 @@ end
 		}
 	end
 end)()
+
+-- Open all owned Card Chests in bulk (uses the same quantity path as the "Use amount" / "Use All" dialog)
+Window._openAllCardChests = function(statusPrefix)
+	Window._syncItemsFresh(2.0)
+	local ids = { "card_chest_1", "card_chest_2", "card_chest_3", "card_chest_4" }
+	local opened = 0
+	local parts = {}
+	for _, id in ipairs(ids) do
+		local have = Window._getTicketCount(id)
+		if have > 0 then
+			if statusPrefix then
+				TowerStatus:UpdateName(string.format("%sChests: %s x%d", tostring(statusPrefix), tostring(id), have))
+			end
+			fireRemote("UseItem", id, have)
+			OwnedItemsCache[id] = 0
+			opened += have
+			table.insert(parts, tostring(have) .. "x" .. tostring(id))
+			task.wait(0.65)
+		end
+	end
+	if opened > 0 then
+		task.wait(0.35)
+		fireRemote("RequestItemSync")
+	end
+	return opened, parts
+end
 
 local function pickSmartTicket()
 	local plan = Window._planSmartTickets()
@@ -5255,6 +5339,11 @@ ToggleRefs.AutoMutationMacro = TowerMutationSec:Toggle({
 					end
 					if Flags.AutoUsePotionLuck then
 						Window._popBestLuckPotions()
+					end
+					local chestOpened = Window._openAllCardChests("Mutation (" .. tostring(why) .. ") ")
+					if chestOpened and chestOpened > 0 then
+						TowerStatus:UpdateName("Mutation (" .. tostring(why) .. ") -> Opened " .. tostring(chestOpened) .. " Card Chest(s)!")
+						task.wait(0.7)
 					end
 					TowerStatus:UpdateName("Mutation (" .. tostring(why) .. ") -> Macro!")
 					runTicketMacroOnce()
@@ -7244,475 +7333,944 @@ do
 	})
 end
 
--- ==================== 3.2 RAID SHOP (SKILL POINTS) & ALL 3 SKILL TREES ====================
+-- ==================== 3.2 UNIFIED RAID SHOP (CROSS-RAID BULK BUYER) & ALL 3 SKILL TREES ====================
 do
 	local ShopSec = RaidsTab:Section({ Side = "Left" })
 	local TreeSec = RaidsTab:Section({ Side = "Right" })
+	local refreshRaidShopInfo = function() end
 
-	ShopSec:Header({ Name = "Raid Shop (Skill Pts)", Collapsible = true, DefaultOpen = false })
-	local ShopFragsLbl = ShopSec:Label({ Text = "Fragments: Loading..." })
-	local ShopBuyLbl   = ShopSec:Label({ Text = "Can Buy: Loading..." })
-	local ShopStatLbl  = ShopSec:Label({ Text = "Shop: Ready" })
+	;(function()
+		ShopSec:Header({ Name = "Raid Shop" })
+		local ShopFragsLbl = ShopSec:Label({ Text = "Fragments: Syncing..." })
 
-	local SHOP_LIST = {
-		{ shopId = "soul_king", worldId = "RaidWorld",          npc = "H0Ixx",     label = "SK",   mainItem = nil,                       raidItem = "raid_skill_point",     resetItem = "raid_skill_reset",     mainCur = "king_fragment", secCur = "soul_fragment" },
-		{ shopId = "meliodas",  worldId = "RaidWorld_Meliodas", npc = "Elizabeth", label = "Mel",  mainItem = "meliodas_main_skill_point", raidItem = "meliodas_skill_point", resetItem = "meliodas_skill_reset", mainCur = "meliodas_main", secCur = "meliodas_secondary" },
-		{ shopId = "guts",      worldId = "RaidWorld_Guts",     npc = "Casca",     label = "Guts", mainItem = "guts_main_skill_point",   raidItem = "guts_skill_point",     resetItem = "guts_skill_reset",     mainCur = "guts_main",     secCur = "guts_secondary" },
-		{ shopId = "beerus",    worldId = "RaidWorld_Beerus",   npc = "Whis",      label = "Bee",  mainItem = "beerus_main_skill_point", raidItem = "beerus_skill_point",   resetItem = "beerus_skill_reset",   mainCur = "beerus_main",   secCur = "beerus_secondary" },
-		{ shopId = "reid",      worldId = "RaidWorld_Reid",     npc = "Rem",       label = "Reid", mainItem = "reid_main_skill_point",   raidItem = "reid_skill_point",     resetItem = "reid_skill_reset",     mainCur = "reid_main",     secCur = "reid_secondary" },
-	}
-
-	local function getLiveOwned()
-		if next(OwnedItemsCache) then return OwnedItemsCache end
-		local rSyncItems = getRemote("SyncItems")
-		if rSyncItems and getconnections and debug and debug.getupvalues then
-			for _, conn in ipairs(getconnections(rSyncItems.OnClientEvent)) do
-				if conn.Function then
-					for _, uv in pairs(debug.getupvalues(conn.Function)) do
-						if type(uv) == "table" and (uv.floor_key_1000 or uv.corrupted_potion or uv.luck_potion_3) then
-							return uv
-						end
-					end
-				end
-			end
-		end
-		return OwnedItemsCache
-	end
-
-	local function refreshRaidShopInfo()
-		local own = getLiveOwned()
-		local fragParts = {}
-		local canRaid, canMain, canReset = 0, 0, 0
-		for _, s in ipairs(SHOP_LIST) do
-			local mc = tonumber(own[s.mainCur]) or 0
-			local sc = tonumber(own[s.secCur]) or 0
-			table.insert(fragParts, s.label .. " " .. mc)
-			canRaid  += math.min(30, math.floor(mc / 2))
-			if s.mainItem then canMain += math.min(7, math.floor(mc / 2)) end
-			canReset += math.min(5, math.floor(sc / 5))
-		end
-		ShopFragsLbl:UpdateName("Frags: " .. table.concat(fragParts, " | "))
-		ShopBuyLbl:UpdateName(string.format("Max Buy: %d Raid | %d Main | %d Reset", canRaid, canMain, canReset))
-	end
-
-	Window._buyRaidShopKind = function(kind, maxTotal)
-		if Window._buyingRaidShop then
-			ShopStatLbl:UpdateName("Shop: Already buying...")
-			return 0
-		end
-		Window._buyingRaidShop = true
-		local totalBought = 0
-		local limit = tonumber(maxTotal) or 200
-		local rNotif = getRemote("RaidNotify")
-		local rBuy = getRemote("BuyRaidItem")
-		local rTp = getRemote("TeleportToWorld")
-		local gotBuy = 0
-		local lastMsg = nil
-		local nConn = rNotif and rNotif:IsA("RemoteEvent") and rNotif.OnClientEvent:Connect(function(m)
-			local s = tostring(m):upper()
-			if s:find("PURCHASED") then
-				gotBuy += 1
-			else
-				lastMsg = tostring(m)
-			end
-		end)
-		local npcs0 = workspace:FindFirstChild("NPCs")
-		local wasInLobby = npcs0 ~= nil and (npcs0:FindFirstChild("FishermanNPC") ~= nil or npcs0:FindFirstChild("FishingGuideNPC") ~= nil)
-		local okRun, errRun = pcall(function()
-		for _, s in ipairs(SHOP_LIST) do
-			if totalBought >= limit then break end
-			local itemId = (kind == "main" and s.mainItem) or (kind == "raid" and s.raidItem) or (kind == "reset" and s.resetItem)
-			if itemId and rBuy and rTp then
-				local own = getLiveOwned()
-				local cost = (kind == "reset") and 5 or 2
-				local cur = (kind == "reset") and s.secCur or s.mainCur
-				local have = tonumber(own[cur]) or 0
-				if have >= cost then
-					ShopStatLbl:UpdateName("Shop: Going to " .. s.label .. "...")
-					rTp:FireServer(s.worldId)
-					local t0 = os.clock()
-					local npc = nil
-					while (os.clock() - t0) < 5.0 do
-						local npcs = workspace:FindFirstChild("NPCs")
-						npc = npcs and npcs:FindFirstChild(s.npc)
-						if npc then break end
-						task.wait(0.15)
-					end
-					if npc then
-						local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-						if hrp then
-							hrp.CFrame = CFrame.new(npc:GetPivot().Position + Vector3.new(0, 0, 4))
-							task.wait(0.8)
-						end
-						local shopCap = (kind == "main" and 7) or (kind == "raid" and 30) or 1
-						local maxHere = math.min(shopCap, math.floor(have / cost), limit - totalBought)
-						local misses = 0
-						for _ = 1, maxHere do
-							if hrp then hrp.CFrame = CFrame.new(npc:GetPivot().Position + Vector3.new(0, 0, 4)) end
-							task.wait(0.25)
-							local before = gotBuy
-							lastMsg = nil
-							rBuy:FireServer(itemId)
-							local tw = os.clock()
-							while gotBuy == before and not lastMsg and (os.clock() - tw) < 1.25 do
-								task.wait(0.05)
-							end
-							if gotBuy > before then
-								misses = 0
-								totalBought += 1
-								ShopStatLbl:UpdateName("Bought +" .. totalBought .. " (" .. s.label .. ")")
-							else
-								misses += 1
-								if misses >= 2 then break end
-							end
-							task.wait(0.35)
-						end
-					end
-				end
-			end
-		end
-		end)
-		if nConn and nConn.Connected then nConn:Disconnect() end
-		if wasInLobby and rTp then rTp:FireServer("lobby") end
-		fireRemote("RequestItemSync")
-		fireRemote("RequestSkillTree")
-		task.wait(0.3)
-		refreshRaidShopInfo()
-		ShopStatLbl:UpdateName(okRun and ("Done! Bought +" .. totalBought .. " " .. kind) or ("Shop Err: " .. tostring(errRun)))
-		Window._buyingRaidShop = false
-		return totalBought
-	end
-
-	ShopSec:Button({
-		Name = "TP & Buy Red Star (Raid)",
-		Callback = function() task.spawn(function() Window._buyRaidShopKind("raid", 200) end) end,
-	})
-	ShopSec:Button({
-		Name = "TP & Buy Main Skill Pts",
-		Callback = function() task.spawn(function() Window._buyRaidShopKind("main", 200) end) end,
-	})
-	ShopSec:Button({
-		Name = "TP & Buy 1 Skill Reset",
-		Callback = function() task.spawn(function() Window._buyRaidShopKind("reset", 1) end) end,
-	})
-	ShopSec:Button({
-		Name = "Refresh Shop Info",
-		Callback = function()
-			fireRemote("RequestItemSync")
-			task.delay(0.25, refreshRaidShopInfo)
-		end,
-	})
-	-- ==================== ALL RAID SHOPS (6 SHOPS, REMOTE-FIRST + TP FALLBACK) ====================
-	local RaidShopsSec = RaidsTab:Section({ Side = "Left" })
-	RaidShopsSec:Header({ Name = "Raid Shops (All 6 — Remote First)" })
-	do
 		local okRSD, RaidShopData = pcall(function()
 			return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("RaidShopData"))
 		end)
-		local okID3, ItemData3 = pcall(function()
+		local okID, ItemData = pcall(function()
 			return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("ItemData"))
 		end)
-		local okCD4, CardData3 = pcall(function()
+		local okCD, CardData = pcall(function()
 			return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("CardData"))
 		end)
+		local okAD, AccessoryData = pcall(function()
+			return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("AccessoryData"))
+		end)
+
 		local shops = (okRSD and type(RaidShopData) == "table" and type(RaidShopData.Shops) == "table" and RaidShopData.Shops) or {}
-		local items3ById = (okID3 and type(ItemData3) == "table" and ItemData3.ById) or {}
-		local cards3ById = (okCD4 and type(CardData3) == "table" and CardData3.ById) or {}
-		if #shops == 0 then
-			RaidShopsSec:Label({ Text = "RaidShopData not available." })
-		else
-			local SHOP_WORLD = {
-				soul_king = "RaidWorld",
-				beerus = "RaidWorld_Beerus",
-				reid = "RaidWorld_Reid",
-				meliodas = "RaidWorld_Meliodas",
-				guts = "RaidWorld_Guts",
-			}
-			local shopById = {}
-			local shopLabels = {}
-			for i, s in ipairs(shops) do
-				local lbl = string.format("%d. %s — %s", i, tostring(s.Title or s.id), tostring(s.NpcName or "?"))
-				shopLabels[i] = lbl
-				shopById[lbl] = s
-			end
-			local shopState = {}
-			local lastRaidNotify = nil
-			local raidNotifySeq = 0
-			local rRShopState = getRemote("RaidShopState")
-			if rRShopState and rRShopState:IsA("RemoteEvent") then
-				table.insert(Connections, rRShopState.OnClientEvent:Connect(function(data)
-					if type(data) == "table" and data.shopId then
-						shopState[data.shopId] = data
-						task.defer(function() if Window._refreshRaidShopUI then Window._refreshRaidShopUI() end end)
-					end
-				end))
-			end
-			local rRNotify = getRemote("RaidNotify")
-			if rRNotify and rRNotify:IsA("RemoteEvent") then
-				table.insert(Connections, rRNotify.OnClientEvent:Connect(function(msg)
-					lastRaidNotify = tostring(msg)
-					raidNotifySeq += 1
-				end))
-			end
-			local function itemDisplayName(it)
-				if not it then return "?" end
-				if it.name then return tostring(it.name) end
-				local iid = it.itemId
-				if iid and items3ById[iid] then return tostring(items3ById[iid].name or iid) end
-				local cid = it.cardId
-				if cid and cards3ById[cid] then return tostring(cards3ById[cid].name or cid) end
-				if it.accessoryId then return tostring(it.accessoryId) end
-				return tostring(it.id or "Item")
-			end
-			local function itemDisplayImage(it)
-				if not it then return "" end
-				if it.image and it.image ~= "" then return tostring(it.image) end
-				local iid = it.itemId
-				if iid and items3ById[iid] and items3ById[iid].image then return tostring(items3ById[iid].image) end
-				local cid = it.cardId
-				if cid and cards3ById[cid] then return tostring(cards3ById[cid].imageSmall or cards3ById[cid].imageLarge or "") end
-				return ""
-			end
-			local function itemPriceText(it)
-				local parts = {}
-				for cur, amt in pairs((it and it.price) or {}) do
-					local curName = (items3ById[cur] and items3ById[cur].name) or tostring(cur)
-					table.insert(parts, string.format("%s %s", tostring(math.floor(tonumber(amt) or 0)), tostring(curName)))
+		local itemsById = (okID and type(ItemData) == "table" and ItemData.ById) or {}
+		local cardsById = (okCD and type(CardData) == "table" and CardData.ById) or {}
+		local accById = {}
+		if okAD and type(AccessoryData) == "table" then
+			if type(AccessoryData.ById) == "table" then
+				accById = AccessoryData.ById
+			elseif type(AccessoryData.Accessories) == "table" then
+				for _, a in ipairs(AccessoryData.Accessories) do
+					if type(a) == "table" and a.id then accById[a.id] = a end
 				end
-				table.sort(parts)
-				return #parts > 0 and table.concat(parts, " + ") or "Free"
 			end
-			local function balanceOf(cur)
-				local have = tonumber(getLiveOwned()[cur]) or 0
-				if have > 0 then return have end
+		end
+
+		local SHOP_META = {
+			soul_king = { order = 1, short = "SK",   title = "Soul King", worldId = "RaidWorld",          npc = "H0Ixx",            mainCur = "king_fragment",   secCur = "soul_fragment" },
+			beerus    = { order = 2, short = "Bee",  title = "Beerus",    worldId = "RaidWorld_Beerus",   npc = "Whis",             mainCur = "beerus_main",     secCur = "beerus_secondary" },
+			reid      = { order = 3, short = "Reid", title = "Reid",      worldId = "RaidWorld_Reid",     npc = "Rem",              mainCur = "reid_main",       secCur = "reid_secondary" },
+			meliodas  = { order = 4, short = "Mel",  title = "Meliodas",  worldId = "RaidWorld_Meliodas", npc = "Elizabeth",        mainCur = "meliodas_main",   secCur = "meliodas_secondary" },
+			guts      = { order = 5, short = "Guts", title = "Guts",      worldId = "RaidWorld_Guts",     npc = "Casca",            mainCur = "guts_main",       secCur = "guts_secondary" },
+			halloween = { order = 6, short = "HW",   title = "Halloween", worldId = nil,                  npc = "Pumpkin Merchant", mainCur = "jack_o_lantern",  secCur = "halloween_candy" },
+		}
+
+		local function getLiveOwned()
+			if next(OwnedItemsCache) then return OwnedItemsCache end
+			local rSyncItems = getRemote("SyncItems")
+			if rSyncItems and getconnections and debug and debug.getupvalues then
+				for _, conn in ipairs(getconnections(rSyncItems.OnClientEvent)) do
+					if conn.Function then
+						for _, uv in pairs(debug.getupvalues(conn.Function)) do
+							if type(uv) == "table" and (uv.floor_key_1000 or uv.corrupted_potion or uv.luck_potion_3) then
+								return uv
+							end
+						end
+					end
+				end
+			end
+			return OwnedItemsCache
+		end
+
+		local function balanceOf(cur)
+			local have = tonumber(getLiveOwned()[cur]) or 0
+			if have > 0 then return have end
+			if Window._getTicketCount then
 				return tonumber(Window._getTicketCount(cur)) or 0
 			end
-			local function itemStockText(shop, it)
-				local st = shopState[shop.id]
-				local stock = (st and type(st.stocks) == "table" and tonumber(st.stocks[it.id])) or tonumber(it.stock)
-				local bought = (st and type(st.bought) == "table" and tonumber(st.bought[it.id])) or 0
-				if stock then
-					return string.format("Stock: %s / %s (bought %s)", tostring(math.max(0, stock - bought)), tostring(stock), tostring(bought))
-				end
-				return "Stock: " .. tostring(bought) .. " bought (limit unknown)"
-			end
+			return 0
+		end
 
-			local curShop, curItem = shops[1], (shops[1].Items or {})[1]
-			local buyAmount = 1
-			local buyBusy = false
-			local ItemDD, ShopPreview, ShopChips, ShopInfoLbl, ShopBalLbl, ShopStatLbl2
-			local function refreshShopUI()
-				if not (curShop and curItem and ShopPreview) then return end
-				ShopPreview:SetImage(itemDisplayImage(curItem))
-				local stockLine = itemStockText(curShop, curItem)
-				ShopPreview:SetInfo(string.format(
-					"<b>%s</b>\n<font color='#7dd3fc'>%s</font>\n%s",
-					itemDisplayName(curItem), itemPriceText(curItem), stockLine
-				))
-				local chipsList = {}
-				local balParts = {}
-				for cur, amt in pairs(curItem.price or {}) do
-					local need = tonumber(amt) or 0
+		if #shops == 0 then
+			ShopSec:Label({ Text = "RaidShopData not available." })
+			return
+		end
+
+		local shopState = {}
+		local lastRaidNotify = nil
+		local raidNotifySeq = 0
+		local rRShopState = getRemote("RaidShopState")
+		if rRShopState and rRShopState:IsA("RemoteEvent") then
+			table.insert(Connections, rRShopState.OnClientEvent:Connect(function(data)
+				if type(data) == "table" and data.shopId then
+					shopState[data.shopId] = data
+					task.defer(function()
+						if Window._refreshRaidShopUI then Window._refreshRaidShopUI() end
+					end)
+				end
+			end))
+		end
+		local rRNotify = getRemote("RaidNotify")
+		if rRNotify and rRNotify:IsA("RemoteEvent") then
+			table.insert(Connections, rRNotify.OnClientEvent:Connect(function(msg)
+				lastRaidNotify = tostring(msg)
+				raidNotifySeq += 1
+			end))
+		end
+
+		local function entryDisplayName(it)
+			if not it then return "?" end
+			if type(it.name) == "string" and it.name ~= "" then return it.name end
+			if it.itemId and itemsById[it.itemId] then return tostring(itemsById[it.itemId].name or it.itemId) end
+			if it.cardId and cardsById[it.cardId] then return tostring(cardsById[it.cardId].name or it.cardId) end
+			if it.accessoryId then
+				local a = accById[it.accessoryId]
+				return tostring((a and a.name) or it.accessoryId)
+			end
+			if tonumber(it.raidSkillPoints or 0) > 0 then return "Raid Skill Point (Red Star)" end
+			if tonumber(it.skillPoints or 0) > 0 then return "Main / Castle Skill Point" end
+			if tonumber(it.skillReset or 0) > 0 then return "Skill Tree Reset" end
+			return tostring(it.id or "Item")
+		end
+
+		local function entryDisplayImage(it)
+			if not it then return "" end
+			if type(it.image) == "string" and it.image ~= "" then return it.image end
+			if it.itemId and itemsById[it.itemId] and itemsById[it.itemId].image then return tostring(itemsById[it.itemId].image) end
+			if it.cardId and cardsById[it.cardId] then return tostring(cardsById[it.cardId].imageSmall or cardsById[it.cardId].imageLarge or "") end
+			if it.accessoryId and accById[it.accessoryId] and accById[it.accessoryId].image then return tostring(accById[it.accessoryId].image) end
+			return ""
+		end
+
+		local POTION_RANK = {
+			weather_reroll = 1,
+			luck_potion_3 = 2,
+			roll_speed_3 = 3,
+			star_potion = 4,
+			corrupted_potion = 5,
+			boss_potion = 6,
+		}
+
+		local function classifyItemGroup(it)
+			local iid = it.itemId
+			if iid and POTION_RANK[iid] then
+				return "item:" .. iid, 1, POTION_RANK[iid], entryDisplayName(it)
+			elseif tonumber(it.raidSkillPoints or 0) > 0 then
+				return "special:raid_skill_point", 2, 1, "Raid Skill Point (Red Star)"
+			elseif tonumber(it.skillPoints or 0) > 0 then
+				return "special:main_skill_point", 2, 2, "Main / Castle Skill Point"
+			elseif tonumber(it.skillReset or 0) > 0 then
+				return "special:skill_reset", 2, 3, "Skill Tree Reset"
+			elseif iid and (iid:find("floor_key") or iid:find("ticket")) then
+				local num = tonumber(iid:match("%d+")) or 99999
+				return "item:" .. iid, 3, -num, entryDisplayName(it)
+			elseif iid then
+				return "item:" .. iid, 4, 1, entryDisplayName(it)
+			elseif it.accessoryId then
+				return "acc:" .. tostring(it.accessoryId), 5, 1, "[Relic] " .. entryDisplayName(it)
+			elseif it.cardId then
+				return "card:" .. tostring(it.cardId), 6, 1, "[Card] " .. entryDisplayName(it)
+			end
+			return "id:" .. tostring(it.id), 7, 1, entryDisplayName(it)
+		end
+
+		-- Build unified groups across all 6 shops
+		local groupsByKey = {}
+		local allGroups = {}
+		local shopsOrdered = {}
+		for _, s in ipairs(shops) do
+			table.insert(shopsOrdered, s)
+		end
+		table.sort(shopsOrdered, function(a, b)
+			local oa = (SHOP_META[a.id] and SHOP_META[a.id].order) or 99
+			local ob = (SHOP_META[b.id] and SHOP_META[b.id].order) or 99
+			return oa < ob
+		end)
+
+		for _, shop in ipairs(shopsOrdered) do
+			local meta = SHOP_META[shop.id] or { order = 99, short = tostring(shop.id), title = tostring(shop.Title or shop.id), npc = tostring(shop.NpcName or "?") }
+			for _, it in ipairs(shop.Items or {}) do
+				local gKey, catRank, subRank, baseName = classifyItemGroup(it)
+				local grp = groupsByKey[gKey]
+				if not grp then
+					grp = {
+						key = gKey,
+						catRank = catRank,
+						subRank = subRank,
+						baseName = baseName,
+						image = entryDisplayImage(it),
+						entries = {},
+					}
+					groupsByKey[gKey] = grp
+					table.insert(allGroups, grp)
+				elseif grp.image == "" then
+					grp.image = entryDisplayImage(it)
+				end
+				table.insert(grp.entries, { shop = shop, meta = meta, item = it })
+			end
+		end
+
+		table.sort(allGroups, function(a, b)
+			if a.catRank ~= b.catRank then return a.catRank < b.catRank end
+			if a.subRank ~= b.subRank then return a.subRank < b.subRank end
+			return a.baseName < b.baseName
+		end)
+
+		-- Raid Source dropdown options
+		local ALL_RAIDS_OPT = "All Raids (Buy Across All 6)"
+		local sourceOptions = { ALL_RAIDS_OPT }
+		local sourceToShopId = { [ALL_RAIDS_OPT] = "all" }
+		for idx, shop in ipairs(shopsOrdered) do
+			local meta = SHOP_META[shop.id] or { title = tostring(shop.Title or shop.id), npc = tostring(shop.NpcName or "?") }
+			local opt = string.format("%d. %s (%s)", idx, meta.title, tostring(shop.NpcName or meta.npc))
+			table.insert(sourceOptions, opt)
+			sourceToShopId[opt] = shop.id
+		end
+
+		local selectedSourceOpt = (type(SavedSelections.raidShopSource) == "string" and sourceToShopId[SavedSelections.raidShopSource] and SavedSelections.raidShopSource) or ALL_RAIDS_OPT
+		SavedSelections.raidShopSource = selectedSourceOpt
+
+		-- Selected item group keys (persisted in SavedSelections.raidShopItems)
+		local selectedGroupKeys = {}
+		if type(SavedSelections.raidShopItems) == "table" and next(SavedSelections.raidShopItems) ~= nil then
+			for k, v in pairs(SavedSelections.raidShopItems) do
+				if v == true and groupsByKey[k] then
+					selectedGroupKeys[k] = true
+				end
+			end
+		end
+		if next(selectedGroupKeys) == nil then
+			if groupsByKey["item:weather_reroll"] then
+				selectedGroupKeys["item:weather_reroll"] = true
+			elseif allGroups[1] then
+				selectedGroupKeys[allGroups[1].key] = true
+			end
+		end
+		SavedSelections.raidShopItems = selectedGroupKeys
+
+		local previewGroup = groupsByKey["item:weather_reroll"] or allGroups[1]
+		for _, g in ipairs(allGroups) do
+			if selectedGroupKeys[g.key] then
+				previewGroup = g
+				break
+			end
+		end
+
+		local function entryStockInfo(shopId, it)
+			local st = shopState[shopId]
+			local maxStock = (st and type(st.stocks) == "table" and tonumber(st.stocks[it.id])) or tonumber(it.stock)
+			local bought = (st and type(st.bought) == "table" and tonumber(st.bought[it.id])) or 0
+			if it.accessoryId and st and type(st.accessories) == "table" and st.accessories[it.accessoryId] then
+				return 0, maxStock or 1, true
+			end
+			if maxStock then
+				return math.max(0, maxStock - bought), maxStock, st ~= nil
+			end
+			return nil, nil, st ~= nil
+		end
+
+		local function entryAffordableCount(shopId, it)
+			local maxAff = math.huge
+			for cur, amt in pairs(it.price or {}) do
+				local cost = tonumber(amt) or 0
+				if cost > 0 then
 					local have = balanceOf(cur)
-					local okCur = have >= need
-					local itData = items3ById[cur]
-					local curName = (itData and itData.name) or tostring(cur)
-					table.insert(balParts, string.format("%s: %s", tostring(curName), tostring(have)))
-					table.insert(chipsList, {
-						Id = "cur:" .. tostring(cur),
-						Text = string.format("[Price] %s  %s / %s", tostring(curName), tostring(have), tostring(need)),
-						Color = okCur and Color3.fromRGB(70, 255, 110) or Color3.fromRGB(255, 110, 110),
-						Callback = function()
-							if itData and itData.image and itData.image ~= "" then
-								ShopPreview:SetImage(itData.image)
-							end
-						end,
-					})
+					maxAff = math.min(maxAff, math.floor(have / cost))
 				end
-				if #chipsList == 0 then
-					chipsList = { { Id = "free", Text = "No price (Free)", Color = Color3.fromRGB(70, 255, 110) } }
-				end
-				ShopChips:SetItems(chipsList)
-				ShopBalLbl:UpdateName("Balance: " .. (#balParts > 0 and table.concat(balParts, " | ") or "-"))
-				ShopInfoLbl:UpdateName(string.format("Shop: %s (%s) • NPC: %s • %s", tostring(curShop.Title or curShop.id), tostring(curShop.id), tostring(curShop.NpcName or "?"), stockLine))
 			end
-			Window._refreshRaidShopUI = refreshShopUI
-
-			local function fillItems(shop)
-				local labels, map = {}, {}
-				for i, it in ipairs(shop.Items or {}) do
-					local lbl = string.format("%d. %s — %s", i, itemDisplayName(it), itemPriceText(it))
-					labels[i] = lbl
-					map[lbl] = it
-				end
-				return labels, map
+			if maxAff == math.huge then maxAff = 999 end
+			local stockLeft = entryStockInfo(shopId, it)
+			if stockLeft ~= nil then
+				maxAff = math.min(maxAff, stockLeft)
 			end
-			local lbl2item = {}
-			RaidShopsSec:Dropdown({
-				Name = "Raid Shop (6 Shops)",
-				Options = shopLabels,
-				Default = 1,
-				Required = true,
-				Callback = function(v)
-					local s = shopById[v]
-					if not s then return end
-					curShop = s
-					local labels, map = fillItems(s)
-					lbl2item = map
-					curItem = (s.Items or {})[1]
-					if ItemDD then ItemDD:SetOptions(labels, 1) end
-					refreshShopUI()
-				end,
-			})
-			local initLabels, initMap = fillItems(curShop)
-			lbl2item = initMap
-			ItemDD = RaidShopsSec:Dropdown({
-				Name = "Shop Item (All Goods)",
-				Options = initLabels,
-				Default = 1,
-				Required = true,
-				Callback = function(v)
-					local it = lbl2item[v]
-					if it then curItem = it; refreshShopUI() end
-				end,
-			})
-			ShopPreview = RaidShopsSec:Image({ Size = 68, WithInfo = true, InfoText = "" })
-			ShopChips = RaidShopsSec:ChipRow({})
-			ShopInfoLbl = RaidShopsSec:Label({ Text = "Shop: Ready" })
-			ShopBalLbl = RaidShopsSec:Label({ Text = "Balance: ..." })
-			RaidShopsSec:Input({
-				Name = "Buy Amount (1-99)",
-				Default = "1",
-				Placeholder = "1",
-				Callback = function(txt)
-					buyAmount = math.clamp(math.floor(tonumber(txt) or 1), 1, 99)
-					ShopStatLbl2:UpdateName("Amount set to " .. tostring(buyAmount), Color3.fromRGB(125, 211, 252))
-				end,
-			})
-			ShopStatLbl2 = RaidShopsSec:Label({ Text = "Status: Ready" })
+			return math.max(0, maxAff)
+		end
 
-			local function buyRaidShopItem(shop, it, amount, allowTp)
-				if buyBusy then return false, "Busy" end
-				if not (shop and it) then return false, "No item selected" end
-				amount = math.clamp(math.floor(tonumber(amount) or 1), 1, 99)
-				buyBusy = true
-				Window._buyingRaidShop = true
-				local okBuy, msgBuy = false, ""
-				local okRun, errRun = pcall(function()
-					local rBuy = getRemote("BuyRaidItem")
-					local rOpen = getRemote("OpenRaidShop")
-					if not (rBuy and rBuy:IsA("RemoteEvent")) then
-						msgBuy = "BuyRaidItem remote missing"
-						return
+		local function entryPriceShort(it)
+			local parts = {}
+			for cur, amt in pairs(it.price or {}) do
+				local curName = (itemsById[cur] and itemsById[cur].name) or tostring(cur)
+				curName = curName:gsub(" Fragment$", " Frag"):gsub(" Fragments$", " Frag")
+				table.insert(parts, string.format("%d %s", math.floor(tonumber(amt) or 0), curName))
+			end
+			table.sort(parts)
+			return #parts > 0 and table.concat(parts, " + ") or "Free"
+		end
+
+		local function matchingEntriesForGroup(grp)
+			local targetShopId = sourceToShopId[selectedSourceOpt] or "all"
+			local out = {}
+			if not grp then return out end
+			for _, e in ipairs(grp.entries) do
+				if targetShopId == "all" or e.shop.id == targetShopId then
+					table.insert(out, e)
+				end
+			end
+			return out
+		end
+
+		local ItemDD, ShopPreview, ShopChips, ShopSummaryLbl, ShopStatusLbl
+		local maxBuyCap = 0 -- 0 = buy all available
+		local labelToGroup = {}
+
+		local function buildItemOptionsForCurrentSource()
+			local targetShopId = sourceToShopId[selectedSourceOpt] or "all"
+			local opts, defList, newMap = {}, {}, {}
+			for _, grp in ipairs(allGroups) do
+				local entries = matchingEntriesForGroup(grp)
+				if #entries > 0 then
+					local lbl
+					if targetShopId == "all" then
+						if #entries > 1 then
+							lbl = string.format("%s (%d Raids)", grp.baseName, #entries)
+						else
+							lbl = string.format("%s (%s)", grp.baseName, entries[1].meta.short)
+						end
+					else
+						lbl = string.format("%s — %s", grp.baseName, entryPriceShort(entries[1].item))
 					end
-					local function attemptOnce(label)
-						local seqBefore = raidNotifySeq
-						lastRaidNotify = nil
-						if rOpen and rOpen:IsA("RemoteEvent") then rOpen:FireServer(shop.id) end
-						task.wait(0.35)
-						pcall(function() rBuy:FireServer(it.id, amount) end)
-						local t0 = os.clock()
-						while (os.clock() - t0) < 1.6 do
-							if raidNotifySeq > seqBefore then
-								local s = string.upper(tostring(lastRaidNotify or ""))
-								if s:find("PURCHAS") or s:find("SUCCESS") or s:find("BOUGHT") then
-									return true, tostring(lastRaidNotify)
+					table.insert(opts, lbl)
+					newMap[lbl] = grp
+					if selectedGroupKeys[grp.key] then
+						table.insert(defList, lbl)
+					end
+				end
+			end
+			if #defList == 0 and #opts > 0 then
+				local firstGrp = newMap[opts[1]]
+				if firstGrp then
+					selectedGroupKeys[firstGrp.key] = true
+					table.insert(defList, opts[1])
+				end
+			end
+			labelToGroup = newMap
+			return opts, defList
+		end
+
+		local function refreshFragmentsHeader()
+			local mainParts, secParts = {}, {}
+			for _, shop in ipairs(shopsOrdered) do
+				local m = SHOP_META[shop.id]
+				if m then
+					if shop.id ~= "halloween" then
+						table.insert(mainParts, string.format("%s %d", m.short, balanceOf(m.mainCur)))
+					end
+					table.insert(secParts, string.format("%s %d", m.short, balanceOf(m.secCur)))
+				end
+			end
+			ShopFragsLbl:UpdateName(
+				"Main: " .. table.concat(mainParts, " | ") .. "\nSec: " .. table.concat(secParts, " | ")
+			)
+		end
+
+		local function refreshShopUI()
+			refreshFragmentsHeader()
+			if not ShopPreview then return end
+
+			-- Pick best preview group among selected (prefer previewGroup if still selected & matching)
+			local chosen = nil
+			if previewGroup and selectedGroupKeys[previewGroup.key] and #matchingEntriesForGroup(previewGroup) > 0 then
+				chosen = previewGroup
+			else
+				for _, grp in ipairs(allGroups) do
+					if selectedGroupKeys[grp.key] and #matchingEntriesForGroup(grp) > 0 then
+						chosen = grp
+						break
+					end
+				end
+				if not chosen then
+					for _, grp in ipairs(allGroups) do
+						if #matchingEntriesForGroup(grp) > 0 then
+							chosen = grp
+							break
+						end
+					end
+				end
+			end
+			previewGroup = chosen
+			if not chosen then
+				ShopPreview:SetImage("")
+				ShopPreview:SetInfo("<b>No item selected</b>\nSelect one or more items above.")
+				ShopChips:SetItems({})
+				return
+			end
+
+			local entries = matchingEntriesForGroup(chosen)
+			local totalCanBuy = 0
+			local totalStockLeft = 0
+			local totalStockMax = 0
+			local anyStockKnown = false
+			local chips = {}
+
+			for _, e in ipairs(entries) do
+				local sLeft, sMax, synced = entryStockInfo(e.shop.id, e.item)
+				local canBuy = entryAffordableCount(e.shop.id, e.item)
+				totalCanBuy += canBuy
+				if sLeft ~= nil and sMax ~= nil then
+					totalStockLeft += sLeft
+					totalStockMax += sMax
+					anyStockKnown = true
+				end
+				local curId, unitCost = nil, 0
+				for c, a in pairs(e.item.price or {}) do
+					curId, unitCost = c, tonumber(a) or 0
+					break
+				end
+				local haveCur = curId and balanceOf(curId) or 0
+				local stockTag = (sLeft ~= nil) and string.format("%d left", sLeft) or "?"
+				local chipColor
+				if canBuy > 0 and synced then
+					chipColor = Color3.fromRGB(74, 222, 128)
+				elseif canBuy > 0 then
+					chipColor = Color3.fromRGB(125, 211, 252)
+				elseif sLeft == 0 then
+					chipColor = Color3.fromRGB(148, 163, 184)
+				else
+					chipColor = Color3.fromRGB(248, 113, 113)
+				end
+				local curData = curId and itemsById[curId] or nil
+				table.insert(chips, {
+					Id = e.shop.id .. ":" .. tostring(e.item.id),
+					Text = string.format("%s: Buy %d (%s • %d/%d)", e.meta.short, canBuy, stockTag, haveCur, unitCost),
+					Color = chipColor,
+					Callback = function()
+						if curData and curData.image and curData.image ~= "" then
+							ShopPreview:SetImage(curData.image)
+						end
+					end,
+				})
+			end
+
+			local selCount = 0
+			local totalAllSelectedCanBuy = 0
+			for _, grp in ipairs(allGroups) do
+				if selectedGroupKeys[grp.key] then
+					local mEntries = matchingEntriesForGroup(grp)
+					if #mEntries > 0 then
+						selCount += 1
+						for _, e in ipairs(mEntries) do
+							totalAllSelectedCanBuy += entryAffordableCount(e.shop.id, e.item)
+						end
+					end
+				end
+			end
+
+			ShopPreview:SetImage(chosen.image)
+			local stockSummary = anyStockKnown and string.format("Stock Left: %d / %d", totalStockLeft, totalStockMax) or "Stock: syncs on buy/open"
+			ShopPreview:SetInfo(string.format(
+				"<b>%s</b>%s\n<font color='#7dd3fc'>Can Buy Now: %d across %d raid(s)</font>\n%s",
+				chosen.baseName,
+				selCount > 1 and string.format(" <font color='#93c5fd'>(+%d more selected)</font>", selCount - 1) or "",
+				totalCanBuy,
+				#entries,
+				stockSummary
+			))
+			ShopChips:SetItems(chips)
+			if ShopSummaryLbl then
+				local capTxt = maxBuyCap > 0 and ("Cap: " .. tostring(maxBuyCap)) or "Cap: MAX ALL"
+				ShopSummaryLbl:UpdateName(string.format("Selected: %d item type(s) • Ready to Buy: %d • %s", selCount, totalAllSelectedCanBuy, capTxt))
+			end
+		end
+		Window._refreshRaidShopUI = refreshShopUI
+		refreshRaidShopInfo = refreshShopUI
+
+		ShopSec:Dropdown({
+			Name = "1. Raid Source",
+			Options = sourceOptions,
+			Default = table.find(sourceOptions, selectedSourceOpt) or 1,
+			Required = true,
+			Callback = function(opt)
+				if not sourceToShopId[opt] then return end
+				selectedSourceOpt = opt
+				SavedSelections.raidShopSource = opt
+				saveConfig()
+				local opts, defs = buildItemOptionsForCurrentSource()
+				if ItemDD then ItemDD:SetOptions(opts, defs) end
+				refreshShopUI()
+			end,
+		})
+
+		local initOpts, initDefs = buildItemOptionsForCurrentSource()
+		ItemDD = ShopSec:Dropdown({
+			Name = "2. Select Item(s)",
+			Options = initOpts,
+			Default = initDefs,
+			Multi = true,
+			Callback = function(selMap)
+				local targetShopId = sourceToShopId[selectedSourceOpt] or "all"
+				-- Update keys visible in current source while preserving other saved keys when viewing single shop
+				if targetShopId == "all" then
+					selectedGroupKeys = {}
+				else
+					for _, grp in pairs(labelToGroup) do
+						selectedGroupKeys[grp.key] = nil
+					end
+				end
+				local newlyPicked = nil
+				for lbl, isOn in pairs(selMap or {}) do
+					local grp = labelToGroup[lbl]
+					if isOn and grp then
+						if not previewGroup or previewGroup.key ~= grp.key then
+							newlyPicked = grp
+						end
+						selectedGroupKeys[grp.key] = true
+					end
+				end
+				if newlyPicked then previewGroup = newlyPicked end
+				SavedSelections.raidShopItems = selectedGroupKeys
+				saveConfig()
+				refreshShopUI()
+			end,
+		})
+
+		ShopPreview = ShopSec:Image({ Size = 64, WithInfo = true, InfoText = "" })
+		ShopChips = ShopSec:ChipRow({})
+		ShopSummaryLbl = ShopSec:Label({ Text = "Selected: 1 item • Ready: ..." })
+
+		ShopSec:Input({
+			Name = "Max Buy Limit (0 = All)",
+			Default = "0",
+			Placeholder = "0 = All Available",
+			Callback = function(txt)
+				maxBuyCap = math.max(0, math.floor(tonumber(txt) or 0))
+				refreshShopUI()
+			end,
+		})
+
+		ShopStatusLbl = ShopSec:Label({ Text = "Status: Ready" })
+
+		-- Core cross-raid bulk purchase engine (groups by Raid Shop so each Raid World is visited at most ONCE!)
+		local function executeBulkRaidPurchase(overrideGroupKey, overrideCap, quietWhenNothing)
+			if Window._buyingRaidShop then
+				if not quietWhenNothing then
+					ShopStatusLbl:UpdateName("⏳ Shop purchase already running...", Color3.fromRGB(251, 191, 36))
+				end
+				return 0
+			end
+
+			local activeGroups = {}
+			if overrideGroupKey and groupsByKey[overrideGroupKey] then
+				table.insert(activeGroups, groupsByKey[overrideGroupKey])
+			else
+				for _, grp in ipairs(allGroups) do
+					if selectedGroupKeys[grp.key] then
+						table.insert(activeGroups, grp)
+					end
+				end
+			end
+			if #activeGroups == 0 then
+				if not quietWhenNothing then
+					ShopStatusLbl:UpdateName("⚠ Select at least 1 item first", Color3.fromRGB(248, 113, 113))
+				end
+				return 0
+			end
+
+			local targetShopId = overrideGroupKey and "all" or (sourceToShopId[selectedSourceOpt] or "all")
+			local globalLimit = tonumber(overrideCap)
+			if globalLimit == nil then
+				globalLimit = (maxBuyCap > 0) and maxBuyCap or math.huge
+			elseif globalLimit <= 0 then
+				globalLimit = math.huge
+			end
+
+			-- Build per-shop plan of items that currently have affordable > 0 (and not already known 0 stock)
+			local shopPlans = {}
+			for _, shop in ipairs(shopsOrdered) do
+				if targetShopId == "all" or shop.id == targetShopId then
+					local itemsHere = {}
+					for _, grp in ipairs(activeGroups) do
+						for _, e in ipairs(grp.entries) do
+							if e.shop.id == shop.id then
+								local canBuy = entryAffordableCount(shop.id, e.item)
+								if canBuy > 0 then
+									table.insert(itemsHere, { group = grp, entry = e })
 								end
-								return false, tostring(lastRaidNotify)
 							end
+						end
+					end
+					if #itemsHere > 0 then
+						table.insert(shopPlans, { shop = shop, meta = SHOP_META[shop.id] or { short = shop.id, title = shop.id, npc = shop.NpcName }, list = itemsHere })
+					end
+				end
+			end
+
+			if #shopPlans == 0 then
+				if not quietWhenNothing then
+					ShopStatusLbl:UpdateName("⚠ Not enough fragments or out of stock across selected raid(s)", Color3.fromRGB(251, 191, 36))
+				end
+				refreshShopUI()
+				return 0
+			end
+
+			Window._buyingRaidShop = true
+			local totalBought = 0
+			local usedTeleport = false
+			local remoteWorks = nil -- nil = untested, true = remote ok, false = server requires proximity
+			local npcs0 = workspace:FindFirstChild("NPCs")
+			local startedInLobby = npcs0 ~= nil and (npcs0:FindFirstChild("FishermanNPC") ~= nil or npcs0:FindFirstChild("FishingGuideNPC") ~= nil)
+
+			local okRun, errRun = pcall(function()
+				local rBuy = getRemote("BuyRaidItem")
+				local rOpen = getRemote("OpenRaidShop")
+				if not (rBuy and rBuy:IsA("RemoteEvent")) then
+					error("BuyRaidItem remote missing")
+				end
+
+				local function waitPurchaseToast(seqBefore, waitSec)
+					local t0 = os.clock()
+					while (os.clock() - t0) < (waitSec or 1.25) do
+						if raidNotifySeq > seqBefore then
+							local s = string.upper(tostring(lastRaidNotify or ""))
+							if s:find("PURCHAS") or s:find("SUCCESS") or s:find("BOUGHT") then
+								return true, tostring(lastRaidNotify)
+							end
+							return false, tostring(lastRaidNotify)
+						end
+						task.wait(0.04)
+					end
+					return false, "timeout"
+				end
+
+				local function openShopAndSync(shopId, waitSec)
+					if rOpen and rOpen:IsA("RemoteEvent") then
+						local hadBefore = shopState[shopId]
+						rOpen:FireServer(shopId)
+						local t0 = os.clock()
+						while (os.clock() - t0) < (waitSec or 0.55) do
+							if shopState[shopId] ~= nil and shopState[shopId] ~= hadBefore then break end
 							task.wait(0.05)
 						end
-						return false, "no response (" .. label .. ")"
 					end
-					ShopStatLbl2:UpdateName("Remote buy: " .. itemDisplayName(it) .. " x" .. tostring(amount) .. " @ " .. shop.id .. "...", Color3.fromRGB(125, 211, 252))
-					okBuy, msgBuy = attemptOnce("remote")
-					if not okBuy and allowTp then
-						ShopStatLbl2:UpdateName("Remote failed (" .. tostring(msgBuy) .. ") → TP & Buy...", Color3.fromRGB(251, 191, 36))
-						local worldId = SHOP_WORLD[shop.id]
-						local npcName = shop.NpcName
-						local npcs0 = workspace:FindFirstChild("NPCs")
-						local wasLobby = npcs0 ~= nil and (npcs0:FindFirstChild("FishermanNPC") ~= nil or npcs0:FindFirstChild("FishingGuideNPC") ~= nil)
-						local npc = nil
-						if worldId then
-							fireRemote("TeleportToWorld", worldId)
-						elseif not wasLobby then
+				end
+
+				local function travelNearShopNpc(plan)
+					usedTeleport = true
+					local worldId = plan.meta.worldId
+					local npcName = tostring(plan.shop.NpcName or plan.meta.npc or "")
+					ShopStatusLbl:UpdateName(string.format("🌀 Traveling to %s (%s)...", plan.meta.title, npcName), Color3.fromRGB(125, 211, 252))
+					if worldId then
+						fireRemote("TeleportToWorld", worldId)
+					else
+						local curNpcs = workspace:FindFirstChild("NPCs")
+						local inLob = curNpcs ~= nil and (curNpcs:FindFirstChild("FishermanNPC") ~= nil or curNpcs:FindFirstChild("FishingGuideNPC") ~= nil)
+						if not inLob then
 							fireRemote("TeleportToWorld", "lobby")
-							task.wait(1.8)
 						end
-						local tw = os.clock()
-						while (os.clock() - tw) < 5.0 do
-							local npcs = workspace:FindFirstChild("NPCs")
-							npc = npcs and npcs:FindFirstChild(npcName)
+					end
+					local npc = nil
+					local tw = os.clock()
+					while (os.clock() - tw) < 5.2 do
+						local npcs = workspace:FindFirstChild("NPCs")
+						npc = npcs and npcs:FindFirstChild(npcName)
+						if npc then break end
+						if not worldId then
+							for _, inst in ipairs(workspace:GetDescendants()) do
+								if inst.Name == npcName and (inst:IsA("Model") or inst:IsA("BasePart")) then
+									npc = inst
+									break
+								end
+							end
 							if npc then break end
-							if not worldId then
-								for _, inst in ipairs(workspace:GetDescendants()) do
-									if inst.Name == npcName and (inst:IsA("Model") or inst:IsA("BasePart")) then
-										npc = inst
-										break
-									end
+						end
+						task.wait(0.14)
+					end
+					if not npc then return nil end
+					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+					if hrp then
+						local okP, piv = pcall(function() return npc:GetPivot().Position end)
+						if okP and typeof(piv) == "Vector3" then
+							hrp.CFrame = CFrame.new(piv + Vector3.new(0, 2.5, 4.5), piv)
+							task.wait(0.65)
+						end
+					end
+					local prompt = npc:FindFirstChildWhichIsA("ProximityPrompt", true)
+					if prompt and fireproximityprompt then
+						pcall(fireproximityprompt, prompt)
+						task.wait(0.2)
+					end
+					openShopAndSync(plan.shop.id, 0.55)
+					return npc
+				end
+
+				local function buyItemAtCurrentShop(plan, it, grpName, npcRef)
+					if totalBought >= globalLimit then return 0 end
+					local canNow = math.min(entryAffordableCount(plan.shop.id, it), globalLimit - totalBought)
+					if canNow <= 0 then return 0 end
+
+					local boughtHere = 0
+					local isBulkItem = (type(it.itemId) == "string" and it.itemId ~= "")
+					if isBulkItem then
+						-- RaidShopGui supports up to 99 per FireServer(it.id, qty) for itemId goods!
+						local rem = canNow
+						local misses = 0
+						while rem > 0 and totalBought < globalLimit and Window._alive do
+							local batch = math.clamp(rem, 1, 99)
+							if npcRef then
+								local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+								if hrp then
+									pcall(function()
+										local piv = npcRef:GetPivot().Position
+										hrp.CFrame = CFrame.new(piv + Vector3.new(0, 2.5, 4.5), piv)
+									end)
 								end
-								if npc then break end
 							end
-							task.wait(0.15)
+							ShopStatusLbl:UpdateName(string.format("🛒 Buying %s x%d @ %s...", grpName, batch, plan.meta.short), Color3.fromRGB(125, 211, 252))
+							local seqBefore = raidNotifySeq
+							lastRaidNotify = nil
+							rBuy:FireServer(it.id, batch)
+							local okToast, toastMsg = waitPurchaseToast(seqBefore, 1.35)
+							if okToast then
+								boughtHere += batch
+								totalBought += batch
+								rem -= batch
+								misses = 0
+								-- Update local stock optimism until RaidShopState arrives
+								fireRemote("RequestItemSync")
+								task.wait(0.22)
+								local refreshedAff = math.min(entryAffordableCount(plan.shop.id, it), globalLimit - totalBought)
+								rem = math.min(rem, refreshedAff)
+							else
+								local up = string.upper(tostring(toastMsg or ""))
+								if up:find("STOCK") or up:find("SOLD") or up:find("ENOUGH") or up:find("LIMIT") then
+									break
+								end
+								misses += 1
+								if misses >= 2 then break end
+								task.wait(0.25)
+							end
 						end
-						if not npc and worldId and not wasLobby then
-							fireRemote("TeleportToWorld", "lobby")
-							task.wait(1.8)
-							local npcs2 = workspace:FindFirstChild("NPCs")
-							npc = npcs2 and npcs2:FindFirstChild(npcName)
-						end
-						if npc then
-							local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-							if hrp then
-								local okP, piv = pcall(function() return npc:GetPivot().Position end)
-								if okP and typeof(piv) == "Vector3" then
-									hrp.CFrame = CFrame.new(piv + Vector3.new(0, 3, 5), piv)
-									task.wait(0.7)
+					else
+						-- Skill Points / Resets / Cards / Relics use single-arg BuyRaidItem:FireServer(it.id)
+						local capLoops = math.min(canNow, 35)
+						local misses = 0
+						for _ = 1, capLoops do
+							if totalBought >= globalLimit or not Window._alive then break end
+							if entryAffordableCount(plan.shop.id, it) <= 0 then break end
+							if npcRef then
+								local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+								if hrp then
+									pcall(function()
+										local piv = npcRef:GetPivot().Position
+										hrp.CFrame = CFrame.new(piv + Vector3.new(0, 2.5, 4.5), piv)
+									end)
 								end
 							end
-							local prompt = npc:FindFirstChildWhichIsA("ProximityPrompt", true)
-							if prompt and fireproximityprompt then pcall(fireproximityprompt, prompt); task.wait(0.3) end
-							okBuy, msgBuy = attemptOnce("tp")
-						else
-							msgBuy = "NPC " .. tostring(npcName) .. " not found"
+							ShopStatusLbl:UpdateName(string.format("🛒 Buying %s (+%d) @ %s...", grpName, totalBought + 1, plan.meta.short), Color3.fromRGB(125, 211, 252))
+							local seqBefore = raidNotifySeq
+							lastRaidNotify = nil
+							rBuy:FireServer(it.id)
+							local okToast, toastMsg = waitPurchaseToast(seqBefore, 1.25)
+							if okToast then
+								boughtHere += 1
+								totalBought += 1
+								misses = 0
+								task.wait(0.28)
+							else
+								local up = string.upper(tostring(toastMsg or ""))
+								if up:find("STOCK") or up:find("SOLD") or up:find("OWN") or up:find("ENOUGH") or up:find("LIMIT") then
+									break
+								end
+								misses += 1
+								if misses >= 2 then break end
+								task.wait(0.25)
+							end
 						end
-						if wasLobby and worldId then
-							pcall(function() fireRemote("TeleportToWorld", "lobby") end)
+					end
+					return boughtHere
+				end
+
+				for _, plan in ipairs(shopPlans) do
+					if totalBought >= globalLimit or not Window._alive then break end
+					local npcRef = nil
+
+					-- Probe remote-only purchase once on the very first shop before teleporting
+					if remoteWorks == nil then
+						openShopAndSync(plan.shop.id, 0.45)
+						local firstWrap = plan.list[1]
+						local firstIt = firstWrap and firstWrap.entry and firstWrap.entry.item
+						local probeCan = firstIt and math.min(entryAffordableCount(plan.shop.id, firstIt), globalLimit - totalBought) or 0
+						if firstIt and probeCan > 0 then
+							local isBulk = (type(firstIt.itemId) == "string" and firstIt.itemId ~= "")
+							local probeQty = isBulk and math.clamp(probeCan, 1, 99) or 1
+							local seqBefore = raidNotifySeq
+							lastRaidNotify = nil
+							if isBulk then
+								rBuy:FireServer(firstIt.id, probeQty)
+							else
+								rBuy:FireServer(firstIt.id)
+							end
+							local okProbe, msgProbe = waitPurchaseToast(seqBefore, 0.95)
+							if okProbe then
+								remoteWorks = true
+								totalBought += probeQty
+								fireRemote("RequestItemSync")
+								task.wait(0.2)
+							elseif tostring(msgProbe) == "timeout" then
+								remoteWorks = false
+							else
+								-- Server responded remotely (e.g. out of stock), meaning remote works without TP!
+								remoteWorks = true
+							end
+						elseif firstIt and probeCan <= 0 then
+							-- Synced shop showed 0 left remotely!
+							remoteWorks = true
+						end
+					elseif remoteWorks == true then
+						openShopAndSync(plan.shop.id, 0.4)
+					end
+
+					if remoteWorks == false then
+						-- Double-check at least 1 item in this shop is still affordable before teleporting
+						local stillHas = false
+						for _, itemWrap in ipairs(plan.list) do
+							if entryAffordableCount(plan.shop.id, itemWrap.entry.item) > 0 then
+								stillHas = true
+								break
+							end
+						end
+						if stillHas then
+							npcRef = travelNearShopNpc(plan)
+						end
+					end
+
+					if remoteWorks == true or npcRef ~= nil then
+						for _, itemWrap in ipairs(plan.list) do
+							if totalBought >= globalLimit or not Window._alive then break end
+							buyItemAtCurrentShop(plan, itemWrap.entry.item, itemWrap.group.baseName, npcRef)
+						end
+					end
+				end
+
+				if usedTeleport and startedInLobby then
+					pcall(function() fireRemote("TeleportToWorld", "lobby") end)
+					task.wait(0.6)
+				end
+			end)
+
+			-- Close any RaidShopGui / HalloweenShopGui popups opened by OpenRaidShop
+			pcall(function()
+				local pg = LocalPlayer:FindFirstChild("PlayerGui")
+				if pg then
+					for _, gn in ipairs({ "RaidShopGui", "HalloweenShopGui" }) do
+						local g = pg:FindFirstChild(gn)
+						if g then
+							for _, f in ipairs(g:GetChildren()) do
+								if f:IsA("GuiObject") and f.Visible then f.Visible = false end
+							end
+						end
+					end
+				end
+			end)
+
+			fireRemote("RequestItemSync")
+			fireRemote("RequestSkillTree")
+			Window._buyingRaidShop = false
+			task.delay(0.3, refreshShopUI)
+
+			if not okRun then
+				ShopStatusLbl:UpdateName("⚠ Shop Error: " .. tostring(errRun), Color3.fromRGB(248, 113, 113))
+			elseif totalBought > 0 then
+				ShopStatusLbl:UpdateName(string.format("✓ Purchased +%d item(s) across Raid Shop!", totalBought), Color3.fromRGB(74, 222, 128))
+			elseif not quietWhenNothing then
+				ShopStatusLbl:UpdateName("✓ All selected items already bought out or insufficient frags", Color3.fromRGB(190, 220, 255))
+			end
+			return totalBought
+		end
+
+		Window._buyRaidShopKind = function(kind, maxTotal)
+			local key = (kind == "raid" and "special:raid_skill_point")
+				or (kind == "main" and "special:main_skill_point")
+				or (kind == "reset" and "special:skill_reset")
+				or nil
+			if not key then return 0 end
+			return executeBulkRaidPurchase(key, tonumber(maxTotal) or 200, false)
+		end
+
+		ShopSec:Button({
+			Name = "Buy Selected Item(s) Across Raids",
+			Callback = function()
+				task.spawn(function()
+					executeBulkRaidPurchase(nil, nil, false)
+				end)
+			end,
+		})
+
+		ToggleRefs.AutoBuyRaidShop = ShopSec:Toggle({
+			Name = "Auto Buy Selected Raid Items",
+			Default = Flags.AutoBuyRaidShop == true,
+			Callback = function(on)
+				Flags.AutoBuyRaidShop = on
+				saveConfig()
+				if not on then
+					ShopStatusLbl:UpdateName("Status: Auto Buy OFF", Color3.fromRGB(190, 220, 255))
+					return
+				end
+				task.spawn(function()
+					while Flags.AutoBuyRaidShop and Window._alive do
+						if not InBattle and not RaidDemanding and not Window._buyingRaidShop and not (Window._inMainBattle == true) then
+							executeBulkRaidPurchase(nil, nil, true)
+						end
+						local t0 = os.clock()
+						while Flags.AutoBuyRaidShop and Window._alive and (os.clock() - t0) < 35.0 do
+							task.wait(1.0)
 						end
 					end
 				end)
-				Window._buyingRaidShop = false
-				buyBusy = false
-				fireRemote("RequestItemSync")
-				if not okRun then msgBuy = tostring(errRun) end
-				ShopStatLbl2:UpdateName((okBuy and "✓ " or "⚠ ") .. tostring(msgBuy or ""), okBuy and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(248, 113, 113))
-				refreshShopUI()
-				return okBuy == true, msgBuy
-			end
+			end,
+		})
 
-			RaidShopsSec:Button({
-				Name = "Test Remote Buy (No TP)",
-				Callback = function()
-					task.spawn(function() buyRaidShopItem(curShop, curItem, buyAmount, false) end)
-				end,
-			})
-			RaidShopsSec:Button({
-				Name = "TP & Buy (Fallback)",
-				Callback = function()
-					task.spawn(function() buyRaidShopItem(curShop, curItem, buyAmount, true) end)
-				end,
-			})
-			RaidShopsSec:Button({
-				Name = "Refresh Shop Info / Balances",
-				Callback = function()
-					fireRemote("RequestItemSync")
-					if curShop then fireRemote("OpenRaidShop", curShop.id) end
-					task.delay(0.4, refreshShopUI)
-				end,
-			})
-			refreshShopUI()
+		ShopSec:Button({
+			Name = "Refresh Balances & Stock",
+			Callback = function()
+				fireRemote("RequestItemSync")
+				local targetShopId = sourceToShopId[selectedSourceOpt] or "all"
+				for _, s in ipairs(shopsOrdered) do
+					if targetShopId == "all" or s.id == targetShopId then
+						fireRemote("OpenRaidShop", s.id)
+					end
+				end
+				task.delay(0.45, function()
+					pcall(function()
+						local pg = LocalPlayer:FindFirstChild("PlayerGui")
+						if pg then
+							for _, gn in ipairs({ "RaidShopGui", "HalloweenShopGui" }) do
+								local g = pg:FindFirstChild(gn)
+								if g then
+									for _, f in ipairs(g:GetChildren()) do
+										if f:IsA("GuiObject") and f.Visible then f.Visible = false end
+									end
+								end
+							end
+						end
+					end)
+					refreshShopUI()
+				end)
+			end,
+		})
+
+		refreshShopUI()
+		if Flags.AutoBuyRaidShop and ToggleRefs.AutoBuyRaidShop then
+			task.delay(3.0, function()
+				if Flags.AutoBuyRaidShop then
+					ToggleRefs.AutoBuyRaidShop:UpdateState(true)
+				end
+			end)
 		end
-	end
+	end)()
 
 	-- All 3 Skill Trees Section (Main / Raid Red Star / Infinity Castle)
 	TreeSec:Header({ Name = "Skill Trees (All 3)" })
@@ -7859,13 +8417,1435 @@ local PRight = PotionsTab:Section({ Side = "Right" })
 QLeft:Header({ Name = "Quests & Rewards" })
 local OpStatus = QLeft:Label({ Text = "Ready" })
 
+-- ==================== Shared Quest Party Manager & Autonomous Objective Engine ====================
+do
+	;(function()
+		local okCD, CardData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("CardData")) end)
+		local okEQD, EvoQuestData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("EvoQuestData")) end)
+		local okTQD, TrialQuestData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("TrialQuestData")) end)
+		local okDD, DungeonData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("DungeonData")) end)
+		local cardsById = (okCD and type(CardData) == "table" and CardData.ById) or {}
+		local BORDER_MULT = { 1, 4, 16, 64, 256 }
+		local BORDER_NAMES = { "Normal", "Gold", "Rainbow", "Universal", "Infernal" }
+
+		local colCards = {}
+		local teamsCache = { {}, {}, {}, {} }
+		local supportsCache = { {}, {}, {}, {} }
+		local activeTeamIdx = 1
+
+		local function ingestTeams(tList, actIdx, sList)
+			if type(tList) == "table" then
+				for i = 1, math.max(4, #tList) do
+					local src = tList[i] or tList[tostring(i)]
+					if type(src) == "table" then
+						local dst = {}
+						for s = 1, 4 do
+							local e = src[s] or src[tostring(s)]
+							if type(e) == "table" and e.cardId then
+								dst[s] = { cardId = tostring(e.cardId), borderLevel = tonumber(e.borderLevel) or 1 }
+							end
+						end
+						teamsCache[i] = dst
+					end
+				end
+			end
+			if type(sList) == "table" then
+				for i = 1, math.max(4, #sList) do
+					local src = sList[i] or sList[tostring(i)]
+					if type(src) == "table" then
+						local dst = {}
+						for s = 1, 4 do
+							local e = src[s] or src[tostring(s)]
+							if type(e) == "string" and e ~= "" then dst[s] = e end
+						end
+						supportsCache[i] = dst
+					end
+				end
+			end
+			if tonumber(actIdx) then
+				activeTeamIdx = tonumber(actIdx)
+			end
+		end
+
+		local function ingestCollection(col)
+			if type(col) ~= "table" or col.dungeon == true then return end
+			if type(col.cards) == "table" then
+				colCards = col.cards
+			end
+			ingestTeams(col.teams, col.activeTeam, col.teamSupports)
+		end
+
+		local function harvestLiveCollectionUpvalues()
+			if not (getconnections and debug and debug.getupvalues) then return end
+			local rST = getRemote("SyncTeams")
+			if rST and rST:IsA("RemoteEvent") then
+				local okC, conns = pcall(getconnections, rST.OnClientEvent)
+				if okC and type(conns) == "table" then
+					for _, c in ipairs(conns) do
+						if c and c.Function then
+							local okU, uvs = pcall(debug.getupvalues, c.Function)
+							if okU and type(uvs) == "table" then
+								local t1, s3, a4 = uvs[1], uvs[3], uvs[4]
+								if type(t1) == "table" and type(a4) == "number" then
+									ingestTeams(t1, a4, type(s3) == "table" and s3 or nil)
+								end
+							end
+						end
+					end
+				end
+			end
+			local rSC = getRemote("SyncCollection")
+			if rSC and rSC:IsA("RemoteEvent") then
+				local okC, conns = pcall(getconnections, rSC.OnClientEvent)
+				if okC and type(conns) == "table" then
+					for _, c in ipairs(conns) do
+						if c and c.Function then
+							local okU, uvs = pcall(debug.getupvalues, c.Function)
+							if okU and type(uvs) == "table" then
+								for _, fn in pairs(uvs) do
+									if type(fn) == "function" then
+										local okU2, uvs2 = pcall(debug.getupvalues, fn)
+										if okU2 and type(uvs2) == "table" then
+											for _, st in pairs(uvs2) do
+												if type(st) == "table" and type(rawget(st, "cards")) == "table" and rawget(st, "dungeon") ~= true then
+													ingestCollection(st)
+												end
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		do
+			local rST = getRemote("SyncTeams")
+			if rST and rST:IsA("RemoteEvent") then
+				table.insert(Connections, rST.OnClientEvent:Connect(ingestTeams))
+			end
+			local rSC = getRemote("SyncCollection")
+			if rSC and rSC:IsA("RemoteEvent") then
+				table.insert(Connections, rSC.OnClientEvent:Connect(ingestCollection))
+			end
+			harvestLiveCollectionUpvalues()
+			if next(colCards) == nil then
+				pcall(function() fireRemote("GetCollection") end)
+			end
+		end
+
+		local function parsePartyOpt(opt)
+			if type(opt) ~= "string" then return nil end
+			local n = tonumber(opt:match("Party%s*(%d+)"))
+			if n and n >= 1 and n <= 4 then return n end
+			return nil
+		end
+
+		local function cardNameOf(cid)
+			local c = cid and cardsById[cid]
+			return (c and c.name) or tostring(cid or "?")
+		end
+
+		local function isSupportCard(cid)
+			if type(cid) ~= "string" or cid == "" then return false end
+			local c = cardsById[cid]
+			if c and c.support == true then return true end
+			return cid:sub(1, 4) == "sup_" or cid == "ise_truck_kun"
+		end
+
+		local function ownedAtBorder(cid, b)
+			local entry = colCards[cid]
+			if type(entry) == "table" then
+				return tonumber(entry[b] or entry[tostring(b)]) or 0
+			elseif type(entry) == "number" then
+				return (b == 1) and entry or 0
+			end
+			return 0
+		end
+
+		local function totalOwnedCard(cid)
+			local sum = 0
+			for b = 1, 5 do sum += ownedAtBorder(cid, b) end
+			return sum
+		end
+
+		local function resolveToken(tok)
+			if tok == "@subaru" then
+				for _, cand in ipairs({ "evo_subaru_route", "evo_subaru_pride", "evo_subaru_wrath", "evo_subaru_greed", "evo_subaru_gluttony", "rz_subaru" }) do
+					if totalOwnedCard(cand) > 0 then return cand end
+				end
+				return "rz_subaru"
+			end
+			return tok
+		end
+
+		local function cardEffRarity(cid, b)
+			local c = cardsById[cid]
+			local base = tonumber(c and (c.displayRarity or c.baseRarity)) or 1
+			return base * (BORDER_MULT[b] or 1)
+		end
+
+		local function pickBorderForCard(cid, wantWeak, maxRarity)
+			if wantWeak then
+				for b = 1, 5 do
+					if ownedAtBorder(cid, b) > 0 then
+						if not maxRarity or cardEffRarity(cid, b) <= maxRarity then return b end
+					end
+				end
+			else
+				for b = 5, 1, -1 do
+					if ownedAtBorder(cid, b) > 0 then
+						if not maxRarity or cardEffRarity(cid, b) <= maxRarity then return b end
+					end
+				end
+			end
+			return nil
+		end
+
+		local function getLiveOwnedItems()
+			if next(OwnedItemsCache) then return OwnedItemsCache end
+			local rSI = getRemote("SyncItems")
+			if rSI and getconnections and debug and debug.getupvalues then
+				for _, conn in ipairs(getconnections(rSI.OnClientEvent)) do
+					if conn.Function then
+						for _, uv in pairs(debug.getupvalues(conn.Function)) do
+							if type(uv) == "table" and (uv.floor_key_1000 or uv.corrupted_potion or uv.luck_potion_3) then
+								return uv
+							end
+						end
+					end
+				end
+			end
+			return OwnedItemsCache
+		end
+
+		local STAT_PREFERRED_CARDS = {
+			steal = { "raid_soul_king", "bl_uryu", "sup_soul_distribution" },
+			copy = { "raid_soul_king", "weather_kakashi" },
+			freeze = { "weather_toshiro", "weather_esdeath", "bl_rukia", "ice_miyuki", "ice_aokiji" },
+			freeze_shark = { "weather_toshiro" },
+			cumulonimbus = { "ise_rudeus" },
+			cumulonimbus_kill = { "ise_rudeus" },
+			dodge = { "dark_goblin_slayer", "evo_subaru_route", "rz_subaru", "weather_sjw" },
+			revive = { "raid_soul_king", "z_naruto", "evo_subaru_route", "csm_denji", "sup_orihime" },
+			transform = { "z_naruto", "bl_ichigo", "raid_soul_king" },
+			summon_kill = { "weather_esdeath", "boss_aizen", "evo_rz_halibel" },
+			reduce_attack = { "weather_esdeath", "raid_meliodas" },
+			boss_army = { "weather_esdeath", "boss_aizen", "evo_rz_halibel", "anom_starrk" },
+		}
+
+		local function buildDeckForObjective(obj)
+			harvestLiveCollectionUpvalues()
+			local kind = tostring(obj.kind or "")
+			local ev = tostring(obj.ev or "")
+			local isLoss = (kind == "boss_loss" or kind == "lose_with" or ev == "fox_lost_duel"
+				or (ev == "death" and type(obj.match) == "table" and obj.match.killer ~= nil))
+			local animeFilter = obj.onlyAnime or (type(obj.team) == "table" and obj.team.anime) or nil
+			local maxRarity = tonumber(obj.maxRarity)
+			local maxSlots = (type(obj.team) == "table" and tonumber(obj.team.size)) or 4
+			local noSupports = (obj.noSupports == true) or isLoss
+
+			local wantDeck = {} -- [1..4] = { cardId, borderLevel }
+			local wantSup = {}  -- [1..4] = supportCardId
+			local usedIds = {}
+			local usedSups = {}
+			local fixedSize = false
+
+			local function placeMain(cid, slotHint, forceWeak)
+				cid = resolveToken(cid)
+				if type(cid) ~= "string" or cid == "" or cid == "testcard" then return false end
+				if isSupportCard(cid) then
+					if totalOwnedCard(cid) <= 0 then return false, cid end
+					if not usedSups[cid] then
+						usedSups[cid] = true
+						for s = 1, 4 do
+							if not wantSup[s] then wantSup[s] = cid; break end
+						end
+					end
+					return true
+				end
+				local c = cardsById[cid]
+				if not c or c.ownedOnly and totalOwnedCard(cid) <= 0 or cid == "evo_scroll_op" then
+					if totalOwnedCard(cid) <= 0 then return false, cid end
+				end
+				if usedIds[cid] then return true end
+				local b = pickBorderForCard(cid, (forceWeak ~= nil) and forceWeak or isLoss, maxRarity)
+				if not b then return false, cid end
+				local targetSlot = slotHint
+				if not targetSlot then
+					-- Greed IF Kasaneru (evo_subaru_route) must be in slot 1 if possible
+					if (cid == "evo_subaru_route" or cid == "evo_subaru_greed") and not wantDeck[1] then
+						targetSlot = 1
+					else
+						for s = 1, maxSlots do
+							if not wantDeck[s] then targetSlot = s; break end
+						end
+					end
+				end
+				if not targetSlot or targetSlot < 1 or targetSlot > 4 then return true end
+				if wantDeck[targetSlot] then
+					-- Shift existing card down to first free slot
+					local displaced = wantDeck[targetSlot]
+					for s = 1, maxSlots do
+						if not wantDeck[s] then wantDeck[s] = displaced; break end
+					end
+				end
+				wantDeck[targetSlot] = { cardId = cid, borderLevel = b }
+				usedIds[cid] = true
+				return true
+			end
+
+			-- Special scripted sequence requirements
+			if ev == "reinhard_sequence" then
+				fixedSize = true
+				for idx, tok in ipairs({ "evo_rz_cecilus", "evo_rz_halibel", "@subaru" }) do
+					local okP, miss = placeMain(tok, idx, false)
+					if not okP then return nil, nil, "Missing card: " .. cardNameOf(miss or tok) end
+				end
+			elseif ev == "pain_rage_win" then
+				fixedSize = true
+				local ok1, m1 = placeMain("weather_kakashi", 1, true)
+				local ok2, m2 = placeMain("z_naruto", 2, false)
+				if not ok1 then return nil, nil, "Missing card: " .. cardNameOf(m1 or "weather_kakashi") end
+				if not ok2 then return nil, nil, "Missing card: " .. cardNameOf(m2 or "z_naruto") end
+				for _, nineTails in ipairs({ "sup_kurama", "sup_nine_tails", "sup_kyuubi" }) do
+					if totalOwnedCard(nineTails) > 0 then wantSup[2] = nineTails; usedSups[nineTails] = true; break end
+				end
+			elseif ev == "succeed_emilia" then
+				fixedSize = true
+				local ok1, m1 = placeMain("weather_emilia", 1, true)
+				local ok2, m2 = placeMain("@subaru", 2, false)
+				if not ok1 then return nil, nil, "Missing card: " .. cardNameOf(m1 or "weather_emilia") end
+				if not ok2 then return nil, nil, "Missing card: " .. cardNameOf(m2 or "rz_subaru") end
+			elseif ev == "fox_lost_duel" then
+				fixedSize = true
+				local ok1, m1 = placeMain("z_naruto", 1, true)
+				if not ok1 then return nil, nil, "Missing card: " .. cardNameOf(m1 or "z_naruto") end
+			elseif ev == "meili_death" or ev == "revenge" then
+				local ok1, m1 = placeMain("@subaru", 1, false)
+				if not ok1 then return nil, nil, "Missing card: " .. cardNameOf(m1 or "rz_subaru") end
+			elseif ev == "buff_elsa" then
+				local ok1, m1 = placeMain("@subaru", 1, false)
+				local ok2, m2 = placeMain("evo_rz_elsa", 2, false)
+				if not ok1 then return nil, nil, "Missing card: " .. cardNameOf(m1 or "rz_subaru") end
+				if not ok2 then return nil, nil, "Missing card: " .. cardNameOf(m2 or "evo_rz_elsa") end
+			end
+
+			-- Explicit single / exact / ordered / onlyAny / crew / groups constraints
+			if obj.only then
+				fixedSize = true
+				local okP, miss = placeMain(obj.only, 1, isLoss)
+				if not okP then return nil, nil, "Missing card: " .. cardNameOf(miss or obj.only) end
+			end
+			if type(obj.exact) == "table" then
+				fixedSize = true
+				for idx, tok in ipairs(obj.exact) do
+					local okP, miss = placeMain(tok, idx, isLoss)
+					if not okP then return nil, nil, "Missing card: " .. cardNameOf(miss or tok) end
+				end
+			end
+			if type(obj.order) == "table" then
+				if isLoss then fixedSize = true end
+				for idx, tok in ipairs(obj.order) do
+					local okP, miss = placeMain(tok, idx, isLoss)
+					if not okP then return nil, nil, "Missing card: " .. cardNameOf(miss or tok) end
+				end
+			end
+			if type(obj.team) == "table" and type(obj.team.onlyAny) == "table" then
+				fixedSize = true
+				local cands = {}
+				for _, tok in ipairs(obj.team.onlyAny) do
+					local cid = resolveToken(tok)
+					local b = pickBorderForCard(cid, isLoss, maxRarity)
+					if b then
+						table.insert(cands, { cid = cid, b = b, score = cardEffRarity(cid, b) })
+					end
+				end
+				table.sort(cands, function(a, b) return a.score > b.score end)
+				if #cands == 0 then
+					return nil, nil, "Missing required form (" .. cardNameOf(obj.team.onlyAny[1]) .. ")"
+				end
+				for idx = 1, math.min(maxSlots, #cands) do
+					wantDeck[idx] = { cardId = cands[idx].cid, borderLevel = cands[idx].b }
+					usedIds[cands[idx].cid] = true
+				end
+			end
+			if type(obj.crew) == "table" then
+				local needMin = tonumber(obj.crewMin) or #obj.crew
+				local roleVariants = {}
+				for _, roleId in ipairs(obj.crew) do
+					roleVariants[roleId] = { roleId }
+				end
+				if type(obj.crewAlias) == "table" then
+					for aliasId, baseRole in pairs(obj.crewAlias) do
+						if roleVariants[baseRole] then
+							table.insert(roleVariants[baseRole], aliasId)
+						end
+					end
+				end
+				local pickedCrew = {}
+				for _, roleId in ipairs(obj.crew) do
+					local bestCid, bestB, bestScore = nil, nil, -1
+					for _, vid in ipairs(roleVariants[roleId] or { roleId }) do
+						local b = pickBorderForCard(vid, false, maxRarity)
+						if b then
+							local sc = cardEffRarity(vid, b)
+							if sc > bestScore then bestCid, bestB, bestScore = vid, b, sc end
+						end
+					end
+					if bestCid then
+						table.insert(pickedCrew, { cid = bestCid, b = bestB, score = bestScore })
+					end
+				end
+				table.sort(pickedCrew, function(a, b) return a.score > b.score end)
+				if #pickedCrew < needMin then
+					return nil, nil, string.format("Need %d crew cards (have %d)", needMin, #pickedCrew)
+				end
+				for idx = 1, math.min(maxSlots, #pickedCrew) do
+					placeMain(pickedCrew[idx].cid, nil, false)
+				end
+			end
+			if type(obj.team) == "table" and type(obj.team.groups) == "table" then
+				for _, grp in ipairs(obj.team.groups) do
+					if type(grp) == "table" then
+						local matched = false
+						for _, tok in ipairs(grp) do
+							local cid = resolveToken(tok)
+							if cid ~= "testcard" and totalOwnedCard(cid) > 0 then
+								local okP = placeMain(cid, nil, isLoss)
+								if okP then matched = true; break end
+							end
+						end
+						if not matched then
+							return nil, nil, "Missing card from group: " .. cardNameOf(grp[1])
+						end
+					end
+				end
+			end
+
+			-- Explicit support binding: support = { card = "@subaru", support = "sup_beatrice" }
+			if type(obj.support) == "table" and obj.support.card and obj.support.support then
+				local hostCid = resolveToken(obj.support.card)
+				local supCid = resolveToken(obj.support.support)
+				if totalOwnedCard(supCid) <= 0 then
+					return nil, nil, "Missing support: " .. cardNameOf(supCid)
+				end
+				local okP, miss = placeMain(hostCid, nil, isLoss)
+				if not okP then return nil, nil, "Missing card: " .. cardNameOf(miss or hostCid) end
+				for s = 1, 4 do
+					if wantDeck[s] and wantDeck[s].cardId == hostCid then
+						wantSup[s] = supCid
+						usedSups[supCid] = true
+						break
+					end
+				end
+			end
+
+			-- Required includes / card / cards / partner / match.card
+			local reqList = {}
+			if type(obj.includes) == "table" then
+				for _, c in ipairs(obj.includes) do table.insert(reqList, c) end
+			end
+			if type(obj.team) == "table" and type(obj.team.includes) == "table" then
+				for _, c in ipairs(obj.team.includes) do table.insert(reqList, c) end
+			end
+			if type(obj.card) == "string" then table.insert(reqList, obj.card) end
+			if type(obj.cards) == "table" then
+				local anyOwned = false
+				for _, c in ipairs(obj.cards) do
+					local rc = resolveToken(c)
+					if totalOwnedCard(rc) > 0 then
+						placeMain(rc, nil, isLoss)
+						anyOwned = true
+					end
+				end
+				if not anyOwned and #obj.cards > 0 then
+					return nil, nil, "Missing card: " .. cardNameOf(obj.cards[1])
+				end
+			end
+			if type(obj.partner) == "string" then table.insert(reqList, obj.partner) end
+			if type(obj.match) == "table" then
+				if type(obj.match.card) == "string" then
+					table.insert(reqList, obj.match.card)
+				elseif type(obj.match.card) == "table" then
+					for _, c in ipairs(obj.match.card) do table.insert(reqList, c) end
+				end
+			end
+			if type(obj.parts) == "table" and type(obj.parts[1]) == "table" and type(obj.parts[1].match) == "table" then
+				local mc = obj.parts[1].match.card
+				if type(mc) == "string" then table.insert(reqList, mc)
+				elseif type(mc) == "table" then
+					for _, c in ipairs(mc) do table.insert(reqList, c) end
+				end
+			end
+
+			for _, tok in ipairs(reqList) do
+				local okP, miss = placeMain(tok, nil, isLoss)
+				if not okP then
+					return nil, nil, "Missing card: " .. cardNameOf(miss or tok)
+				end
+			end
+
+			if obj.stat == "save" and obj.card == "evo_ichigo_mugetsu" and totalOwnedCard("sup_orihime") > 0 then
+				for s = 1, 4 do
+					if wantDeck[s] and wantDeck[s].cardId == "evo_ichigo_mugetsu" then
+						wantSup[s] = "sup_orihime"
+						usedSups["sup_orihime"] = true
+						break
+					end
+				end
+			end
+
+			-- Preferred ability helpers for generic counters / summons
+			if not fixedSize and not isLoss then
+				local statKey = obj.stat or (type(obj.stats) == "table" and obj.stats[1]) or (obj.summon == true and "summon_kill") or nil
+				local prefs = statKey and STAT_PREFERRED_CARDS[statKey]
+				if prefs then
+					for _, pc in ipairs(prefs) do
+						local rc = resolveToken(pc)
+						if totalOwnedCard(rc) > 0 then
+							local cInfo = cardsById[rc]
+							if not animeFilter or (cInfo and cInfo.anime == animeFilter) then
+								placeMain(rc, nil, false)
+							end
+						end
+					end
+				end
+			end
+
+			-- Compact wantDeck slots 1..4 if there are gaps (except when order explicitly placed slots)
+			if type(obj.order) ~= "table" and ev ~= "reinhard_sequence" then
+				local compactD, compactS = {}, {}
+				local idx = 0
+				for s = 1, 4 do
+					if wantDeck[s] then
+						idx += 1
+						compactD[idx] = wantDeck[s]
+						if wantSup[s] then compactS[idx] = wantSup[s] end
+					end
+				end
+				for s = 1, 4 do
+					if wantSup[s] and not table.find(compactS, wantSup[s]) then
+						for k = 1, math.max(idx, 1) do
+							if not compactS[k] then compactS[k] = wantSup[s]; break end
+						end
+					end
+				end
+				wantDeck, wantSup = compactD, compactS
+			end
+
+			-- Fill remaining slots
+			if not fixedSize then
+				if isLoss then
+					if #wantDeck == 0 then
+						-- Put 1 weakest owned card so battle can start and lose immediately
+						local weakestCid, weakestB, weakestR = nil, 1, math.huge
+						for cid in pairs(colCards) do
+							local c = cardsById[cid]
+							if c and not isSupportCard(cid) and cid ~= "evo_subaru_route" and not cid:find("^evo_scroll") then
+								local b = pickBorderForCard(cid, true, maxRarity)
+								if b then
+									local r = cardEffRarity(cid, b)
+									if r < weakestR then weakestCid, weakestB, weakestR = cid, b, r end
+								end
+							end
+						end
+						if weakestCid then
+							wantDeck[1] = { cardId = weakestCid, borderLevel = weakestB }
+						end
+					end
+				else
+					local pool = {}
+					for cid in pairs(colCards) do
+						if not usedIds[cid] and not isSupportCard(cid) and not cid:find("^evo_scroll") then
+							local c = cardsById[cid]
+							if c and (not animeFilter or c.anime == animeFilter) then
+								local b = pickBorderForCard(cid, false, maxRarity)
+								if b then
+									table.insert(pool, { cid = cid, b = b, score = cardEffRarity(cid, b) })
+								end
+							end
+						end
+					end
+					table.sort(pool, function(a, b) return a.score > b.score end)
+					for _, cand in ipairs(pool) do
+						local countNow = 0
+						for s = 1, 4 do if wantDeck[s] then countNow += 1 end end
+						if countNow >= maxSlots then break end
+						for s = 1, maxSlots do
+							if not wantDeck[s] then
+								wantDeck[s] = { cardId = cand.cid, borderLevel = cand.b }
+								usedIds[cand.cid] = true
+								break
+							end
+						end
+					end
+				end
+			end
+
+			local deckCount = 0
+			for s = 1, 4 do if wantDeck[s] then deckCount += 1 end end
+			if deckCount == 0 then
+				return nil, nil, animeFilter and ("No owned " .. tostring(animeFilter) .. " cards") or "No valid owned cards for requirement"
+			end
+
+			-- Fill or strip support slots
+			if noSupports then
+				if not (type(obj.support) == "table" and obj.support.support) then
+					wantSup = {}
+				end
+			else
+				local supPool = {}
+				for cid in pairs(colCards) do
+					if isSupportCard(cid) and not usedSups[cid] and totalOwnedCard(cid) > 0 then
+						local c = cardsById[cid]
+						if c and (not animeFilter or c.anime == animeFilter) then
+							table.insert(supPool, { cid = cid, score = tonumber(c.displayRarity or c.baseRarity) or 1 })
+						end
+					end
+				end
+				table.sort(supPool, function(a, b) return a.score > b.score end)
+				local pIdx = 1
+				for s = 1, 4 do
+					if wantDeck[s] and not wantSup[s] and supPool[pIdx] then
+						wantSup[s] = supPool[pIdx].cid
+						usedSups[supPool[pIdx].cid] = true
+						pIdx += 1
+					elseif not wantDeck[s] then
+						wantSup[s] = nil
+					end
+				end
+			end
+
+			return wantDeck, wantSup, nil
+		end
+
+		local function deckMatchesCurrent(partyIdx, wantDeck, wantSup)
+			local curD = teamsCache[partyIdx] or {}
+			local curS = supportsCache[partyIdx] or {}
+			for s = 1, 4 do
+				local a, b = curD[s], wantDeck[s]
+				if (a == nil) ~= (b == nil) then return false end
+				if a and b and (a.cardId ~= b.cardId or (tonumber(a.borderLevel) or 1) ~= (tonumber(b.borderLevel) or 1)) then
+					return false
+				end
+				local sa, sb = curS[s], wantSup[s]
+				if (sa or "") ~= (sb or "") then return false end
+			end
+			return true
+		end
+
+		local function waitIdleForTeamSwitch(maxWait)
+			if LocalPlayer:GetAttribute("InDungeon") == true then
+				pcall(function() fireRemote("DungeonAction", "ToggleAFK", { enabled = false }) end)
+				pcall(function() fireRemote("DungeonAction", "LeaveDungeon", {}) end)
+				pcall(function() fireRemote("DungeonAction", "AbandonRun", {}) end)
+				local td = os.clock()
+				while LocalPlayer:GetAttribute("InDungeon") == true and (os.clock() - td) < 3.0 do
+					task.wait(0.15)
+				end
+			end
+			if Flags.AutoTower and not TowerPaused then
+				Window._questPausedTower = true
+				pauseInfinityCastle("tower", 1)
+			end
+			local pg = LocalPlayer:FindFirstChild("PlayerGui")
+			local t0 = os.clock()
+			while (os.clock() - t0) < (maxWait or 7.5) do
+				local inBFlag = pg and pg:FindFirstChild("InBattle")
+				local guiBusy = inBFlag and inBFlag:IsA("BoolValue") and inBFlag.Value == true
+				if not InBattle and not guiBusy and LocalPlayer:GetAttribute("InDungeon") ~= true then
+					return true
+				end
+				task.wait(0.15)
+			end
+			return not InBattle and LocalPlayer:GetAttribute("InDungeon") ~= true
+		end
+
+		local function applyPartyAndDeck(partyOpt, wantDeck, wantSup, statusCb)
+			harvestLiveCollectionUpvalues()
+			local pIdx = parsePartyOpt(partyOpt)
+			if not pIdx then
+				return true, "Current Party"
+			end
+			local alreadyActive = (activeTeamIdx == pIdx)
+			local alreadySameDeck = (not wantDeck) or deckMatchesCurrent(pIdx, wantDeck, wantSup or {})
+			if alreadyActive and alreadySameDeck then
+				return true, "Party " .. tostring(pIdx)
+			end
+
+			if statusCb then statusCb(string.format("Preparing Party %d...", pIdx)) end
+			if not waitIdleForTeamSwitch(7.5) then
+				return false, "Busy in battle (waiting to switch Party)"
+			end
+
+			if activeTeamIdx ~= pIdx then
+				fireRemote("SwitchTeam", pIdx)
+				activeTeamIdx = pIdx
+				Window._questSwitchedParty = true
+				task.wait(0.22)
+			else
+				Window._questSwitchedParty = true
+			end
+
+			if wantDeck and not deckMatchesCurrent(pIdx, wantDeck, wantSup or {}) then
+				local curD = teamsCache[pIdx] or {}
+				local curS = supportsCache[pIdx] or {}
+				-- Remove all non-matching or shifted slots first so duplicate checks never reject re-ordering
+				for s = 4, 1, -1 do
+					if curS[s] and curS[s] ~= (wantSup and wantSup[s]) then
+						fireRemote("UpdateSupportDeck", "remove", s, nil, pIdx)
+						task.wait(0.08)
+					end
+				end
+				for s = 4, 1, -1 do
+					local cd = curD[s]
+					local wd = wantDeck[s]
+					if cd and (not wd or cd.cardId ~= wd.cardId or (tonumber(cd.borderLevel) or 1) ~= (tonumber(wd.borderLevel) or 1)) then
+						fireRemote("UpdateDeck", "remove_slot", s, cd.cardId, cd.borderLevel, pIdx)
+						task.wait(0.09)
+					end
+				end
+				-- Add desired main slots in order 1..4
+				for s = 1, 4 do
+					local wd = wantDeck[s]
+					local cd = curD[s]
+					if wd and (not cd or cd.cardId ~= wd.cardId or (tonumber(cd.borderLevel) or 1) ~= (tonumber(wd.borderLevel) or 1)) then
+						fireRemote("UpdateDeck", "add_slot", s, wd.cardId, wd.borderLevel, pIdx)
+						task.wait(0.11)
+					end
+				end
+				-- Add desired support slots in order 1..4
+				for s = 1, 4 do
+					local ws = wantSup and wantSup[s]
+					if ws and curS[s] ~= ws then
+						fireRemote("UpdateSupportDeck", "add", s, ws, pIdx)
+						task.wait(0.09)
+					end
+				end
+				teamsCache[pIdx] = {}
+				supportsCache[pIdx] = {}
+				for s = 1, 4 do
+					if wantDeck[s] then
+						teamsCache[pIdx][s] = { cardId = wantDeck[s].cardId, borderLevel = wantDeck[s].borderLevel }
+					end
+					if wantSup and wantSup[s] then
+						supportsCache[pIdx][s] = wantSup[s]
+					end
+				end
+				task.wait(0.2)
+			end
+
+			local names = {}
+			for s = 1, 4 do
+				if wantDeck and wantDeck[s] then
+					table.insert(names, cardNameOf(wantDeck[s].cardId))
+				end
+			end
+			return true, string.format("Party %d (%s)", pIdx, #names > 0 and table.concat(names, ", ") or "Ready")
+		end
+
+		local function restoreMainPartyIfNeeded()
+			Window._questDisableSpeedPet = false
+			if Window._evoSolverDemanding or Window._trialSolverDemanding then return end
+			local mainIdx = parsePartyOpt(SavedSelections.mainParty) or 1
+			if Window._questSwitchedParty then
+				harvestLiveCollectionUpvalues()
+				if activeTeamIdx ~= mainIdx then
+					if waitIdleForTeamSwitch(6.0) then
+						fireRemote("SwitchTeam", mainIdx)
+						activeTeamIdx = mainIdx
+						task.wait(0.2)
+					end
+				end
+				Window._questSwitchedParty = false
+			end
+			if Window._questPausedTower then
+				Window._questPausedTower = false
+				TowerPaused = false
+			end
+		end
+
+		-- Map NPCs, Raids, Portals, Pickups
+		local NPC_TO_WORLD = {
+			goku = "FriezaWorld", vegeta = "FriezaWorld", boss_frieza = "FriezaWorld",
+			naruto = "PainWorld", kakashi = "PainWorld", boss_pain = "PainWorld", evo_isshiki = "PainWorld",
+			usopp = "DoffyWorld", sanji = "DoffyWorld", boss_doflamingo = "DoffyWorld",
+			itadori = "SukunaWorld", toji = "SukunaWorld", boss_sukuna = "SukunaWorld",
+			rukia = "AizenWorld", ichigo = "AizenWorld", boss_aizen = "AizenWorld",
+			power = "MakimaWorld", denji = "MakimaWorld", boss_makima = "MakimaWorld",
+			ise_tanya_npc = "NewWorld", ise_smith_npc = "NewWorld", boss_rimuru = "NewWorld",
+			bc_magna_npc = "BlackCloverWorld", bc_nacht_npc = "BlackCloverWorld", boss_yami = "BlackCloverWorld",
+			hw_walter = "HellsingWorld", hw_seras_integra = "HellsingWorld", hw_alucard_anderson = "HellsingWorld",
+		}
+		local RAID_NPCS = {
+			soul_king = { id = "soul_king", worldId = "RaidWorld" },
+			raid_soul_king = { id = "soul_king", worldId = "RaidWorld" },
+			beerus = { id = "beerus", worldId = "RaidWorld_Beerus" },
+			raid_beerus = { id = "beerus", worldId = "RaidWorld_Beerus" },
+			reid = { id = "reid", worldId = "RaidWorld_Reid" },
+			raid_reid = { id = "reid", worldId = "RaidWorld_Reid" },
+			meliodas = { id = "meliodas", worldId = "RaidWorld_Meliodas" },
+			raid_meliodas = { id = "meliodas", worldId = "RaidWorld_Meliodas" },
+			guts = { id = "guts", worldId = "RaidWorld_Guts" },
+			raid_guts = { id = "guts", worldId = "RaidWorld_Guts" },
+		}
+		local ANOMALY_PORTALS = {
+			anom_obito    = { short = "leaf_village", worldId = "PainWorld" },
+			anom_fujitora = { short = "dressrosa",    worldId = "DoffyWorld" },
+			anom_mahoraga = { short = "shibuya",      worldId = "SukunaWorld" },
+			anom_starrk   = { short = "soul_society", worldId = "AizenWorld" },
+		}
+		local SHORT_TO_WORLD = {
+			namek = "FriezaWorld", leaf_village = "PainWorld", dressrosa = "DoffyWorld",
+			shibuya = "SukunaWorld", soul_society = "AizenWorld", train_to_kyoto = "MakimaWorld",
+			isekai = "NewWorld", clover_kingdom = "BlackCloverWorld",
+		}
+
+		local raidCheckCache = {}
+		do
+			local rRP = getRemote("RaidProgress")
+			if rRP and rRP:IsA("RemoteEvent") then
+				table.insert(Connections, rRP.OnClientEvent:Connect(function(d)
+					if type(d) == "table" and d.raid == true and d.raidId then
+						raidCheckCache[d.raidId] = { data = d, at = os.clock() }
+					end
+				end))
+			end
+		end
+
+		local function isRaidAvailableForQuest(raidId, isLossObj)
+			local rs = ReplicatedStorage:FindFirstChild("RaidStatus")
+			if rs and rs:GetAttribute("IsOpen") ~= true then
+				return false, "Waiting for Raid to open"
+			end
+			if rs and rs:GetAttribute("Ready_" .. raidId) == false then
+				return false, raidId .. " Raid on cooldown"
+			end
+			local cached = raidCheckCache[raidId]
+			if not cached or (os.clock() - cached.at) > 8.0 then
+				fireRemote("RequestRaidProgress", raidId)
+				local t0 = os.clock()
+				while (os.clock() - t0) < 0.55 do
+					if raidCheckCache[raidId] and raidCheckCache[raidId] ~= cached then break end
+					task.wait(0.05)
+				end
+				cached = raidCheckCache[raidId]
+			end
+			local d = cached and cached.data
+			if d and d.completed == true and (d.completedRaidId == nil or d.completedRaidId == raidId) then
+				return false, raidId .. " Raid already cleared this cycle"
+			end
+			return true, nil
+		end
+
+		local function findQuestPickups(itemKey)
+			local out = {}
+			local kw = itemKey and tostring(itemKey):lower():gsub("_", "") or nil
+			for _, folderName in ipairs({ "EvoPickupSpots", "SixEyesSpots", "TravelSpots" }) do
+				local folder = workspace:FindFirstChild(folderName)
+				if folder then
+					for _, child in ipairs(folder:GetChildren()) do
+						local prompt = child:FindFirstChildWhichIsA("ProximityPrompt", true)
+						if prompt and prompt.Enabled then
+							local base = prompt.Parent or child
+							local pos = (base:IsA("BasePart") and base.Position) or (base:IsA("Model") and base:GetPivot().Position) or nil
+							if pos then
+								table.insert(out, { name = child.Name, prompt = prompt, pos = pos })
+							end
+						end
+					end
+				end
+			end
+			if #out == 0 and kw then
+				for _, desc in ipairs(workspace:GetDescendants()) do
+					if desc:IsA("ProximityPrompt") and desc.Enabled then
+						local pName = (desc.Name .. " " .. desc.ObjectText .. " " .. desc.ActionText .. " " .. (desc.Parent and desc.Parent.Name or "")):lower():gsub("_", "")
+						if pName:find(kw, 1, true) then
+							local base = desc.Parent
+							local pos = (base and base:IsA("BasePart") and base.Position) or (base and base:IsA("Model") and base:GetPivot().Position) or nil
+							if pos then
+								table.insert(out, { name = desc.ObjectText ~= "" and desc.ObjectText or (base and base.Name or kw), prompt = desc, pos = pos })
+							end
+						end
+					end
+				end
+			end
+			return out
+		end
+
+		local function pickDungeonForEnemy(enemyHint)
+			if type(enemyHint) == "string" then
+				local low = enemyHint:lower()
+				if low:find("op_") or low:find("marine") or low:find("shark") then return "marine" end
+				if okDD and type(DungeonData) == "table" and type(DungeonData.Dungeons) == "table" then
+					for dId, dInfo in pairs(DungeonData.Dungeons) do
+						local okJ, js = pcall(function() return HttpService:JSONEncode(dInfo) end)
+						if okJ and js:lower():find(low, 1, true) then
+							return tostring(dId)
+						end
+					end
+				end
+			end
+			return SavedSelections.dungeon or "marine"
+		end
+
+		local function buildDummyPayload(obj)
+			local kind = tostring(obj.kind or "")
+			local ev = tostring(obj.ev or "")
+			local wantLose = (kind == "boss_loss" or kind == "lose_with" or ev == "fox_lost_duel"
+				or (ev == "death" and type(obj.match) == "table" and obj.match.killer ~= nil))
+			local slots = {}
+			local function addEnemy(cid, supId)
+				if #slots >= 4 then return end
+				if cid == "@subaru" then cid = "rz_subaru" end
+				if type(cid) == "string" and cid ~= "" then
+					table.insert(slots, { slot = #slots + 1, cardId = cid, borderLevel = 1, supportId = supId })
+				end
+			end
+			if type(obj.enemyIncludes) == "table" then
+				for _, ec in ipairs(obj.enemyIncludes) do addEnemy(ec) end
+			end
+			if ev == "fox_lost_duel" then
+				addEnemy("weather_sasuke")
+			elseif ev == "meili_death" then
+				addEnemy("evo_rz_meili")
+			elseif ev == "reinhard_sequence" then
+				addEnemy("pvp_reinhard")
+			elseif ev == "buff_elsa" then
+				addEnemy("z_naruto")
+			end
+			if type(obj.match) == "table" then
+				if obj.match.killer then addEnemy(obj.match.killer) end
+				if obj.match.victim then addEnemy(obj.match.victim) end
+				if obj.match.enemy then addEnemy(obj.match.enemy, obj.match.enemySupport) end
+			end
+			if type(obj.parts) == "table" then
+				for _, pt in ipairs(obj.parts) do
+					if type(pt) == "table" and type(pt.match) == "table" then
+						if pt.match.enemy then addEnemy(pt.match.enemy, pt.match.enemySupport) end
+						if pt.match.enemyHasSubaru then addEnemy("rz_subaru") end
+					end
+				end
+			end
+			if #slots == 0 then
+				addEnemy("z_naruto")
+			end
+			if ev == "buff_elsa" then
+				return { scaled = true, dmg = 500, hp = 50000, slots = slots }
+			elseif wantLose then
+				return { scaled = false, dmg = 999999999, hp = 999999999, slots = slots }
+			else
+				return { scaled = false, dmg = 1, hp = 1, slots = slots }
+			end
+		end
+
+		-- Determine whether an objective can be solved right now, and build its full execution plan!
+		local bossRotIdx = 0
+		local function planQuestObjective(obj)
+			if type(obj) ~= "table" then return { actionable = false, reason = "Invalid objective" } end
+			local kind = tostring(obj.kind or "")
+			local ev = tostring(obj.ev or "")
+
+			-- 1. Passive / Collection / Manual-only checks
+			if kind == "have" or kind == "have_or_obtain" or kind == "obtain_rarity" then
+				local bName = obj.border and (BORDER_NAMES[tonumber(obj.border)] or "") or ""
+				return { actionable = false, reason = "Obtain card: " .. (bName ~= "" and (bName .. " ") or "") .. cardNameOf(obj.card) }
+			elseif kind == "weather_roll" or kind == "weather_any" then
+				return { actionable = false, reason = "Roll during " .. tostring(obj.weather or "target") .. " Weather" }
+			elseif kind == "pvp_win" then
+				return { actionable = false, reason = "Win PvP Ranked matches (use Ranked Arena)" }
+			elseif kind == "trial_done" or kind == "evo_done" then
+				return { actionable = false, reason = "Complete " .. tostring(obj.line) .. " questline first" }
+			elseif kind == "flag" then
+				if obj.flag == "subaru_route_picked" then
+					return { actionable = true, action = "route_pick", noPartyNeeded = true, desc = "Choosing Subaru IF Route" }
+				elseif obj.flag == "echidna_talk" then
+					return { actionable = true, action = "echidna", noPartyNeeded = true, desc = "Speaking with Echidna" }
+				end
+				return { actionable = false, reason = tostring(obj.text or obj.flag or "Manual action required") }
+			end
+
+			-- 2. Non-combat world actions (islands, cast, pickups)
+			if kind == "visit" or kind == "route" then
+				if type(obj.islands) == "table" and #obj.islands > 0 then
+					return { actionable = true, action = "islands", islands = obj.islands, isRoute = (kind == "route"), noPartyNeeded = true, desc = "Visiting islands (" .. table.concat(obj.islands, " -> ") .. ")" }
+				end
+			elseif kind == "cast" then
+				return { actionable = true, action = "cast", noPartyNeeded = true, desc = "Casting fishing rod at Sky Quarry" }
+			elseif kind == "item" then
+				local itemKey = tostring(obj.item or "")
+				local prompts = findQuestPickups(itemKey)
+				if #prompts > 0 then
+					return { actionable = true, action = "pickup", pickup = prompts[1], noPartyNeeded = true, desc = "Picking up " .. tostring(prompts[1].name) }
+				end
+				if itemKey == "antique_coin" then
+					return { actionable = true, action = "dig", noPartyNeeded = true, desc = "Digging for Antique Coin" }
+				elseif itemKey == "wind_spirit" then
+					if tostring(CurrentWeatherId):lower() == "windstorm" then
+						return { actionable = true, action = "wind_spirit", noPartyNeeded = true, desc = "Catching Wind Spirit on Abandoned Island" }
+					end
+					return { actionable = false, reason = "Waiting for Windstorm weather (Abandoned Island)" }
+				elseif itemKey == "cursed_finger" then
+					local deck, sups, errD = buildDeckForObjective({ kind = "boss" })
+					if not deck then return { actionable = false, reason = errD } end
+					return { actionable = true, action = "npc", worldId = "SukunaWorld", npcId = "boss_sukuna", diff = "impossible", deck = deck, sups = sups, desc = "Farming Curse King for Cursed Fingers" }
+				elseif itemKey == "adaptation_wheel" then
+					local own = getLiveOwnedItems()
+					local pItem = ((tonumber(own.portal_shibuya_nightmare) or 0) > 0 and "portal_shibuya_nightmare")
+						or ((tonumber(own.portal_shibuya) or 0) > 0 and "portal_shibuya") or nil
+					if not pItem then return { actionable = false, reason = "Need Shibuya Portal for Adaptation Wheel" } end
+					local deck, sups, errD = buildDeckForObjective({ kind = "boss" })
+					if not deck then return { actionable = false, reason = errD } end
+					return { actionable = true, action = "portal", worldId = "SukunaWorld", shortId = "shibuya", portalItemId = pItem, deck = deck, sups = sups, desc = "Running Shibuya Portal for Adaptation Wheel" }
+				end
+				return { actionable = false, reason = "Waiting for " .. itemKey .. " pickup to spawn in world" }
+			end
+
+			-- 3. Combat objectives: build required Party deck first!
+			local deck, sups, deckErr = buildDeckForObjective(obj)
+			if not deck then
+				return { actionable = false, reason = tostring(deckErr or "Missing required cards") }
+			end
+
+			-- Training Dummy objectives (dummyOk == true)
+			if obj.dummyOk == true then
+				return {
+					actionable = true,
+					action = "dummy",
+					dummyPayload = buildDummyPayload(obj),
+					deck = deck,
+					sups = sups,
+					desc = "Training Dummy: " .. tostring(obj.text or kind):sub(1, 52),
+				}
+			end
+
+			-- Portal wave objectives
+			if kind == "portal_wave" then
+				local shortId = tostring(obj.world or "soul_society")
+				local worldId = SHORT_TO_WORLD[shortId] or "AizenWorld"
+				local pItem = "portal_" .. shortId .. (obj.nightmare and "_nightmare" or "")
+				local own = getLiveOwnedItems()
+				if (tonumber(own[pItem]) or 0) <= 0 then
+					return { actionable = false, reason = "Need " .. pItem .. " in Inventory" }
+				end
+				return { actionable = true, action = "portal", worldId = worldId, shortId = shortId, portalItemId = pItem, deck = deck, sups = sups, desc = "Portal Waves (" .. pItem .. ")" }
+			end
+
+			-- Boss / Boss Loss / Boss Set / Lose With / Scripted RZ Bosses
+			if kind == "boss" or kind == "boss_loss" or kind == "boss_set" or kind == "lose_with" or kind == "rz" then
+				local isLoss = (kind == "boss_loss" or kind == "lose_with")
+				local targetNpc = obj.npc
+				if not targetNpc and type(obj.match) == "table" and type(obj.match.enemy) == "string" then
+					targetNpc = obj.match.enemy
+				elseif not targetNpc and type(obj.enemyIncludes) == "table" and type(obj.enemyIncludes[1]) == "string" then
+					targetNpc = obj.enemyIncludes[1]
+				elseif not targetNpc and ev == "pain_rage_win" then
+					targetNpc = "boss_pain"
+				elseif not targetNpc and kind == "boss_set" and type(obj.npcs) == "table" and #obj.npcs > 0 then
+					-- Pick an off-cooldown boss in rotation
+					for offset = 1, #obj.npcs do
+						local cand = obj.npcs[((bossRotIdx + offset - 1) % #obj.npcs) + 1]
+						if not isNpcOnCooldown(cand) then
+							targetNpc = cand
+							bossRotIdx = (bossRotIdx + offset) % #obj.npcs
+							break
+						end
+					end
+					targetNpc = targetNpc or obj.npcs[1]
+				elseif not targetNpc and isLoss then
+					targetNpc = "bc_magna_npc"
+				elseif not targetNpc then
+					targetNpc = "kakashi"
+				end
+
+				-- Check if targetNpc is a Raid Boss
+				local raidMeta = RAID_NPCS[targetNpc]
+				if raidMeta then
+					local okRaid, whyRaid = isRaidAvailableForQuest(raidMeta.id, isLoss)
+					if not okRaid then
+						return { actionable = false, reason = whyRaid }
+					end
+					local diff = obj.exactDifficulty or obj.difficulty or "nightmare"
+					return { actionable = true, action = "raid", raidId = raidMeta.id, worldId = raidMeta.worldId, diff = diff, isLoss = isLoss, deck = deck, sups = sups, desc = (isLoss and "Losing to " or "Fighting ") .. raidMeta.id .. " Raid (" .. diff .. ")" }
+				end
+
+				-- Check if targetNpc is a Portal Anomaly Boss
+				local anomMeta = ANOMALY_PORTALS[targetNpc]
+				if anomMeta then
+					local own = getLiveOwnedItems()
+					local wantNm = (obj.difficulty == "nightmare" or obj.exactDifficulty == "nightmare")
+					local nmId = "portal_" .. anomMeta.short .. "_nightmare"
+					local regId = "portal_" .. anomMeta.short
+					local pItem = nil
+					if wantNm then
+						if (tonumber(own[nmId]) or 0) > 0 then pItem = nmId end
+					else
+						if (tonumber(own[regId]) or 0) > 0 then pItem = regId
+						elseif (tonumber(own[nmId]) or 0) > 0 then pItem = nmId end
+					end
+					if not pItem then
+						return { actionable = false, reason = "Need " .. (wantNm and nmId or regId) .. " in Inventory" }
+					end
+					return { actionable = true, action = "portal", worldId = anomMeta.worldId, shortId = anomMeta.short, portalItemId = pItem, deck = deck, sups = sups, desc = "Portal Boss: " .. cardNameOf(targetNpc) }
+				end
+
+				-- Standard Story / World NPC
+				local worldId = NPC_TO_WORLD[targetNpc] or "PainWorld"
+				local diff = obj.exactDifficulty or obj.difficulty or (isLoss and "impossible" or "normal")
+				if ev == "pain_rage_win" then diff = "impossible" end
+				return { actionable = true, action = "npc", worldId = worldId, npcId = targetNpc, diff = diff, isLoss = isLoss, deck = deck, sups = sups, desc = (isLoss and "Fast Loss vs " or "Fighting ") .. tostring(targetNpc) .. " (" .. diff .. ")" }
+			end
+
+			-- Dungeon objectives
+			if kind == "dungeon_kill" or kind == "dungeon_floor" or kind == "stages" or kind == "boss_count_crew" or obj.mode == "dungeon" then
+				local dId = obj.dungeon or pickDungeonForEnemy(obj.enemy or obj.enemyTag)
+				return { actionable = true, action = "dungeon", dungeonId = dId, deck = deck, sups = sups, desc = "Dungeon (" .. tostring(dId) .. "): " .. tostring(obj.text or kind):sub(1, 46) }
+			end
+
+			-- Hardcore Tower / Infinite Room / Infinity Castle Floors
+			if kind == "hardcore" then
+				return { actionable = true, action = "hardcore", targetFloor = tonumber(obj.floor) or 1000, deck = deck, sups = sups, desc = "Hardcore Tower F" .. tostring(obj.floor or 1000) }
+			elseif kind == "room" then
+				return { actionable = true, action = "room", room = tonumber(obj.room) or 1000, deck = deck, sups = sups, desc = "Infinite Room " .. tostring(obj.room or 1000) }
+			elseif kind == "floor" or kind == "floor_wins" then
+				local noSpeedPet = (obj.petsOk ~= true) and tostring(obj.text or ""):lower():find("pet") ~= nil
+				return { actionable = true, action = "tower", noSpeedPet = noSpeedPet, deck = deck, sups = sups, desc = "Infinity Castle: " .. tostring(obj.text or kind):sub(1, 48) }
+			end
+
+			-- Trial boss win for Subaru Greed S3.2
+			if kind == "trial_win" then
+				return { actionable = true, action = "trial_any_boss", deck = deck, sups = sups, desc = "Fighting Trial Boss with Greed IF team" }
+			end
+
+			-- Kill sets / enemy tags / counters / kill_with / kill_team
+			if kind == "kill_set" then
+				return { actionable = true, action = "npc_cycle", worldId = "AizenWorld", npcs = { "rukia", "ichigo", "boss_aizen" }, diff = "normal", deck = deck, sups = sups, desc = "Farming Soul Society targets" }
+			elseif obj.enemyTag == "arrancar" then
+				return { actionable = true, action = "npc_cycle", worldId = "AizenWorld", npcs = { "boss_aizen", "ichigo", "rukia" }, diff = "normal", deck = deck, sups = sups, desc = "Farming Arrancars (Soul Society)" }
+			elseif obj.enemyTag == "assassin" or obj.enemyTag == "green_goblin" then
+				local dId = pickDungeonForEnemy(obj.enemyTag)
+				return { actionable = true, action = "dungeon", dungeonId = dId, deck = deck, sups = sups, desc = "Farming " .. tostring(obj.enemyTag) .. " in Dungeon" }
+			elseif obj.stat == "boss_army" then
+				return { actionable = true, action = "npc", worldId = "FriezaWorld", npcId = "boss_frieza", diff = "normal", deck = deck, sups = sups, desc = "Fighting Boss with Summon Army" }
+			elseif obj.stat == "freeze_shark" then
+				return { actionable = true, action = "dungeon", dungeonId = "marine", deck = deck, sups = sups, desc = "Freezing Sharks in Marine Dungeon" }
+			elseif kind == "kill_with" or kind == "kill_team" or kind == "counter" then
+				return { actionable = true, action = "tower", deck = deck, sups = sups, desc = "Farming kills/ability in Castle: " .. tostring(obj.text or kind):sub(1, 42) }
+			end
+
+			return { actionable = false, reason = "Unsupported objective (" .. kind .. ")" }
+		end
+
+		local function inLobbyNow()
+			local npcs = workspace:FindFirstChild("NPCs")
+			return npcs ~= nil and (npcs:FindFirstChild("FishermanNPC") ~= nil or npcs:FindFirstChild("FishingGuideNPC") ~= nil)
+		end
+
+		local function waitQuestBattleEnd(activeFn, seqBefore, maxSec)
+			local t0 = os.clock()
+			while activeFn() and BattleSeq == seqBefore and not (Window and Window._inMainBattle) and not InBattle and (os.clock() - t0) < 3.0 do
+				task.wait(0.1)
+			end
+			if BattleSeq == seqBefore and not InBattle and not (Window and Window._inMainBattle) then
+				return false
+			end
+			while activeFn() and (InBattle or (Window and Window._inMainBattle) or BattleSeq == seqBefore) and (os.clock() - t0) < (maxSec or 55) do
+				if not InBattle and not (Window and Window._inMainBattle) and LastBattleResult ~= nil then break end
+				task.wait(0.2)
+			end
+			task.wait(0.3)
+			return true
+		end
+
+		local curQuestWorld = nil
+		local npcCycleCursor = 0
+		local function executeQuestPlanStep(plan, partyOpt, activeFn, setStatus)
+			if not activeFn() or not Window._alive then return false end
+
+			if not plan.noPartyNeeded then
+				local okParty, partyDesc = applyPartyAndDeck(partyOpt, plan.deck, plan.sups, setStatus)
+				if not okParty then
+					setStatus("⏳ " .. tostring(partyDesc))
+					task.wait(0.8)
+					return false
+				end
+				setStatus("⚔ [" .. partyDesc .. "] " .. tostring(plan.desc or ""))
+			else
+				setStatus("⚡ " .. tostring(plan.desc or ""))
+			end
+
+			Window._questDisableSpeedPet = (plan.noSpeedPet == true)
+			local act = plan.action
+
+			if act == "route_pick" then
+				local v = SavedSelections.evoSubaruRoute
+				local key = (v == "Pride IF" and "pride") or (v == "Wrath IF" and "wrath") or (v == "Greed IF" and "greed") or (v == "Gluttony IF" and "gluttony") or "pride"
+				pcall(function() invokeRemote("SubaruRoute", "choose", key) end)
+				task.wait(0.8)
+				return true
+
+			elseif act == "echidna" then
+				pcall(function() fireRemote("EchidnaQuickTravel") end)
+				task.wait(1.2)
+				teleportNearNpc("Echidna", 2.5)
+				task.wait(0.4)
+				for _, d in ipairs(workspace:GetDescendants()) do
+					if d:IsA("ProximityPrompt") and d.Enabled then
+						local nm = (d.ObjectText .. " " .. d.ActionText .. " " .. (d.Parent and d.Parent.Name or "")):lower()
+						if nm:find("echidna") then
+							if fireproximityprompt then pcall(fireproximityprompt, d) end
+							break
+						end
+					end
+				end
+				task.wait(0.8)
+				return true
+
+			elseif act == "islands" then
+				if plan.isRoute or not inLobbyNow() then
+					fireRemote("TeleportToWorld", "lobby")
+					curQuestWorld = "lobby"
+					task.wait(1.8)
+				end
+				for _, isl in ipairs(plan.islands or {}) do
+					if not activeFn() then break end
+					setStatus("⛵ Visiting " .. tostring(isl) .. "...")
+					fireRemote("FishingIslandTeleport", isl)
+					task.wait(2.4)
+				end
+				return true
+
+			elseif act == "pickup" or act == "wind_spirit" then
+				if act == "wind_spirit" then
+					if not inLobbyNow() then
+						fireRemote("TeleportToWorld", "lobby")
+						curQuestWorld = "lobby"
+						task.wait(1.5)
+					end
+					fireRemote("FishingIslandTeleport", "abandoned_island")
+					task.wait(2.0)
+				end
+				local p = plan.pickup or findQuestPickups("wind_spirit")[1] or findQuestPickups(nil)[1]
+				if p and p.prompt and p.prompt.Enabled then
+					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+					if hrp then
+						local target = CFrame.new(p.pos + Vector3.new(0, 3, 0))
+						if Window._streamedCFrame then pcall(Window._streamedCFrame, hrp, target, 1.0, 40)
+						else pcall(function() hrp.CFrame = target end) end
+						task.wait(0.45)
+						if fireproximityprompt then pcall(fireproximityprompt, p.prompt) end
+						task.wait(0.7)
+					end
+				end
+				return true
+
+			elseif act == "cast" then
+				if not Flags.AutoFish and ToggleRefs.AutoFish then
+					pcall(function() ToggleRefs.AutoFish:UpdateState(true) end)
+				end
+				task.wait(2.5)
+				return true
+
+			elseif act == "dig" then
+				if not Flags.AutoDig and ToggleRefs.AutoDig then
+					pcall(function() ToggleRefs.AutoDig:UpdateState(true) end)
+				end
+				task.wait(2.5)
+				return true
+
+			elseif act == "dummy" then
+				if not inLobbyNow() then
+					fireRemote("TeleportToWorld", "lobby")
+					curQuestWorld = "lobby"
+					task.wait(1.6)
+				end
+				teleportNearNpc("Dummy", 1.5)
+				task.wait(0.2)
+				local seqBefore = BattleSeq
+				LastBattleResult = nil
+				fireRemote("StartBattleDummy", plan.dummyPayload)
+				waitQuestBattleEnd(activeFn, seqBefore, 45)
+				return true
+
+			elseif act == "npc" or act == "npc_cycle" then
+				if curQuestWorld ~= plan.worldId then
+					fireRemote("TeleportToWorld", plan.worldId)
+					curQuestWorld = plan.worldId
+					task.wait(1.5)
+				end
+				local npcId = plan.npcId
+				if act == "npc_cycle" and type(plan.npcs) == "table" and #plan.npcs > 0 then
+					npcCycleCursor = (npcCycleCursor % #plan.npcs) + 1
+					npcId = plan.npcs[npcCycleCursor]
+				end
+				teleportNearNpc(npcId, 2.2)
+				task.wait(0.15)
+				fireRemote("SetNPCDifficulty", npcId, plan.diff or "normal")
+				task.wait(0.1)
+				local seqBefore = BattleSeq
+				LastBattleResult = nil
+				fireRemote("StartNPCBattle", npcId)
+				waitQuestBattleEnd(activeFn, seqBefore, 55)
+				return true
+
+			elseif act == "raid" then
+				fireRemote("TeleportToWorld", plan.worldId)
+				curQuestWorld = plan.worldId
+				task.wait(1.6)
+				if not teleportNearNpc("raid_" .. plan.raidId, 3.0) then
+					teleportNearNpc(plan.raidId, 1.8)
+				end
+				task.wait(0.15)
+				fireRemote("SetRaidDifficulty", plan.diff or "nightmare", plan.raidId)
+				task.wait(0.15)
+				local seqBefore = BattleSeq
+				LastBattleResult = nil
+				fireRemote("StartRaidBattle", plan.raidId)
+				waitQuestBattleEnd(activeFn, seqBefore, 65)
+				raidCheckCache[plan.raidId] = nil
+				return true
+
+			elseif act == "portal" then
+				local pm = ReplicatedStorage:FindFirstChild("PortalMode")
+				local pmRemote = pm and pm:FindFirstChild("Remote")
+				if not (pmRemote and pmRemote:IsA("RemoteEvent")) then
+					task.wait(1.0)
+					return false
+				end
+				if curQuestWorld ~= plan.worldId then
+					fireRemote("TeleportToWorld", plan.worldId)
+					curQuestWorld = plan.worldId
+					task.wait(1.6)
+				end
+				fireRemote("UseItem", plan.portalItemId, 1)
+				task.wait(0.9)
+				local gates = workspace:FindFirstChild("PortalModeGates")
+				if gates then
+					for _, g in ipairs(gates:GetChildren()) do
+						if (g:IsA("Model") or g:IsA("BasePart")) and not g.Name:find("^Arena_") then
+							local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+							if hrp then
+								pcall(function() hrp.CFrame = g:GetPivot() * CFrame.new(0, 2, 0) end)
+								task.wait(0.25)
+							end
+							local pr = g:FindFirstChildWhichIsA("ProximityPrompt", true)
+							if pr and fireproximityprompt then pcall(fireproximityprompt, pr) end
+							break
+						end
+					end
+				end
+				pcall(function() pmRemote:FireServer({ op = "enter" }) end)
+				task.wait(0.35)
+				pcall(function() pmRemote:FireServer({ op = "auto", on = true }) end)
+				pcall(function() pmRemote:FireServer({ op = "start" }) end)
+				local tWait = os.clock()
+				while activeFn() and Window._alive and (os.clock() - tWait) < 25.0 do
+					if not InBattle and (os.clock() - tWait) > 6.0 then
+						local gLeft = 0
+						if gates then
+							for _, g in ipairs(gates:GetChildren()) do
+								if not g.Name:find("^Arena_") and g:GetAttribute("World") ~= nil then gLeft += 1 end
+							end
+						end
+						if gLeft == 0 then break end
+					end
+					task.wait(0.5)
+				end
+				return true
+
+			elseif act == "dungeon" then
+				if LocalPlayer:GetAttribute("InDungeon") ~= true then
+					fireRemote("DungeonAction", "SelectDungeon", { id = plan.dungeonId or "marine" })
+					task.wait(0.25)
+					fireRemote("DungeonAction", "ContinueRun", {})
+					task.wait(0.35)
+					if LocalPlayer:GetAttribute("InDungeon") ~= true then
+						fireRemote("DungeonAction", "StartRun", {})
+						task.wait(0.5)
+					end
+				end
+				fireRemote("DungeonAction", "ToggleAFK", { enabled = true })
+				local t0 = os.clock()
+				while activeFn() and Window._alive and (os.clock() - t0) < 8.0 do
+					task.wait(0.5)
+				end
+				if not activeFn() then
+					pcall(function() fireRemote("DungeonAction", "ToggleAFK", { enabled = false }) end)
+				end
+				return true
+
+			elseif act == "room" or act == "hardcore" then
+				local payload = (act == "hardcore")
+					and { tower = "hardcore", milestone = 1 }
+					or { milestone = tonumber(plan.room) or 1000 }
+				local slot = pickFreeBattleSlot(1) or 1
+				payload.slot = slot
+				fireRemote("StartBattle", "infinite_room", payload)
+				local t0 = os.clock()
+				while activeFn() and Window._alive and not isBattleSlotOccupied(slot) and (os.clock() - t0) < 3.5 do
+					task.wait(0.15)
+				end
+				if not isBattleSlotOccupied(slot) and act == "hardcore" then
+					fireRemote("OpenHardcoreTower")
+					task.wait(0.2)
+					teleportNearNpc("HardcoreTower", 1.2)
+					task.wait(0.2)
+					fireRemote("StartBattle", "infinite_room", payload)
+				end
+				local tRun = os.clock()
+				while activeFn() and Window._alive and isBattleSlotOccupied(slot) and (os.clock() - tRun) < 25.0 do
+					task.wait(0.4)
+				end
+				return true
+
+			elseif act == "tower" then
+				if not Window._inTowerBattle then
+					fireRemote("StartBattle", "tower", { hard = false })
+				end
+				local t0 = os.clock()
+				while activeFn() and Window._alive and (os.clock() - t0) < 7.0 do
+					task.wait(0.4)
+				end
+				return true
+			end
+
+			task.wait(1.0)
+			return false
+		end
+
+		Window._questEngine = {
+			EvoQuestData = (okEQD and type(EvoQuestData) == "table") and EvoQuestData or nil,
+			TrialQuestData = (okTQD and type(TrialQuestData) == "table") and TrialQuestData or nil,
+			buildDeckForObjective = buildDeckForObjective,
+			applyPartyAndDeck = applyPartyAndDeck,
+			restoreMainPartyIfNeeded = restoreMainPartyIfNeeded,
+			planQuestObjective = planQuestObjective,
+			executeQuestPlanStep = executeQuestPlanStep,
+			findQuestPickups = findQuestPickups,
+		}
+	end)()
+end
+
 -- ==================== Trials (Pet Slot 2) ====================
 do
 	(function()
 		local TrialSec = QuestsTab:Section({ Side = "Left" })
 		TrialSec:Header({ Name = "Trials (Pet Slot 2)" })
+		local QE = Window._questEngine
 		local trialState = nil
 		local trialConfirmId = nil
+		local MAIN_PARTY_OPTS = { "Party 1", "Party 2", "Party 3", "Party 4" }
+		local QUEST_PARTY_OPTS = { "Keep Current", "Party 1", "Party 2", "Party 3", "Party 4" }
+
+		if type(SavedSelections.mainParty) ~= "string" or not table.find(MAIN_PARTY_OPTS, SavedSelections.mainParty) then
+			SavedSelections.mainParty = "Party 1"
+		end
+		if type(SavedSelections.trialParty) ~= "string" or not table.find(QUEST_PARTY_OPTS, SavedSelections.trialParty) then
+			SavedSelections.trialParty = "Party 2"
+		end
 
 		local function compactNum(n)
 			n = tonumber(n) or 0
@@ -7875,7 +9855,30 @@ do
 		end
 
 		local TrialStatusLbl = TrialSec:Label({ Text = "Trials: waiting for sync..." })
+		local TrialSolverLbl = TrialSec:Label({ Text = "Auto Solver: OFF" })
 		local TrialDetailLbl = TrialSec:Label({ Text = "" })
+
+		TrialSec:Dropdown({
+			Name = "Main Farming Party (Restore)",
+			Options = MAIN_PARTY_OPTS,
+			Default = table.find(MAIN_PARTY_OPTS, SavedSelections.mainParty) or 1,
+			Required = true,
+			Callback = function(v)
+				SavedSelections.mainParty = v
+				saveConfig()
+			end,
+		})
+
+		TrialSec:Dropdown({
+			Name = "Trials Quest Party",
+			Options = QUEST_PARTY_OPTS,
+			Default = table.find(QUEST_PARTY_OPTS, SavedSelections.trialParty) or 3,
+			Required = true,
+			Callback = function(v)
+				SavedSelections.trialParty = v
+				saveConfig()
+			end,
+		})
 
 		local function grabTrialStateFromGame()
 			local ts = getRemote("TrialSync")
@@ -7895,6 +9898,31 @@ do
 				end
 			end
 			return nil
+		end
+
+		local function getTrialSchema(lineId)
+			local TQD = QE and QE.TrialQuestData
+			if not (TQD and type(TQD.ByBattleId) == "table") then return nil end
+			return TQD.ByBattleId["trial_" .. tostring(lineId)] or TQD.ByBattleId[tostring(lineId)]
+		end
+
+		local function matchTrialObjSchema(lineId, partIndex, isDaily, objIdx, objText)
+			local schema = getTrialSchema(lineId)
+			if not schema then return nil end
+			local list = nil
+			if isDaily then
+				list = schema.daily
+			elseif type(schema.parts) == "table" and schema.parts[tonumber(partIndex) or 1] then
+				list = schema.parts[tonumber(partIndex) or 1].objectives
+			end
+			if type(list) ~= "table" then return nil end
+			if list[objIdx] and (not objText or list[objIdx].text == objText) then
+				return list[objIdx]
+			end
+			for _, cand in ipairs(list) do
+				if type(cand) == "table" and cand.text == objText then return cand end
+			end
+			return list[objIdx]
 		end
 
 		local renderTrial
@@ -7928,7 +9956,7 @@ do
 					end
 				end
 			end
-			local summary = string.format("Trials: %s | Clears: %d/3 | Keys: %d | Auto: %s", unlocked and "Unlocked ✓" or "Locked", clears, keys, Flags.AutoTrials and "ON" or "OFF")
+			local summary = string.format("Trials: %s | Clears: %d/3 | Keys: %d | Party: %s", unlocked and "Unlocked ✓" or "Locked", clears, keys, tostring(SavedSelections.trialParty))
 			if clears >= 3 then
 				summary = summary .. "\n✓ 3 clears complete! Pet Slot +1 & rz_echidna unlocked"
 			else
@@ -7947,45 +9975,42 @@ do
 			local partTxt
 			if goal.final then
 				partTxt = "Final Boss"
-				if keys > 0 then partTxt = partTxt .. " — READY (Auto fights with 1 Trial Key)"
-				else partTxt = partTxt .. " — needs 1 Trial Key (manual/claim daily)" end
+				if keys > 0 then partTxt = partTxt .. " — READY (1 Key)"
+				else partTxt = partTxt .. " — needs 1 Trial Key (Daily)" end
 			else
 				partTxt = string.format("%s (Part %s/4)", tostring(goal.partName or "Part"), tostring(goal.partIndex or 1))
-				if goal.ready == true then partTxt = partTxt .. " — READY (Auto claim)" end
+				if goal.ready == true then partTxt = partTxt .. " — READY ✓" end
 			end
 			local dailyTxt = ""
 			if type(goal.daily) == "table" then
 				if goal.daily.claimed == true then dailyTxt = " | Daily: claimed ✓"
-				elseif goal.daily.ready == true then dailyTxt = " | Daily: READY (Auto claim)"
-				else dailyTxt = " | Daily: in progress" end
+				elseif goal.daily.ready == true then dailyTxt = " | Daily: READY ✓"
+				else dailyTxt = " | Daily: active" end
 			end
 			TrialStatusLbl:UpdateName(summary .. "\nGoal: " .. tostring(goal.name or goal.id) .. " — " .. partTxt .. dailyTxt, Color3.fromRGB(190, 220, 255))
-			local details, manual = {}, {}
+			local details = {}
 			for i, o in ipairs(goal.objectives or {}) do
 				if type(o) == "table" then
 					local p, c = tonumber(o.progress) or 0, tonumber(o.count) or 0
 					local txt = tostring(o.text or ("Objective " .. i))
 					table.insert(details, string.format("%s %s (%s/%s)", o.done == true and "✓" or "•", txt, compactNum(p), compactNum(c)))
-					if o.done ~= true then table.insert(manual, "• " .. txt) end
 				end
 			end
-			if #manual > 0 then
-				table.insert(details, "Manual needed (" .. tostring(#manual) .. "):")
-				for i = 1, math.min(#manual, 4) do table.insert(details, manual[i]) end
-			elseif goal.final and keys <= 0 then
-				table.insert(details, "Manual needed: get 1 Trial Key (claim daily Trial quests or clear previous trial parts).")
-			elseif goal.ready == true or goal.final == true then
-				table.insert(details, "Auto Trials will handle the next action when ON.")
-			end
-			if trialConfirmId ~= nil then
-				table.insert(details, "Confirmation pending — Auto Trials confirms it when ON.")
+			if type(goal.daily) == "table" and goal.daily.claimed ~= true and type(goal.daily.objectives) == "table" then
+				table.insert(details, "— Daily Key Objectives —")
+				for i, o in ipairs(goal.daily.objectives) do
+					if type(o) == "table" then
+						local p, c = tonumber(o.progress) or 0, tonumber(o.count) or 0
+						table.insert(details, string.format("%s [Daily] %s (%s/%s)", o.done == true and "✓" or "•", tostring(o.text or i), compactNum(p), compactNum(c)))
+					end
+				end
 			end
 			TrialDetailLbl:UpdateName(table.concat(details, "\n"), Color3.fromRGB(220, 238, 255))
 		end
 
 		local lastTrialRequestAt = 0
 		local function requestTrials(force)
-			if not force and (os.clock() - lastTrialRequestAt) < 10.0 then return end
+			if not force and (os.clock() - lastTrialRequestAt) < 8.0 then return end
 			lastTrialRequestAt = os.clock()
 			fireRemote("TrialAction", "request")
 		end
@@ -8005,128 +10030,233 @@ do
 			end))
 		end
 
+		local function processTrialClaimsAndFinal(st, allowFightFinal, statusSetter)
+			if type(st) ~= "table" then return false end
+			if trialConfirmId ~= nil then
+				local cid = trialConfirmId
+				trialConfirmId = nil
+				statusSetter("Confirming Trial Boss...", Color3.fromRGB(125, 211, 252))
+				fireRemote("TrialAction", "confirm", cid)
+				task.wait(0.55)
+				requestTrials(true)
+				return true
+			end
+			if st.chest then
+				statusSetter("Opening Trial Chest...", Color3.fromRGB(74, 222, 128))
+				fireRemote("TrialAction", "openChest")
+				task.wait(0.55)
+				requestTrials(true)
+				return true
+			end
+			for _, line in ipairs(st.lines or {}) do
+				if type(line) == "table" and not line.completed and not line.final and line.ready == true then
+					statusSetter("Claiming " .. tostring(line.name) .. " Part...", Color3.fromRGB(74, 222, 128))
+					fireRemote("TrialAction", "claim", line.id)
+					task.wait(0.45)
+					requestTrials(true)
+					return true
+				end
+			end
+			for _, line in ipairs(st.lines or {}) do
+				local dl = type(line) == "table" and line.daily or nil
+				if type(dl) == "table" and dl.ready == true and dl.claimed ~= true and dl.blocked ~= true then
+					statusSetter("Claiming Daily Trial Key (" .. tostring(line.name) .. ")...", Color3.fromRGB(74, 222, 128))
+					fireRemote("TrialAction", "claimDaily", line.id)
+					task.wait(0.45)
+					requestTrials(true)
+					return true
+				end
+			end
+			if allowFightFinal then
+				local pending = LocalPlayer:GetAttribute("TrialPending")
+				if pending ~= nil and pending ~= false and pending ~= "" then
+					if not InBattle and not Window._inMainBattle then
+						statusSetter("Engaging Final Trial Boss...", Color3.fromRGB(125, 211, 252))
+						fireRemote("TrialAction", "engage")
+						task.wait(0.8)
+						return true
+					end
+				elseif (tonumber(st.keys) or 0) > 0 then
+					for _, line in ipairs(st.lines or {}) do
+						if type(line) == "table" and not line.completed and line.final == true then
+							-- Auto-build required Final Trial team onto Trials Quest Party before fighting!
+							local schema = getTrialSchema(line.id)
+							if QE and schema and type(schema.final) == "table" then
+								local fDeck, fSups, fErr = QE.buildDeckForObjective({ kind = "boss", team = schema.final.team })
+								if not fDeck then
+									statusSetter("⚠ Final Boss: " .. tostring(fErr), Color3.fromRGB(248, 113, 113))
+									return false
+								end
+								local okP, pMsg = QE.applyPartyAndDeck(SavedSelections.trialParty, fDeck, fSups, function(m)
+									statusSetter(m, Color3.fromRGB(125, 211, 252))
+								end)
+								if not okP then
+									statusSetter("⏳ " .. tostring(pMsg), Color3.fromRGB(251, 191, 36))
+									return false
+								end
+							end
+							statusSetter("Starting Final Boss: " .. tostring(line.name) .. "...", Color3.fromRGB(125, 211, 252))
+							fireRemote("TrialAction", "fight", line.id)
+							task.wait(0.8)
+							requestTrials(true)
+							return true
+						end
+					end
+				end
+			end
+			return false
+		end
+
+		local autoTrialTok = 0
 		ToggleRefs.AutoTrials = TrialSec:Toggle({
-			Name = "Auto Trials",
+			Name = "Auto Trials (Claim & Final Boss)",
 			Default = Flags.AutoTrials == true,
 			Callback = function(on)
 				Flags.AutoTrials = on
 				saveConfig()
+				autoTrialTok += 1
+				local myTok = autoTrialTok
 				renderTrial()
 				if not on then return end
 				task.spawn(function()
 					requestTrials(true)
-					task.wait(0.45)
-					if not Flags.AutoTrials then renderTrial(); return end
-					local lastActionKey, lastActionAt = nil, 0
-					local pendingAt, lastConfirmAt = 0, 0
-					while Flags.AutoTrials and Window._alive do
-						if not Flags.AutoTrials then break end
+					task.wait(0.4)
+					while Flags.AutoTrials and autoTrialTok == myTok and Window._alive do
 						requestTrials(false)
-						local gs = grabTrialStateFromGame()
-						if gs and gs ~= trialState then trialState = gs end
+						trialState = grabTrialStateFromGame() or trialState
+						if type(trialState) == "table" then
+							processTrialClaimsAndFinal(trialState, true, function(msg, col)
+								TrialStatusLbl:UpdateName("Trials: " .. msg, col or Color3.fromRGB(125, 211, 252))
+							end)
+						end
+						renderTrial()
+						task.wait(0.85)
+					end
+				end)
+			end,
+		})
+
+		local solveTrialTok = 0
+		ToggleRefs.AutoSolveTrials = TrialSec:Toggle({
+			Name = "Auto Do Trial Objectives (Full Auto)",
+			Default = Flags.AutoSolveTrials == true,
+			Callback = function(on)
+				Flags.AutoSolveTrials = on
+				saveConfig()
+				solveTrialTok += 1
+				local myTok = solveTrialTok
+				if not on then
+					Window._trialSolverDemanding = false
+					TrialSolverLbl:UpdateName("Auto Solver: OFF", Color3.fromRGB(190, 220, 255))
+					if QE then task.spawn(QE.restoreMainPartyIfNeeded) end
+					return
+				end
+				task.spawn(function()
+					requestTrials(true)
+					task.wait(0.4)
+					while Flags.AutoSolveTrials and solveTrialTok == myTok and Window._alive do
+						requestTrials(false)
+						trialState = grabTrialStateFromGame() or trialState
 						local st = trialState
-						if type(st) == "table" then
-							local busyBattle = InBattle or Window._inMainBattle or Window._inTowerBattle
-							local acted = false
-							if trialConfirmId ~= nil and Flags.AutoTrials then
-								if (os.clock() - lastConfirmAt) > 1.5 then
-									local cid = trialConfirmId
-									trialConfirmId = nil
-									lastConfirmAt = os.clock()
-									if Flags.AutoTrials then
-										TrialStatusLbl:UpdateName("Trials: Confirming...", Color3.fromRGB(125, 211, 252))
-										fireRemote("TrialAction", "confirm", cid)
-									end
-									acted = true
-									task.wait(0.55)
-									if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
-								end
-							end
-							if not acted and Flags.AutoTrials and st.chest then
-								if Flags.AutoTrials then
-									TrialStatusLbl:UpdateName("Trials: Opening trial chest...", Color3.fromRGB(125, 211, 252))
-									fireRemote("TrialAction", "openChest")
-								end
-								acted = true
-								task.wait(0.55)
-								if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
-							end
-							if not acted and Flags.AutoTrials then
+						if type(st) ~= "table" or not QE then
+							Window._trialSolverDemanding = false
+							TrialSolverLbl:UpdateName("Auto Solver: Waiting for TrialSync...", Color3.fromRGB(190, 220, 255))
+							task.wait(1.0)
+						else
+							-- 1. Handle claims, chests, confirmations, and ready Final Bosses first!
+							local claimedOrBoss = processTrialClaimsAndFinal(st, true, function(msg, col)
+								TrialSolverLbl:UpdateName("Solver: " .. msg, col or Color3.fromRGB(125, 211, 252))
+							end)
+							if not claimedOrBoss then
+								-- 2. Scan active Trial lines (Part objectives + Daily Key objectives) for the first actionable task!
+								local chosenPlan = nil
+								local chosenTitle = nil
+								local waitReasons = {}
+
 								for _, line in ipairs(st.lines or {}) do
-									if not Flags.AutoTrials then break end
-									if type(line) == "table" and not line.completed and not line.final and line.ready == true then
-										local key = "claim|" .. tostring(line.id) .. "|" .. tostring(line.partIndex)
-										if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.0 then
-											lastActionKey, lastActionAt = key, os.clock()
-											TrialStatusLbl:UpdateName("Trials: Claiming " .. tostring(line.name) .. " part...", Color3.fromRGB(125, 211, 252))
-											if Flags.AutoTrials then fireRemote("TrialAction", "claim", line.id) end
-											acted = true
-											task.wait(0.45)
-											if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
-										end
-										break
-									end
-								end
-							end
-							if not acted and Flags.AutoTrials then
-								for _, line in ipairs(st.lines or {}) do
-									if not Flags.AutoTrials then break end
-									local dl = type(line) == "table" and line.daily or nil
-									if type(dl) == "table" and dl.ready == true and dl.claimed ~= true and dl.blocked ~= true then
-										local key = "daily|" .. tostring(line.id)
-										if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.0 then
-											lastActionKey, lastActionAt = key, os.clock()
-											TrialStatusLbl:UpdateName("Trials: Claiming daily key (" .. tostring(line.name) .. ")...", Color3.fromRGB(125, 211, 252))
-											if Flags.AutoTrials then fireRemote("TrialAction", "claimDaily", line.id) end
-											acted = true
-											task.wait(0.45)
-											if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
-										end
-										break
-									end
-								end
-							end
-							if not acted and Flags.AutoTrials then
-								if busyBattle then
-									TrialStatusLbl:UpdateName("Trials: waiting for current battle to finish...", Color3.fromRGB(253, 186, 116))
-									task.wait(0.8)
-								else
-									local pending = LocalPlayer:GetAttribute("TrialPending")
-									if pending ~= nil and pending ~= false and pending ~= "" then
-										if (os.clock() - pendingAt) > 0.6 then
-											TrialStatusLbl:UpdateName("Trials: Engaging trial boss...", Color3.fromRGB(125, 211, 252))
-											if Flags.AutoTrials then fireRemote("TrialAction", "engage") end
-											pendingAt = os.clock()
-											acted = true
-											task.wait(0.7)
-											if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
-										end
-									elseif (tonumber(st.keys) or 0) > 0 then
-										for _, line in ipairs(st.lines or {}) do
-											if not Flags.AutoTrials then break end
-											if type(line) == "table" and not line.completed and line.final == true then
-												local key = "fight|" .. tostring(line.id)
-												if key ~= lastActionKey or (os.clock() - lastActionAt) > 2.5 then
-													lastActionKey, lastActionAt = key, os.clock()
-													TrialStatusLbl:UpdateName("Trials: Starting " .. tostring(line.name) .. " boss...", Color3.fromRGB(125, 211, 252))
-													if Flags.AutoTrials then fireRemote("TrialAction", "fight", line.id) end
-													pendingAt = os.clock()
-													acted = true
-													task.wait(0.8)
-													if Flags.AutoTrials then requestTrials(false); task.wait(0.2) end
+									if type(line) == "table" and not line.completed then
+										-- Check Part objectives if not yet at Final Boss
+										if not line.final and type(line.objectives) == "table" then
+											for idx, o in ipairs(line.objectives) do
+												if type(o) == "table" and o.done ~= true then
+													local schemaObj = matchTrialObjSchema(line.id, line.partIndex, false, idx, o.text)
+													if schemaObj then
+														local plan = QE.planQuestObjective(schemaObj)
+														if plan.actionable then
+															chosenPlan = plan
+															chosenTitle = tostring(line.name or line.id) .. " • " .. tostring(o.text or "")
+															break
+														elseif plan.reason then
+															table.insert(waitReasons, tostring(line.id) .. ": " .. tostring(plan.reason))
+														end
+													end
 												end
-												break
 											end
 										end
+										if chosenPlan then break end
+
+										-- Also check Daily Trial Key objectives (especially needed when at Final Boss with 0 keys, or for extra keys!)
+										local dl = line.daily
+										if type(dl) == "table" and dl.claimed ~= true and dl.ready ~= true and dl.blocked ~= true and type(dl.objectives) == "table" then
+											for idx, o in ipairs(dl.objectives) do
+												if type(o) == "table" and o.done ~= true then
+													local schemaObj = matchTrialObjSchema(line.id, line.partIndex, true, idx, o.text)
+													if schemaObj then
+														local plan = QE.planQuestObjective(schemaObj)
+														if plan.actionable then
+															chosenPlan = plan
+															chosenTitle = tostring(line.name or line.id) .. " [Daily] • " .. tostring(o.text or "")
+															break
+														elseif plan.reason then
+															table.insert(waitReasons, tostring(line.id) .. " daily: " .. tostring(plan.reason))
+														end
+													end
+												end
+											end
+										end
+										if chosenPlan then break end
+									end
+								end
+
+								if not chosenPlan then
+									Window._trialSolverDemanding = false
+									QE.restoreMainPartyIfNeeded()
+									local why = (#waitReasons > 0 and waitReasons[1]) or "All doable objectives done / waiting"
+									TrialSolverLbl:UpdateName("⏸ Standby: " .. why, Color3.fromRGB(253, 186, 116))
+									task.wait(2.0)
+								else
+									Window._trialSolverDemanding = true
+									local blocker = getHigherPriorityBlocker("Auto Trials Solver")
+									if blocker then
+										TrialSolverLbl:UpdateName("⏸ Paused for " .. tostring(blocker), Color3.fromRGB(253, 186, 116))
+										if blocker ~= "Auto Evo Solver" then
+											Window._trialSolverDemanding = false
+											QE.restoreMainPartyIfNeeded()
+										end
+										task.wait(1.2)
+									else
+										QE.executeQuestPlanStep(
+											chosenPlan,
+											SavedSelections.trialParty,
+											function()
+												return Flags.AutoSolveTrials and solveTrialTok == myTok and not getHigherPriorityBlocker("Auto Trials Solver")
+											end,
+											function(msg)
+												TrialSolverLbl:UpdateName(msg .. "\n→ " .. tostring(chosenTitle):sub(1, 64), Color3.fromRGB(74, 222, 128))
+											end
+										)
+										requestTrials(true)
 									end
 								end
 							end
+							renderTrial()
 						end
-
-						if Flags.AutoTrials then renderTrial() end
-						task.wait(0.75)
+						task.wait(0.45)
 					end
-					if not Flags.AutoTrials then renderTrial() end
+					if solveTrialTok == myTok then
+						Window._trialSolverDemanding = false
+						if QE then QE.restoreMainPartyIfNeeded() end
+					end
 				end)
 			end,
 		})
@@ -8148,7 +10278,14 @@ do
 	(function()
 		local EvoSec = QuestsTab:Section({ Side = "Right" })
 		EvoSec:Header({ Name = "Evo Quests (Bodrik)" })
+		local QE = Window._questEngine
+		local QUEST_PARTY_OPTS = { "Keep Current", "Party 1", "Party 2", "Party 3", "Party 4" }
+		if type(SavedSelections.evoParty) ~= "string" or not table.find(QUEST_PARTY_OPTS, SavedSelections.evoParty) then
+			SavedSelections.evoParty = "Party 4"
+		end
+
 		local EvoStatusLbl = EvoSec:Label({ Text = "Evo: waiting for sync..." })
+		local EvoSolverLbl = EvoSec:Label({ Text = "Auto Solver: OFF" })
 		local EvoProgressLbl = EvoSec:Label({ Text = "" })
 		local EvoManualLbl = EvoSec:Label({ Text = "" })
 		local EvoRoutesLbl = EvoSec:Label({ Text = "Subaru Routes: checking..." })
@@ -8159,6 +10296,17 @@ do
 		local routeInfo = nil
 		local lastEvoRequestAt = 0
 
+		EvoSec:Dropdown({
+			Name = "Evo Quest Party",
+			Options = QUEST_PARTY_OPTS,
+			Default = table.find(QUEST_PARTY_OPTS, SavedSelections.evoParty) or 5,
+			Required = true,
+			Callback = function(v)
+				SavedSelections.evoParty = v
+				saveConfig()
+			end,
+		})
+
 		local function compactNum(n)
 			n = tonumber(n) or 0
 			if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
@@ -8167,19 +10315,61 @@ do
 		end
 
 		local kindByText = {}
-		local okEQD, EvoQuestData = pcall(function() return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("EvoQuestData")) end)
-		if okEQD and type(EvoQuestData) == "table" and type(EvoQuestData.Lines) == "table" then
+		local objByText = {}
+		local EvoQuestData = QE and QE.EvoQuestData
+		if type(EvoQuestData) == "table" and type(EvoQuestData.Lines) == "table" then
 			for _, line in pairs(EvoQuestData.Lines) do
 				if type(line) == "table" and type(line.steps) == "table" then
 					for _, step in ipairs(line.steps) do
 						if type(step) == "table" and type(step.objectives) == "table" then
 							for _, obj in ipairs(step.objectives) do
-								if type(obj) == "table" and type(obj.text) == "string" and obj.kind then kindByText[obj.text] = obj.kind end
+								if type(obj) == "table" and type(obj.text) == "string" then
+									if obj.kind then kindByText[obj.text] = obj.kind end
+									objByText[obj.text] = obj
+								end
 							end
 						end
 					end
 				end
 			end
+		end
+
+		local function resolveActiveEvoLineId(act)
+			local attr = LocalPlayer:GetAttribute("EvoActive")
+			if type(attr) == "string" and attr ~= "" and EvoQuestData and EvoQuestData.Lines and EvoQuestData.Lines[attr] then
+				return attr
+			end
+			if type(act) == "table" then
+				for _, k in ipairs({ act.id, act.line }) do
+					if type(k) == "string" and EvoQuestData and EvoQuestData.Lines and EvoQuestData.Lines[k] then
+						return k
+					end
+				end
+				if EvoQuestData and type(EvoQuestData.Lines) == "table" then
+					for lid, line in pairs(EvoQuestData.Lines) do
+						if line.name == act.name then return lid end
+					end
+				end
+			end
+			return type(attr) == "string" and attr or nil
+		end
+
+		local function matchEvoObjSchema(act, objIdx, objText)
+			if EvoQuestData and type(EvoQuestData.Lines) == "table" then
+				local lid = resolveActiveEvoLineId(act)
+				local line = lid and EvoQuestData.Lines[lid]
+				local stepIdx = tonumber(act and act.stepIndex) or 1
+				local step = line and type(line.steps) == "table" and line.steps[stepIdx]
+				if step and type(step.objectives) == "table" then
+					if step.objectives[objIdx] and (not objText or step.objectives[objIdx].text == objText) then
+						return step.objectives[objIdx]
+					end
+					for _, cand in ipairs(step.objectives) do
+						if cand.text == objText then return cand end
+					end
+				end
+			end
+			return objText and objByText[objText] or nil
 		end
 
 		local function grabEvoStateFromGame()
@@ -8226,40 +10416,40 @@ do
 			local st = evoState
 			local act = (type(st) == "table") and st.active or nil
 			if type(act) == "table" then
-				local lineId = LocalPlayer:GetAttribute("EvoActive")
-				if type(lineId) ~= "string" or lineId == "" then lineId = tostring(act.id or act.line or act.name or "?") end
+				local lineId = resolveActiveEvoLineId(act) or tostring(act.id or act.line or act.name or "?")
 				local step = tonumber(act.stepIndex) or 0
 				local total = tonumber(act.steps) or 0
 				local readyTag = act.ready == true and "  |  READY ✓" or ""
-				EvoStatusLbl:UpdateName(string.format("Evo: %s - Step %s/%s: %s%s", tostring(lineId), tostring(step), tostring(total), tostring(act.stepName or "?"), readyTag), Color3.fromRGB(125, 211, 252))
-				local olines, manual = {}, {}
+				EvoStatusLbl:UpdateName(string.format("Evo: %s - Step %s/%s: %s%s (Party: %s)", tostring(lineId), tostring(step), tostring(total), tostring(act.stepName or "?"), readyTag, tostring(SavedSelections.evoParty)), Color3.fromRGB(125, 211, 252))
+				local olines, notes = {}, {}
 				for i, o in ipairs(act.objectives or {}) do
 					if type(o) == "table" then
 						local p, c = tonumber(o.progress) or 0, tonumber(o.count) or 0
 						local txt = tostring(o.text or ("Objective " .. i))
 						table.insert(olines, string.format("%s %s  (%s/%s)", o.done == true and "✓" or "•", txt, compactNum(p), compactNum(c)))
-						if o.done ~= true then
-							local kind = kindByText[txt]
-							local low = string.lower(txt)
-							if kind == "item" and (string.find(low, "six eyes", 1, true) or string.find(low, "reid", 1, true) or string.find(low, "wind spirit", 1, true)) then
-								table.insert(manual, "[Auto Pickup] " .. string.sub(txt, 1, 74))
-							else
-								local tag = kind and ("[" .. kind .. "] ") or ""
-								table.insert(manual, tag .. string.sub(txt, 1, 78))
+						if o.done ~= true and QE then
+							local sch = matchEvoObjSchema(act, i, txt)
+							if sch then
+								local pl = QE.planQuestObjective(sch)
+								if pl.actionable then
+									table.insert(notes, "✓ [Auto] " .. tostring(pl.desc or txt):sub(1, 70))
+								else
+									table.insert(notes, "⚠ " .. tostring(pl.reason or txt):sub(1, 70))
+								end
 							end
 						end
 					end
 				end
 				if #olines == 0 then olines = { "• No objectives listed." } end
 				EvoProgressLbl:UpdateName(table.concat(olines, "\n"), Color3.fromRGB(220, 238, 255))
-				if #manual > 0 then
-					EvoManualLbl:UpdateName("Manual needed:\n" .. table.concat(manual, "\n"), Color3.fromRGB(253, 186, 116))
+				if #notes > 0 then
+					EvoManualLbl:UpdateName(table.concat(notes, "\n"), Color3.fromRGB(190, 225, 255))
 				else
 					EvoManualLbl:UpdateName("All objectives done ✓", Color3.fromRGB(74, 222, 128))
 				end
 				EvoRoutesLbl:UpdateName(evoRouteLine(), Color3.fromRGB(190, 220, 255))
 			else
-				EvoStatusLbl:UpdateName("Evo: No active quest", Color3.fromRGB(190, 220, 255))
+				EvoStatusLbl:UpdateName("Evo: No active quest (Party: " .. tostring(SavedSelections.evoParty) .. ")", Color3.fromRGB(190, 220, 255))
 				local info = {}
 				if type(st) == "table" and type(st.lines) == "table" then
 					for _, l in ipairs(st.lines) do
@@ -8274,13 +10464,13 @@ do
 					end
 				end
 				EvoProgressLbl:UpdateName(#info > 0 and table.concat(info, "\n") or "No scrolls owned. Scrolls drop from portal bosses (10%, 20% Nightmare).", Color3.fromRGB(220, 238, 255))
-				EvoManualLbl:UpdateName("Manual: use an Evo Scroll in Inventory to start a questline.", Color3.fromRGB(253, 186, 116))
+				EvoManualLbl:UpdateName("Use an Evo Scroll in Inventory to start a questline.", Color3.fromRGB(253, 186, 116))
 				EvoRoutesLbl:UpdateName(evoRouteLine(), Color3.fromRGB(190, 220, 255))
 			end
 		end
 
 		local function requestEvo(force)
-			if not force and (os.clock() - lastEvoRequestAt) < 8.0 then return end
+			if not force and (os.clock() - lastEvoRequestAt) < 7.0 then return end
 			lastEvoRequestAt = os.clock()
 			fireRemote("EvoQuestAction", "request")
 		end
@@ -8295,12 +10485,15 @@ do
 			end))
 		end
 
+		local autoEvoTok = 0
 		ToggleRefs.AutoEvoQuests = EvoSec:Toggle({
-			Name = "Auto Evo Quests",
+			Name = "Auto Evo Quests (Auto Claim)",
 			Default = Flags.AutoEvoQuests == true,
 			Callback = function(on)
 				Flags.AutoEvoQuests = on
 				saveConfig()
+				autoEvoTok += 1
+				local myTok = autoEvoTok
 				if not on then
 					renderEvo()
 					return
@@ -8308,62 +10501,131 @@ do
 				task.spawn(function()
 					requestEvo(true)
 					task.wait(0.35)
-					if not Flags.AutoEvoQuests then renderEvo(); return end
 					evoState = grabEvoStateFromGame() or evoState
 					renderEvo()
 					local claimedKey, lastClaimAt = nil, 0
-					while Flags.AutoEvoQuests and Window._alive do
+					while Flags.AutoEvoQuests and autoEvoTok == myTok and Window._alive do
 						requestEvo(false)
 						local gs = grabEvoStateFromGame()
 						if gs then evoState = gs end
 						local act = type(evoState) == "table" and evoState.active or nil
 						if type(act) == "table" and act.ready == true then
 							local key = tostring(act.name or "") .. "|" .. tostring(act.stepIndex or "") .. "|" .. tostring(act.stepName or "")
-							if Flags.AutoEvoQuests and (claimedKey ~= key or (os.clock() - lastClaimAt) > 2.0) then
-								EvoStatusLbl:UpdateName("Evo: Claiming step...", Color3.fromRGB(125, 211, 252))
+							if claimedKey ~= key or (os.clock() - lastClaimAt) > 2.0 then
+								EvoStatusLbl:UpdateName("Evo: Claiming step...", Color3.fromRGB(74, 222, 128))
 								fireRemote("EvoQuestAction", "claim")
 								claimedKey, lastClaimAt = key, os.clock()
 								task.wait(0.45)
-								if Flags.AutoEvoQuests then
-									requestEvo(false)
-									task.wait(0.2)
-									if not Flags.AutoEvoQuests then renderEvo(); return end
-									evoState = grabEvoStateFromGame() or evoState
-								end
+								requestEvo(true)
+								task.wait(0.2)
+								evoState = grabEvoStateFromGame() or evoState
 							end
 						else
 							claimedKey = nil
 						end
-						if Flags.AutoEvoQuests then renderEvo() end
-						task.wait(0.6)
+						renderEvo()
+						task.wait(0.7)
 					end
-					if not Flags.AutoEvoQuests then renderEvo() end
 				end)
 			end,
 		})
 
-		local function findPickupPrompts()
-			local out = {}
-			for _, folderName in ipairs({ "EvoPickupSpots", "SixEyesSpots" }) do
-				local folder = workspace:FindFirstChild(folderName)
-				if folder then
-					for _, child in ipairs(folder:GetChildren()) do
-						local prompt = child:FindFirstChildWhichIsA("ProximityPrompt", true)
-						if prompt and prompt.Enabled then
-							local base = prompt.Parent or child
-							local pos = nil
-							if base:IsA("BasePart") then pos = base.Position
-							elseif base:IsA("Model") then pos = base:GetPivot().Position
-							elseif child:IsA("BasePart") then pos = child.Position
-							elseif child:IsA("Model") then pos = child:GetPivot().Position
-							end
-							if pos then table.insert(out, { name = child.Name, prompt = prompt, pos = pos }) end
-						end
-					end
+		local solveEvoTok = 0
+		ToggleRefs.AutoSolveEvo = EvoSec:Toggle({
+			Name = "Auto Do Evo Objectives (Full Auto)",
+			Default = Flags.AutoSolveEvo == true,
+			Callback = function(on)
+				Flags.AutoSolveEvo = on
+				saveConfig()
+				solveEvoTok += 1
+				local myTok = solveEvoTok
+				if not on then
+					Window._evoSolverDemanding = false
+					EvoSolverLbl:UpdateName("Auto Solver: OFF", Color3.fromRGB(190, 220, 255))
+					if QE then task.spawn(QE.restoreMainPartyIfNeeded) end
+					return
 				end
-			end
-			return out
-		end
+				task.spawn(function()
+					requestEvo(true)
+					task.wait(0.35)
+					while Flags.AutoSolveEvo and solveEvoTok == myTok and Window._alive do
+						requestEvo(false)
+						evoState = grabEvoStateFromGame() or evoState
+						local act = type(evoState) == "table" and evoState.active or nil
+						if type(act) ~= "table" or not QE then
+							Window._evoSolverDemanding = false
+							QE.restoreMainPartyIfNeeded()
+							EvoSolverLbl:UpdateName("⏸ Standby: No active Evo quest (use an Evo Scroll)", Color3.fromRGB(253, 186, 116))
+							task.wait(2.0)
+						elseif act.ready == true then
+							EvoSolverLbl:UpdateName("✓ Step complete! Claiming Evo step...", Color3.fromRGB(74, 222, 128))
+							fireRemote("EvoQuestAction", "claim")
+							task.wait(0.55)
+							requestEvo(true)
+							task.wait(0.25)
+							evoState = grabEvoStateFromGame() or evoState
+							renderEvo()
+						else
+							local chosenPlan = nil
+							local chosenText = nil
+							local waitReasons = {}
+							for idx, o in ipairs(act.objectives or {}) do
+								if type(o) == "table" and o.done ~= true then
+									local sch = matchEvoObjSchema(act, idx, o.text)
+									if sch then
+										local plan = QE.planQuestObjective(sch)
+										if plan.actionable then
+											chosenPlan = plan
+											chosenText = tostring(o.text or "")
+											break
+										elseif plan.reason then
+											table.insert(waitReasons, tostring(plan.reason))
+										end
+									end
+								end
+							end
+
+							if not chosenPlan then
+								Window._evoSolverDemanding = false
+								QE.restoreMainPartyIfNeeded()
+								local why = (#waitReasons > 0 and waitReasons[1]) or "Waiting on collection / passive requirement"
+								EvoSolverLbl:UpdateName("⏸ Standby: " .. why, Color3.fromRGB(253, 186, 116))
+								task.wait(2.0)
+							else
+								Window._evoSolverDemanding = true
+								local blocker = getHigherPriorityBlocker("Auto Evo Solver")
+								if blocker then
+									EvoSolverLbl:UpdateName("⏸ Paused for " .. tostring(blocker), Color3.fromRGB(253, 186, 116))
+									if blocker ~= "Auto Trials Solver" then
+										Window._evoSolverDemanding = false
+										QE.restoreMainPartyIfNeeded()
+									end
+									task.wait(1.2)
+								else
+									QE.executeQuestPlanStep(
+										chosenPlan,
+										SavedSelections.evoParty,
+										function()
+											return Flags.AutoSolveEvo and solveEvoTok == myTok and not getHigherPriorityBlocker("Auto Evo Solver")
+										end,
+										function(msg)
+											EvoSolverLbl:UpdateName(msg .. "\n→ " .. tostring(chosenText):sub(1, 64), Color3.fromRGB(74, 222, 128))
+										end
+									)
+									requestEvo(true)
+								end
+							end
+							renderEvo()
+						end
+						task.wait(0.45)
+					end
+					if solveEvoTok == myTok then
+						Window._evoSolverDemanding = false
+						if QE then QE.restoreMainPartyIfNeeded() end
+					end
+				end)
+			end,
+		})
 
 		ToggleRefs.AutoEvoPickups = EvoSec:Toggle({
 			Name = "Auto Evo Pickups",
@@ -8381,9 +10643,9 @@ do
 							EvoPickupsLbl:UpdateName("Pickups: paused (in battle)", Color3.fromRGB(253, 186, 116))
 							task.wait(0.7)
 						else
-							local prompts = findPickupPrompts()
+							local prompts = QE and QE.findQuestPickups(nil) or {}
 							if #prompts == 0 then
-								EvoPickupsLbl:UpdateName("Pickups: waiting for Six Eyes / Reid's Book / Wind Spirit...", Color3.fromRGB(190, 220, 255))
+								EvoPickupsLbl:UpdateName("Pickups: scanning for Six Eyes / Reid's Book / Wind Spirit / Trial Items...", Color3.fromRGB(190, 220, 255))
 								task.wait(1.0)
 							else
 								for _, p in ipairs(prompts) do
@@ -8450,7 +10712,6 @@ do
 			end,
 		})
 
-		-- Initial state: read what the game already has (EvoQuestSync may not resend on request), and listen for updates
 		evoState = grabEvoStateFromGame()
 		renderEvo()
 		requestEvo(true)
@@ -11556,7 +13817,8 @@ SetRight:Button({
 SetRight:Button({
 	Name = "Reset Config to Defaults",
 	Callback = function()
-		PriorityOrder = { "Mutation Macro", "Story Farm", "Auto Raid", "Auto Sea Boss", "Auto World Boss", "AutoFarmPortal", "Auto Infinity Castle", "Auto Dungeon", "Auto Mine", "Auto Dig" }
+		PriorityOrder = normalizePriorityOrder(DEFAULT_PRIORITY_ORDER)
+		if Window._refreshPriorityUI then pcall(Window._refreshPriorityUI) end
 		for k in pairs(Flags) do
 			if k == "AutoSaveConfig" or k == "MultiAccountConfig" or k == "EnablePriority" or k == "SkipCooldown" or k == "LoopFarm" or k == "AutoPauseCastleForRaid" or k == "StartupAnimation" or k == "AutoUsePotionLuck" or k == "AutoUsePetLuck" or k == "AutoEquipBestPetFarm" then
 				Flags[k] = true
@@ -11621,7 +13883,7 @@ MicLeft:Button({
 	end,
 })
 
-MicRight:Header({ Name = "Priority Scheduler (10 Slots)" })
+MicRight:Header({ Name = "Priority Scheduler (Drag & Drop)" })
 local PrioStatusLbl = MicRight:Label({ Text = "Active: Idle" })
 ToggleRefs.EnablePriority = MicRight:Toggle({
 	Name = "Enable Priority System",
@@ -11631,20 +13893,382 @@ ToggleRefs.EnablePriority = MicRight:Toggle({
 		saveConfig()
 	end,
 })
-for pIdx = 1, 10 do
-	local pLabel = (pIdx == 1 and "Priority 1 (Highest)") or (pIdx == 10 and "Priority 10 (Lowest)") or ("Priority " .. tostring(pIdx))
-	local defIdx = table.find(PRIORITY_MODES, PriorityOrder[pIdx]) or #PRIORITY_MODES
-	MicRight:Dropdown({
-		Name = pLabel,
-		Options = PRIORITY_MODES,
-		Default = defIdx,
-		Required = true,
-		Callback = function(val)
-			PriorityOrder[pIdx] = val
-			saveConfig()
+
+;(function()
+	local ROW_H = 30
+	local ROW_GAP = 4
+	local STEP_Y = ROW_H + ROW_GAP
+
+	local MODE_UI_INFO = {
+		["Mutation Macro"]       = { tag = "⚡ Macro",    flag = "AutoMutationMacro" },
+		["Auto Macro Loop"]      = { tag = "⚡ Macro",    flag = "AutoTicketMacro" },
+		["Auto Raid"]            = { tag = "⚔+🏃",       flag = "AutoRaid" },
+		["Auto Sea Boss"]        = { tag = "⚔+🏃",       flag = "AutoSeaBoss" },
+		["Auto World Boss"]      = { tag = "⚔ Slot",     flag = "AutoWorldBoss" },
+		["Auto Evo Solver"]      = { tag = "📜 Party",    flag = "AutoSolveEvo" },
+		["Auto Trials Solver"]   = { tag = "🗝 Party",    flag = "AutoSolveTrials" },
+		["AutoFarmPortal"]       = { tag = "⚔+🏃",       flag = "AutoFarmPortal" },
+		["Story Farm"]           = { tag = "⚔+🏃",       flag = "AutoFarmOrder" },
+		["Auto Dungeon"]         = { tag = "⚔+🏃",       flag = "AutoDungeon" },
+		["Auto Infinity Castle"] = { tag = "⚔ Castle",   flag = "AutoTower" },
+		["Hardcore Tower"]       = { tag = "⚔ Slot",     flag = "AutoHardcoreTower" },
+		["Heavens Tower"]        = { tag = "⚔ Slot",     flag = "AutoHeavensTower" },
+		["Auto Fishing"]         = { tag = "🏃 Move",    flag = "AutoFish" },
+		["Auto Dig"]             = { tag = "🏃 Move",    flag = "AutoDig" },
+		["Auto Mine"]            = { tag = "🏃 Move",    flag = "AutoMine" },
+	}
+
+	local function isModeEnabled(modeName)
+		if modeName == "Story Farm" then
+			return Flags.AutoFarmOrder == true or Flags.AutoStorySpam == true
+		end
+		local info = MODE_UI_INFO[modeName]
+		return info and Flags[info.flag] == true or false
+	end
+
+	local function toggleModeFromPrio(modeName)
+		if modeName == "Story Farm" then
+			if Flags.AutoStorySpam and ToggleRefs.AutoStorySpam then
+				pcall(function() ToggleRefs.AutoStorySpam:UpdateState(false) end)
+				if Flags.AutoFarmOrder and ToggleRefs.AutoFarmOrder then
+					pcall(function() ToggleRefs.AutoFarmOrder:UpdateState(false) end)
+				end
+				return
+			end
+			local tg = ToggleRefs.AutoFarmOrder
+			if tg and tg.UpdateState then
+				pcall(function() tg:UpdateState(not (Flags.AutoFarmOrder == true)) end)
+			end
+			return
+		end
+		local info = MODE_UI_INFO[modeName]
+		local tg = info and ToggleRefs[info.flag]
+		if tg and tg.UpdateState then
+			pcall(function() tg:UpdateState(not (Flags[info.flag] == true)) end)
+		end
+	end
+
+	MicRight:Button({
+		Name = "Reset Smart Priority Order",
+		Callback = function()
+			PriorityOrder = normalizePriorityOrder(DEFAULT_PRIORITY_ORDER)
+			if Window._refreshPriorityUI then Window._refreshPriorityUI(true) end
+			saveConfig(true)
+			Window:Notify({ Title = "Priority Order", Description = "Restored smart 16-mode priority order!", Lifetime = 2.2 })
 		end,
 	})
-end
+
+	MicRight:Label({ Text = "Drag any row (≡) up/down • Tap pill to turn ON/OFF" })
+
+	PriorityOrder = normalizePriorityOrder(PriorityOrder)
+	local totalCount = #PriorityOrder
+	local totalHeight = totalCount * STEP_Y - ROW_GAP
+
+	local listHolder = Instance.new("Frame")
+	listHolder.Name = "PriorityDragList"
+	listHolder.BackgroundTransparency = 1
+	listHolder.Size = UDim2.new(1, 0, 0, totalHeight)
+	listHolder.Parent = MicRight._frame
+
+	local rowsByMode = {}
+	local draggingMode = nil
+	local dragStartScreenY = 0
+	local dragStartRowY = 0
+
+	local function findParentScroll(inst)
+		local p = inst and inst.Parent
+		while p do
+			if p:IsA("ScrollingFrame") then return p end
+			p = p.Parent
+		end
+		return nil
+	end
+
+	local function rankColor(r)
+		if r <= 3 then return Color3.fromRGB(251, 191, 36)
+		elseif r <= 8 then return Color3.fromRGB(125, 211, 252)
+		else return Color3.fromRGB(165, 190, 215) end
+	end
+
+	local function layoutPriorityRows(animate)
+		for rank, modeName in ipairs(PriorityOrder) do
+			local rowObj = rowsByMode[modeName]
+			if rowObj then
+				rowObj.rankLbl.Text = tostring(rank)
+				rowObj.rankLbl.TextColor3 = rankColor(rank)
+				if draggingMode ~= modeName then
+					local targetPos = UDim2.fromOffset(0, (rank - 1) * STEP_Y)
+					if animate then
+						TweenService:Create(rowObj.frame, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+							Position = targetPos,
+						}):Play()
+					else
+						rowObj.frame.Position = targetPos
+					end
+				end
+			end
+		end
+	end
+
+	local function moveModeToRank(modeName, newRank)
+		local oldRank = table.find(PriorityOrder, modeName)
+		if not oldRank then return end
+		newRank = math.clamp(newRank, 1, #PriorityOrder)
+		if oldRank == newRank then return end
+		table.remove(PriorityOrder, oldRank)
+		table.insert(PriorityOrder, newRank, modeName)
+		layoutPriorityRows(true)
+	end
+
+	for idx, modeName in ipairs(PriorityOrder) do
+		local info = MODE_UI_INFO[modeName] or { tag = "" }
+		local row = Instance.new("Frame")
+		row.Name = "PrioRow_" .. modeName
+		row.BackgroundColor3 = Color3.fromRGB(24, 32, 46)
+		row.BackgroundTransparency = 0.25
+		row.BorderSizePixel = 0
+		row.Position = UDim2.fromOffset(0, (idx - 1) * STEP_Y)
+		row.Size = UDim2.new(1, 0, 0, ROW_H)
+		row.Active = true
+		row.Parent = listHolder
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+		local rStroke = Instance.new("UIStroke", row)
+		rStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		rStroke.Color = Color3.fromRGB(125, 211, 252)
+		rStroke.Transparency = 0.84
+		rStroke.Thickness = 1
+
+		local gripLbl = Instance.new("TextLabel", row)
+		gripLbl.BackgroundTransparency = 1
+		gripLbl.Font = Enum.Font.GothamBold
+		gripLbl.Text = "≡"
+		gripLbl.TextColor3 = Color3.fromRGB(148, 185, 220)
+		gripLbl.TextSize = 15
+		gripLbl.Position = UDim2.fromOffset(6, 0)
+		gripLbl.Size = UDim2.new(0, 16, 1, 0)
+
+		local rankLbl = Instance.new("TextLabel", row)
+		rankLbl.BackgroundTransparency = 1
+		rankLbl.Font = Enum.Font.GothamBold
+		rankLbl.Text = tostring(idx)
+		rankLbl.TextColor3 = rankColor(idx)
+		rankLbl.TextSize = 12
+		rankLbl.Position = UDim2.fromOffset(21, 0)
+		rankLbl.Size = UDim2.new(0, 18, 1, 0)
+
+		local nameLbl = Instance.new("TextLabel", row)
+		nameLbl.BackgroundTransparency = 1
+		nameLbl.Font = Enum.Font.GothamSemibold
+		nameLbl.Text = modeName
+		nameLbl.TextColor3 = Color3.fromRGB(235, 245, 255)
+		nameLbl.TextSize = 11
+		nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		nameLbl.Position = UDim2.fromOffset(42, 0)
+		nameLbl.Size = UDim2.new(1, -170, 1, 0)
+
+		local tagLbl = Instance.new("TextLabel", row)
+		tagLbl.BackgroundTransparency = 1
+		tagLbl.Font = Enum.Font.GothamMedium
+		tagLbl.Text = info.tag
+		tagLbl.TextColor3 = Color3.fromRGB(148, 195, 235)
+		tagLbl.TextTransparency = 0.25
+		tagLbl.TextSize = 10
+		tagLbl.TextXAlignment = Enum.TextXAlignment.Right
+		tagLbl.AnchorPoint = Vector2.new(1, 0.5)
+		tagLbl.Position = UDim2.new(1, -92, 0.5, 0)
+		tagLbl.Size = UDim2.fromOffset(44, 18)
+
+		local stateBtn = Instance.new("TextButton", row)
+		stateBtn.AutoButtonColor = false
+		stateBtn.AnchorPoint = Vector2.new(1, 0.5)
+		stateBtn.Position = UDim2.new(1, -40, 0.5, 0)
+		stateBtn.Size = UDim2.fromOffset(46, 20)
+		stateBtn.BackgroundColor3 = Color3.fromRGB(45, 55, 72)
+		stateBtn.BackgroundTransparency = 0.15
+		stateBtn.Font = Enum.Font.GothamBold
+		stateBtn.Text = "OFF"
+		stateBtn.TextColor3 = Color3.fromRGB(175, 190, 210)
+		stateBtn.TextSize = 10
+		Instance.new("UICorner", stateBtn).CornerRadius = UDim.new(0, 5)
+		stateBtn.MouseButton1Click:Connect(function()
+			if not draggingMode then
+				toggleModeFromPrio(modeName)
+			end
+		end)
+
+		local upBtn = Instance.new("TextButton", row)
+		upBtn.AutoButtonColor = false
+		upBtn.AnchorPoint = Vector2.new(1, 0.5)
+		upBtn.Position = UDim2.new(1, -20, 0.5, 0)
+		upBtn.Size = UDim2.fromOffset(16, 20)
+		upBtn.BackgroundTransparency = 1
+		upBtn.Font = Enum.Font.GothamBold
+		upBtn.Text = "▲"
+		upBtn.TextColor3 = Color3.fromRGB(165, 205, 240)
+		upBtn.TextSize = 9
+		upBtn.MouseButton1Click:Connect(function()
+			local r = table.find(PriorityOrder, modeName)
+			if r and r > 1 then
+				moveModeToRank(modeName, r - 1)
+				saveConfig()
+			end
+		end)
+
+		local dnBtn = Instance.new("TextButton", row)
+		dnBtn.AutoButtonColor = false
+		dnBtn.AnchorPoint = Vector2.new(1, 0.5)
+		dnBtn.Position = UDim2.new(1, -3, 0.5, 0)
+		dnBtn.Size = UDim2.fromOffset(16, 20)
+		dnBtn.BackgroundTransparency = 1
+		dnBtn.Font = Enum.Font.GothamBold
+		dnBtn.Text = "▼"
+		dnBtn.TextColor3 = Color3.fromRGB(165, 205, 240)
+		dnBtn.TextSize = 9
+		dnBtn.MouseButton1Click:Connect(function()
+			local r = table.find(PriorityOrder, modeName)
+			if r and r < #PriorityOrder then
+				moveModeToRank(modeName, r + 1)
+				saveConfig()
+			end
+		end)
+
+		-- Drag area covers the left & middle of the row (leaving status pill & ▲/▼ clickable)
+		local dragZone = Instance.new("TextButton", row)
+		dragZone.Name = "DragHandle"
+		dragZone.Text = ""
+		dragZone.AutoButtonColor = false
+		dragZone.BackgroundTransparency = 1
+		dragZone.Position = UDim2.fromOffset(0, 0)
+		dragZone.Size = UDim2.new(1, -90, 1, 0)
+		dragZone.ZIndex = 3
+
+		dragZone.InputBegan:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+				draggingMode = modeName
+				dragStartScreenY = inp.Position.Y
+				local curRank = table.find(PriorityOrder, modeName) or 1
+				dragStartRowY = (curRank - 1) * STEP_Y
+				row.ZIndex = 20
+				dragZone.ZIndex = 21
+				row.BackgroundColor3 = Color3.fromRGB(36, 54, 78)
+				row.BackgroundTransparency = 0.05
+				rStroke.Color = Color3.fromRGB(56, 189, 248)
+				rStroke.Transparency = 0.15
+				rStroke.Thickness = 1.6
+				local pScroll = findParentScroll(listHolder)
+				if pScroll then pScroll.ScrollingEnabled = false end
+			end
+		end)
+
+		rowsByMode[modeName] = {
+			frame = row,
+			stroke = rStroke,
+			rankLbl = rankLbl,
+			nameLbl = nameLbl,
+			stateBtn = stateBtn,
+			dragZone = dragZone,
+			lastVisualState = "",
+		}
+	end
+
+	table.insert(Connections, UserInputService.InputChanged:Connect(function(inp)
+		if not draggingMode then return end
+		if inp.UserInputType ~= Enum.UserInputType.MouseMovement and inp.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local rowObj = rowsByMode[draggingMode]
+		if not rowObj then return end
+		local scaleFactor = 1
+		if listHolder.AbsoluteSize.Y > 10 and totalHeight > 0 then
+			scaleFactor = listHolder.AbsoluteSize.Y / totalHeight
+		end
+		local deltaLocalY = (inp.Position.Y - dragStartScreenY) / math.max(0.25, scaleFactor)
+		local clampedY = math.clamp(dragStartRowY + deltaLocalY, 0, math.max(0, totalHeight - ROW_H))
+		rowObj.frame.Position = UDim2.fromOffset(0, clampedY)
+
+		local targetRank = math.clamp(math.floor((clampedY + STEP_Y * 0.5) / STEP_Y) + 1, 1, #PriorityOrder)
+		moveModeToRank(draggingMode, targetRank)
+	end))
+
+	table.insert(Connections, UserInputService.InputEnded:Connect(function(inp)
+		if not draggingMode then return end
+		if inp.UserInputType ~= Enum.UserInputType.MouseButton1 and inp.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local finishedMode = draggingMode
+		draggingMode = nil
+		local rowObj = rowsByMode[finishedMode]
+		if rowObj then
+			rowObj.frame.ZIndex = 1
+			rowObj.dragZone.ZIndex = 3
+			rowObj.frame.BackgroundColor3 = Color3.fromRGB(24, 32, 46)
+			rowObj.frame.BackgroundTransparency = 0.25
+			rowObj.lastVisualState = ""
+		end
+		local pScroll = findParentScroll(listHolder)
+		if pScroll then pScroll.ScrollingEnabled = true end
+		layoutPriorityRows(true)
+		saveConfig()
+	end))
+
+	Window._refreshPriorityUI = function(animate)
+		PriorityOrder = normalizePriorityOrder(PriorityOrder)
+		layoutPriorityRows(animate == true)
+	end
+
+	Window._updatePriorityLiveStates = function()
+		local runningSummary = {}
+		for rank, modeName in ipairs(PriorityOrder) do
+			local rowObj = rowsByMode[modeName]
+			local enabled = isModeEnabled(modeName)
+			local demanding = enabled and isPriorityModeDemanding(modeName)
+			local blocked = demanding and (Flags.EnablePriority and getHigherPriorityBlocker(modeName) ~= nil)
+			local stKey = (not enabled and "OFF") or (not demanding and "WAIT") or (blocked and "PAUSE") or "RUN"
+			if stKey == "RUN" then
+				table.insert(runningSummary, string.format("%s (#%d)", modeName, rank))
+			end
+			if rowObj and draggingMode ~= modeName and rowObj.lastVisualState ~= stKey then
+				rowObj.lastVisualState = stKey
+				if stKey == "RUN" then
+					rowObj.stateBtn.Text = "RUN"
+					rowObj.stateBtn.BackgroundColor3 = Color3.fromRGB(22, 163, 74)
+					rowObj.stateBtn.TextColor3 = Color3.fromRGB(240, 253, 244)
+					rowObj.stroke.Color = Color3.fromRGB(74, 222, 128)
+					rowObj.stroke.Transparency = 0.35
+					rowObj.stroke.Thickness = 1.3
+				elseif stKey == "PAUSE" then
+					rowObj.stateBtn.Text = "PAUSE"
+					rowObj.stateBtn.BackgroundColor3 = Color3.fromRGB(180, 83, 9)
+					rowObj.stateBtn.TextColor3 = Color3.fromRGB(254, 243, 199)
+					rowObj.stroke.Color = Color3.fromRGB(251, 191, 36)
+					rowObj.stroke.Transparency = 0.55
+					rowObj.stroke.Thickness = 1
+				elseif stKey == "WAIT" then
+					rowObj.stateBtn.Text = "WAIT"
+					rowObj.stateBtn.BackgroundColor3 = Color3.fromRGB(3, 105, 161)
+					rowObj.stateBtn.TextColor3 = Color3.fromRGB(224, 242, 254)
+					rowObj.stroke.Color = Color3.fromRGB(56, 189, 248)
+					rowObj.stroke.Transparency = 0.62
+					rowObj.stroke.Thickness = 1
+				else
+					rowObj.stateBtn.Text = "OFF"
+					rowObj.stateBtn.BackgroundColor3 = Color3.fromRGB(45, 55, 72)
+					rowObj.stateBtn.TextColor3 = Color3.fromRGB(160, 175, 195)
+					rowObj.stroke.Color = Color3.fromRGB(125, 211, 252)
+					rowObj.stroke.Transparency = 0.84
+					rowObj.stroke.Thickness = 1
+				end
+			end
+		end
+		if #runningSummary > 0 then
+			PrioStatusLbl:UpdateName("Running: " .. table.concat(runningSummary, "  •  "))
+		else
+			PrioStatusLbl:UpdateName("Running: Idle")
+		end
+	end
+end)()
 
 local lastSavedSnap = ""
 local configReady = false
@@ -11677,12 +14301,15 @@ task.spawn(function()
 		if Flags.AutoFish then table.insert(active, "Fishing") end
 		if Flags.AutoDig then table.insert(active, "Digging") end
 		if Flags.AutoMine then table.insert(active, "Mining") end
-		if Flags.AutoEquipBestPetFarm and (os.clock() - lastFarmPetCheck) >= 4.5 then
+		if Flags.AutoSolveEvo and Window._evoSolverDemanding then table.insert(active, "Evo Solver") end
+		if Flags.AutoSolveTrials and Window._trialSolverDemanding then table.insert(active, "Trials Solver") end
+		if Flags.AutoEquipBestPetFarm and not Window._questDisableSpeedPet and (os.clock() - lastFarmPetCheck) >= 4.5 then
 			local combatOn = Flags.AutoStorySpam or Flags.AutoFarmOrder or Flags.AutoFarmPortal
 				or (Flags.AutoRaid and RaidDemanding) or Flags.AutoDungeon
 				or (Flags.AutoTower and not TowerPaused and not TowerPausedByRaid)
 				or Flags.AutoHardcoreTower or Flags.AutoHeavensTower
 				or (Flags.AutoWorldBoss and Window._isWorldBossOpen and Window._isWorldBossOpen())
+				or Window._evoSolverDemanding or Window._trialSolverDemanding
 			local gatherOn = Flags.AutoFish or Flags.AutoDig or Flags.AutoMine or Flags.AutoSeaBoss
 			if combatOn and not gatherOn and not (Window._isMacroActive and Window._isMacroActive()) then
 				lastFarmPetCheck = os.clock()
@@ -11694,20 +14321,8 @@ task.spawn(function()
 		else
 			Window:SetStatus("● Idle", false)
 		end
-		local prioWinner = nil
-		local prioWinnerRank = nil
-		for r = 1, #PriorityOrder do
-			local m = PriorityOrder[r]
-			if m and m ~= "None" and isPriorityModeDemanding(m) then
-				prioWinner = m
-				prioWinnerRank = r
-				break
-			end
-		end
-		if prioWinner then
-			PrioStatusLbl:UpdateName(string.format("Active: %s (P%d)", prioWinner, prioWinnerRank))
-		else
-			PrioStatusLbl:UpdateName("Active: Idle")
+		if Window._updatePriorityLiveStates then
+			Window._updatePriorityLiveStates()
 		end
 		if configReady and Flags.AutoSaveConfig then
 			local okE, snap = pcall(function()
