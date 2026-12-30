@@ -2322,11 +2322,33 @@ local function normalizePriorityOrder(rawList)
 			end
 		end
 	end
-	for _, m in ipairs(DEFAULT_PRIORITY_ORDER) do
+	for idx, m in ipairs(DEFAULT_PRIORITY_ORDER) do
 		if not seen[m] then
 			seen[m] = true
-			table.insert(out, m)
+			local inserted = false
+			for nextIdx = idx + 1, #DEFAULT_PRIORITY_ORDER do
+				local anchorPos = table.find(out, DEFAULT_PRIORITY_ORDER[nextIdx])
+				if anchorPos then
+					table.insert(out, anchorPos, m)
+					inserted = true
+					break
+				end
+			end
+			if not inserted then
+				table.insert(out, m)
+			end
 		end
+	end
+	-- Migrate configs where Auto Trials Solver & Auto Evo Solver were appended below Auto Fishing
+	local fishPos = table.find(out, "Auto Fishing")
+	local trPos = table.find(out, "Auto Trials Solver")
+	local evPos = table.find(out, "Auto Evo Solver")
+	if fishPos and trPos and evPos and trPos > fishPos and evPos > fishPos and trPos >= (#out - 1) then
+		table.remove(out, math.max(trPos, evPos))
+		table.remove(out, math.min(trPos, evPos))
+		local insAt = table.find(out, "AutoFarmPortal") or table.find(out, "Story Farm") or table.find(out, "Auto Fishing") or (#out + 1)
+		table.insert(out, insAt, "Auto Trials Solver")
+		table.insert(out, insAt, "Auto Evo Solver")
 	end
 	return out
 end
@@ -2412,6 +2434,26 @@ do
 		return meta.slot == true
 	end
 
+	local function modeUsesMove(m)
+		if m == "Auto Evo Solver" then
+			return Window ~= nil and Window._evoSolverNeedsMove == true
+		elseif m == "Auto Trials Solver" then
+			return Window ~= nil and Window._trialSolverNeedsMove == true
+		end
+		local meta = MODE_META[m]
+		return meta ~= nil and meta.move == true
+	end
+
+	local function modeUsesCastle(m)
+		if m == "Auto Evo Solver" then
+			return Window ~= nil and Window._evoSolverNeedsCastle == true
+		elseif m == "Auto Trials Solver" then
+			return Window ~= nil and Window._trialSolverNeedsCastle == true
+		end
+		local meta = MODE_META[m]
+		return meta ~= nil and meta.castle == true
+	end
+
 	isPriorityModeDemanding = function(modeName)
 		if modeName == "Mutation Macro" then
 			return Flags.AutoMutationMacro == true and (isMutationTriggerActive() == true)
@@ -2452,7 +2494,12 @@ do
 		elseif modeName == "AutoFarmPortal" then
 			return Flags.AutoFarmPortal == true and (Window and Window._portalDemanding == true)
 		elseif modeName == "Story Farm" then
-			return Flags.AutoFarmOrder == true or Flags.AutoStorySpam == true
+			if Flags.AutoStorySpam == true then return true end
+			if Flags.AutoFarmOrder ~= true then return false end
+			if Window and Window._hasReadyStoryTargets then
+				return Window._hasReadyStoryTargets() == true
+			end
+			return true
 		end
 		return false
 	end
@@ -2473,8 +2520,10 @@ do
 	-- run together even if their priority slots are far apart.
 	getHigherPriorityBlocker = function(myModeName)
 		local myMeta = MODE_META[myModeName]
+		local myUsesMove = modeUsesMove(myModeName)
+		local myUsesCastle = modeUsesCastle(myModeName)
 		-- Always yield physical movement while Raid Shop / Relic NPC purchase is running
-		if Window and Window._buyingRaidShop and myMeta and myMeta.move then
+		if Window and Window._buyingRaidShop and myUsesMove then
 			return "Raid Shop"
 		end
 		if not Flags.EnablePriority or not myMeta then return nil end
@@ -2499,11 +2548,11 @@ do
 			local mMeta = MODE_META[m]
 			if mMeta then
 				-- move: exclusive physical resource
-				if myMeta.move and mMeta.move then
+				if myUsesMove and modeUsesMove(m) then
 					return m
 				end
 				-- castle: exclusive controller resource
-				if myMeta.castle and mMeta.castle then
+				if myUsesCastle and modeUsesCastle(m) then
 					return m
 				end
 				-- slot: limited pool of battle slots
@@ -2618,10 +2667,17 @@ local InBattle = false
 local LastBattleResult = nil
 local BattleSeq = 0
 local NpcCooldownEnd = {}
+local NpcMinionsRequired = {}
+local LastAttemptedNpcId = nil
+
+local function getNpcCooldownRemaining(npcId)
+	local t = tonumber(NpcCooldownEnd[npcId])
+	if not t then return 0 end
+	return math.max(0, math.ceil(t - os.time()))
+end
 
 local function isNpcOnCooldown(npcId)
-	local t = NpcCooldownEnd[npcId]
-	return t ~= nil and t > os.time()
+	return getNpcCooldownRemaining(npcId) > 0
 end
 
 local function npcAliases(target)
@@ -2779,10 +2835,37 @@ do
 			recomputeBattleStates()
 		end))
 	end
+	local function closeNpcCooldownDialog()
+		pcall(function()
+			local pg = LocalPlayer:FindFirstChild("PlayerGui")
+			local ng = pg and pg:FindFirstChild("NPCGui")
+			local df = ng and ng:FindFirstChild("DialogFrame")
+			if df and df.Visible then df.Visible = false end
+		end)
+	end
 	local rNpcRes = getRemote("NPCBattleResult")
 	if rNpcRes and rNpcRes:IsA("RemoteEvent") then
 		table.insert(Connections, rNpcRes.OnClientEvent:Connect(function(data)
-			if type(data) == "table" then LastBattleResult = data.result end
+			if type(data) == "table" then
+				LastBattleResult = data.result
+				local nid = (type(data.npcId) == "string" and data.npcId ~= "" and data.npcId) or LastAttemptedNpcId
+				if data.result == "cooldown" then
+					if nid then
+						local rem = math.max(3, math.ceil(tonumber(data.remaining) or 60))
+						NpcCooldownEnd[nid] = os.time() + rem
+					end
+					task.defer(closeNpcCooldownDialog)
+				elseif data.result == "win" and nid and nid ~= "evo_isshiki" then
+					local defCd = (nid:sub(1, 5) == "boss_" or nid == "hw_alucard_anderson") and 600 or 300
+					NpcCooldownEnd[nid] = math.max(tonumber(NpcCooldownEnd[nid]) or 0, os.time() + defCd)
+					NpcMinionsRequired[nid] = nil
+				elseif data.result == "minions_required" and nid then
+					NpcMinionsRequired[nid] = os.time() + 180
+					task.defer(closeNpcCooldownDialog)
+				elseif data.result == "busy" then
+					task.defer(closeNpcCooldownDialog)
+				end
+			end
 			for s = 1, 3 do
 				if not slotIsTower[s] then slotActive[s] = false end
 			end
@@ -2792,6 +2875,29 @@ do
 	end
 	local rCd = getRemote("SyncNPCCooldowns")
 	if rCd and rCd:IsA("RemoteEvent") then
+		-- Harvest any already-synced NPC cooldowns from NPCGuiLocal upvalues on reload
+		if getconnections and debug and debug.getupvalues then
+			local okC, conns = pcall(getconnections, rCd.OnClientEvent)
+			if okC and type(conns) == "table" then
+				local now = os.time()
+				for _, c in ipairs(conns) do
+					if c and c.Function then
+						local okU, uvs = pcall(debug.getupvalues, c.Function)
+						if okU and type(uvs) == "table" then
+							for _, uv in pairs(uvs) do
+								if type(uv) == "table" then
+									for id, ts in pairs(uv) do
+										if type(id) == "string" and type(ts) == "number" and ts > now and ts <= (now + 86400) then
+											NpcCooldownEnd[id] = math.max(tonumber(NpcCooldownEnd[id]) or 0, ts)
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
 		table.insert(Connections, rCd.OnClientEvent:Connect(function(tbl)
 			if type(tbl) == "table" then
 				for id, ts in pairs(tbl) do
@@ -2980,6 +3086,15 @@ local MODES = { "normal", "medium", "hard", "extreme", "impossible" }
 		return out
 	end
 
+	Window._hasReadyStoryTargets = function()
+		for _, w in ipairs(getActiveStoryWorlds()) do
+			if #getTargetsForWorld(w, true) > 0 then
+				return true
+			end
+		end
+		return false
+	end
+
 	local function collectSpamQueue()
 		local q = {}
 		for _, w in ipairs(getActiveStoryWorlds()) do
@@ -3097,6 +3212,7 @@ local MODES = { "normal", "medium", "hard", "extreme", "impossible" }
 
 							StoryStatus:UpdateName(string.format("Spam: %s (%s) • F:%d | L:%d", item.npcId, SelectedMode, spamFights, spamLosses))
 							lastFireAt = os.clock()
+							LastAttemptedNpcId = item.npcId
 							fireRemote("StartNPCBattle", item.npcId)
 
 							-- Wait tiny window for battle start, then wake immediately on BattleEnd/NPCBattleResult (0 cooldown!)
@@ -3185,6 +3301,7 @@ local MODES = { "normal", "medium", "hard", "extreme", "impossible" }
 									task.wait(0.25)
 									fireRemote("SetNPCDifficulty", npcId, SelectedMode)
 									task.wait(0.12)
+									LastAttemptedNpcId = npcId
 									fireRemote("StartNPCBattle", npcId)
 									waitBattleFinish("AutoFarmOrder", seqBefore, 45)
 									task.wait(0.35)
@@ -8209,23 +8326,26 @@ do
 			end,
 		})
 
+		local autoBuyRaidTok = 0
 		ToggleRefs.AutoBuyRaidShop = ShopSec:Toggle({
 			Name = "Auto Buy Selected Raid Items",
 			Default = Flags.AutoBuyRaidShop == true,
 			Callback = function(on)
 				Flags.AutoBuyRaidShop = on
 				saveConfig()
+				autoBuyRaidTok += 1
+				local myTok = autoBuyRaidTok
 				if not on then
 					ShopStatusLbl:UpdateName("Status: Auto Buy OFF", Color3.fromRGB(190, 220, 255))
 					return
 				end
 				task.spawn(function()
-					while Flags.AutoBuyRaidShop and Window._alive do
+					while Flags.AutoBuyRaidShop and autoBuyRaidTok == myTok and Window._alive do
 						if not InBattle and not RaidDemanding and not Window._buyingRaidShop and not (Window._inMainBattle == true) then
 							executeBulkRaidPurchase(nil, nil, true)
 						end
 						local t0 = os.clock()
-						while Flags.AutoBuyRaidShop and Window._alive and (os.clock() - t0) < 35.0 do
+						while Flags.AutoBuyRaidShop and autoBuyRaidTok == myTok and Window._alive and (os.clock() - t0) < 35.0 do
 							task.wait(1.0)
 						end
 					end
@@ -8263,13 +8383,6 @@ do
 		})
 
 		refreshShopUI()
-		if Flags.AutoBuyRaidShop and ToggleRefs.AutoBuyRaidShop then
-			task.delay(3.0, function()
-				if Flags.AutoBuyRaidShop then
-					ToggleRefs.AutoBuyRaidShop:UpdateState(true)
-				end
-			end)
-		end
 	end)()
 
 	-- All 3 Skill Trees Section (Main / Raid Red Star / Infinity Castle)
@@ -8432,6 +8545,8 @@ do
 		local teamsCache = { {}, {}, {}, {} }
 		local supportsCache = { {}, {}, {}, {} }
 		local activeTeamIdx = 1
+		-- Game Combat Settings: Slot 1 Team (Infinity Castle) / Slot 2 Team (NPCs, Raids, Rooms)
+		local slotState = { dual = false, [1] = nil, [2] = nil }
 
 		local function ingestTeams(tList, actIdx, sList)
 			if type(tList) == "table" then
@@ -8472,6 +8587,13 @@ do
 			if type(col.cards) == "table" then
 				colCards = col.cards
 			end
+			if col.hasFightSlot2 == true or (type(col.ownedGamepasses) == "table" and col.ownedGamepasses.dual_battle_slot == true) then
+				slotState.dual = true
+			end
+			local at = tonumber(col.activeTeam)
+			local a1, a2 = tonumber(col.activeTeam1) or at, tonumber(col.activeTeam2) or at
+			if a1 then slotState[1] = math.clamp(math.floor(a1), 1, 4) end
+			if a2 then slotState[2] = math.clamp(math.floor(a2), 1, 4) end
 			ingestTeams(col.teams, col.activeTeam, col.teamSupports)
 		end
 
@@ -8655,7 +8777,7 @@ do
 
 			local function placeMain(cid, slotHint, forceWeak)
 				cid = resolveToken(cid)
-				if type(cid) ~= "string" or cid == "" or cid == "testcard" then return false end
+				if type(cid) ~= "string" or cid == "" then return false end
 				if isSupportCard(cid) then
 					if totalOwnedCard(cid) <= 0 then return false, cid end
 					if not usedSups[cid] then
@@ -8667,14 +8789,16 @@ do
 					return true
 				end
 				local c = cardsById[cid]
-				if not c or c.ownedOnly and totalOwnedCard(cid) <= 0 or cid == "evo_scroll_op" then
+				if not c or (c.ownedOnly and totalOwnedCard(cid) <= 0) or cid:find("^evo_scroll") then
 					if totalOwnedCard(cid) <= 0 then return false, cid end
 				end
 				if usedIds[cid] then return true end
 				local b = pickBorderForCard(cid, (forceWeak ~= nil) and forceWeak or isLoss, maxRarity)
 				if not b then return false, cid end
 				local targetSlot = slotHint
-				if not targetSlot then
+				if c and c.lastSlotOnly == true then
+					targetSlot = 4
+				elseif not targetSlot then
 					-- Greed IF Kasaneru (evo_subaru_route) must be in slot 1 if possible
 					if (cid == "evo_subaru_route" or cid == "evo_subaru_greed") and not wantDeck[1] then
 						targetSlot = 1
@@ -8813,7 +8937,7 @@ do
 						local matched = false
 						for _, tok in ipairs(grp) do
 							local cid = resolveToken(tok)
-							if cid ~= "testcard" and totalOwnedCard(cid) > 0 then
+							if totalOwnedCard(cid) > 0 then
 								local okP = placeMain(cid, nil, isLoss)
 								if okP then matched = true; break end
 							end
@@ -8851,7 +8975,17 @@ do
 			if type(obj.team) == "table" and type(obj.team.includes) == "table" then
 				for _, c in ipairs(obj.team.includes) do table.insert(reqList, c) end
 			end
-			if type(obj.card) == "string" then table.insert(reqList, obj.card) end
+			if type(obj.card) == "string" then
+				-- Put killer card in slot 1 for kill_with / kill_set so it lands the kills!
+				if kind == "kill_with" or kind == "kill_set" then
+					local okP, miss = placeMain(obj.card, 1, isLoss)
+					if not okP then
+						return nil, nil, "Missing card: " .. cardNameOf(miss or obj.card)
+					end
+				else
+					table.insert(reqList, obj.card)
+				end
+			end
 			if type(obj.cards) == "table" then
 				local anyOwned = false
 				for _, c in ipairs(obj.cards) do
@@ -8915,8 +9049,9 @@ do
 				end
 			end
 
-			-- Compact wantDeck slots 1..4 if there are gaps (except when order explicitly placed slots)
-			if type(obj.order) ~= "table" and ev ~= "reinhard_sequence" then
+			-- Compact wantDeck slots 1..4 if there are gaps (except when order or lastSlotOnly placed specific slots)
+			local hasLastSlotCard = (wantDeck[4] ~= nil and cardsById[wantDeck[4].cardId] and cardsById[wantDeck[4].cardId].lastSlotOnly == true)
+			if type(obj.order) ~= "table" and ev ~= "reinhard_sequence" and not hasLastSlotCard then
 				local compactD, compactS = {}, {}
 				local idx = 0
 				for s = 1, 4 do
@@ -9019,6 +9154,14 @@ do
 				end
 			end
 
+			-- Witch Of Frost must FALL: no support on her, best support goes to Aura Monster
+			if ev == "succeed_emilia" then
+				local best = wantSup[2] or wantSup[1]
+				if totalOwnedCard("sup_beatrice") > 0 then best = "sup_beatrice" end
+				wantSup = {}
+				wantSup[2] = best
+			end
+
 			return wantDeck, wantSup, nil
 		end
 
@@ -9064,13 +9207,16 @@ do
 			return not InBattle and LocalPlayer:GetAttribute("InDungeon") ~= true
 		end
 
-		local function applyPartyAndDeck(partyOpt, wantDeck, wantSup, statusCb)
+		local function applyPartyAndDeck(partyOpt, wantDeck, wantSup, statusCb, useCastleSlot)
 			harvestLiveCollectionUpvalues()
 			local pIdx = parsePartyOpt(partyOpt)
 			if not pIdx then
 				return true, "Current Party"
 			end
-			local alreadyActive = (activeTeamIdx == pIdx)
+			-- Which Combat Slot will the game actually fight with?
+			local targetSlot = (slotState.dual and not useCastleSlot) and 2 or 1
+			local curSlotTeam = slotState.dual and (slotState[targetSlot] or activeTeamIdx) or activeTeamIdx
+			local alreadyActive = (curSlotTeam == pIdx)
 			local alreadySameDeck = (not wantDeck) or deckMatchesCurrent(pIdx, wantDeck, wantSup or {})
 			if alreadyActive and alreadySameDeck then
 				return true, "Party " .. tostring(pIdx)
@@ -9081,14 +9227,22 @@ do
 				return false, "Busy in battle (waiting to switch Party)"
 			end
 
-			if activeTeamIdx ~= pIdx then
+			if not Window._questOrigSlots then
+				Window._questOrigSlots = { slotState[1] or activeTeamIdx, slotState[2] or activeTeamIdx, activeTeamIdx }
+			end
+			if slotState.dual then
+				if slotState[targetSlot] ~= pIdx then
+					fireRemote("SwitchTeam", pIdx, false, targetSlot)
+					slotState[targetSlot] = pIdx
+					if targetSlot == 1 then activeTeamIdx = pIdx end
+					task.wait(0.25)
+				end
+			elseif activeTeamIdx ~= pIdx then
 				fireRemote("SwitchTeam", pIdx)
 				activeTeamIdx = pIdx
-				Window._questSwitchedParty = true
 				task.wait(0.22)
-			else
-				Window._questSwitchedParty = true
 			end
+			Window._questSwitchedParty = true
 
 			if wantDeck and not deckMatchesCurrent(pIdx, wantDeck, wantSup or {}) then
 				local curD = teamsCache[pIdx] or {}
@@ -9153,14 +9307,41 @@ do
 			local mainIdx = parsePartyOpt(SavedSelections.mainParty) or 1
 			if Window._questSwitchedParty then
 				harvestLiveCollectionUpvalues()
-				if activeTeamIdx ~= mainIdx then
-					if waitIdleForTeamSwitch(6.0) then
-						fireRemote("SwitchTeam", mainIdx)
-						activeTeamIdx = mainIdx
-						task.wait(0.2)
+				local orig = Window._questOrigSlots
+				if slotState.dual then
+					-- Restore the player's own Combat Settings (Slot 1 / Slot 2 Team)
+					local want1 = (orig and orig[1]) or mainIdx
+					local want2 = (orig and orig[2]) or mainIdx
+					local done = true
+					for slot, want in ipairs({ want1, want2 }) do
+						if slotState[slot] ~= want then
+							local ib = LocalPlayer.PlayerGui:FindFirstChild(slot == 2 and "InBattle2" or "InBattle")
+							if ib and ib:IsA("BoolValue") and ib.Value == true then
+								done = false
+							else
+								fireRemote("SwitchTeam", want, false, slot)
+								slotState[slot] = want
+								if slot == 1 then activeTeamIdx = want end
+								task.wait(0.2)
+							end
+						end
 					end
+					if done then
+						Window._questSwitchedParty = false
+						Window._questOrigSlots = nil
+					end
+				else
+					local want = (orig and orig[3]) or mainIdx
+					if activeTeamIdx ~= want then
+						if waitIdleForTeamSwitch(6.0) then
+							fireRemote("SwitchTeam", want)
+							activeTeamIdx = want
+							task.wait(0.2)
+						end
+					end
+					Window._questSwitchedParty = false
+					Window._questOrigSlots = nil
 				end
-				Window._questSwitchedParty = false
 			end
 			if Window._questPausedTower then
 				Window._questPausedTower = false
@@ -9342,6 +9523,42 @@ do
 			end
 		end
 
+		local WORLD_MINIONS = {
+			FriezaWorld = { "goku", "vegeta" },
+			PainWorld = { "naruto", "kakashi" },
+			DoffyWorld = { "usopp", "sanji" },
+			SukunaWorld = { "itadori", "toji" },
+			AizenWorld = { "rukia", "ichigo" },
+			MakimaWorld = { "power", "denji" },
+			NewWorld = { "ise_tanya_npc", "ise_smith_npc" },
+			BlackCloverWorld = { "bc_magna_npc", "bc_nacht_npc" },
+			HellsingWorld = { "hw_walter", "hw_seras_integra" },
+		}
+
+		local function fmtCooldownShort(sec)
+			sec = math.max(0, math.ceil(tonumber(sec) or 0))
+			if sec >= 60 then
+				return string.format("%dm %02ds", math.floor(sec / 60), sec % 60)
+			end
+			return string.format("%ds", sec)
+		end
+
+		local function tagPlanResources(plan)
+			if type(plan) ~= "table" or not plan.actionable then return plan end
+			local a = plan.action
+			if a == "tower" or a == "room" or a == "hardcore" then
+				plan.needsMove = false
+				plan.needsCastle = (a == "tower") or (getMaxBattleSlots() == 1)
+			elseif a == "route_pick" or a == "cast" or a == "dig" then
+				plan.needsMove = false
+				plan.needsCastle = false
+			else
+				plan.needsMove = true
+				plan.needsCastle = (getMaxBattleSlots() == 1)
+			end
+			return plan
+		end
+
 		-- Determine whether an objective can be solved right now, and build its full execution plan!
 		local bossRotIdx = 0
 		local function planQuestObjective(obj)
@@ -9361,9 +9578,9 @@ do
 				return { actionable = false, reason = "Complete " .. tostring(obj.line) .. " questline first" }
 			elseif kind == "flag" then
 				if obj.flag == "subaru_route_picked" then
-					return { actionable = true, action = "route_pick", noPartyNeeded = true, desc = "Choosing Subaru IF Route" }
+					return tagPlanResources({ actionable = true, action = "route_pick", noPartyNeeded = true, desc = "Choosing Subaru IF Route" })
 				elseif obj.flag == "echidna_talk" then
-					return { actionable = true, action = "echidna", noPartyNeeded = true, desc = "Speaking with Echidna" }
+					return tagPlanResources({ actionable = true, action = "echidna", noPartyNeeded = true, desc = "Speaking with Echidna" })
 				end
 				return { actionable = false, reason = tostring(obj.text or obj.flag or "Manual action required") }
 			end
@@ -9371,27 +9588,31 @@ do
 			-- 2. Non-combat world actions (islands, cast, pickups)
 			if kind == "visit" or kind == "route" then
 				if type(obj.islands) == "table" and #obj.islands > 0 then
-					return { actionable = true, action = "islands", islands = obj.islands, isRoute = (kind == "route"), noPartyNeeded = true, desc = "Visiting islands (" .. table.concat(obj.islands, " -> ") .. ")" }
+					return tagPlanResources({ actionable = true, action = "islands", islands = obj.islands, isRoute = (kind == "route"), noPartyNeeded = true, desc = "Visiting islands (" .. table.concat(obj.islands, " -> ") .. ")" })
 				end
 			elseif kind == "cast" then
-				return { actionable = true, action = "cast", noPartyNeeded = true, desc = "Casting fishing rod at Sky Quarry" }
+				return tagPlanResources({ actionable = true, action = "cast", noPartyNeeded = true, desc = "Casting fishing rod at Sky Quarry" })
 			elseif kind == "item" then
 				local itemKey = tostring(obj.item or "")
 				local prompts = findQuestPickups(itemKey)
 				if #prompts > 0 then
-					return { actionable = true, action = "pickup", pickup = prompts[1], noPartyNeeded = true, desc = "Picking up " .. tostring(prompts[1].name) }
+					return tagPlanResources({ actionable = true, action = "pickup", pickup = prompts[1], noPartyNeeded = true, desc = "Picking up " .. tostring(prompts[1].name) })
 				end
 				if itemKey == "antique_coin" then
-					return { actionable = true, action = "dig", noPartyNeeded = true, desc = "Digging for Antique Coin" }
+					return tagPlanResources({ actionable = true, action = "dig", noPartyNeeded = true, desc = "Digging for Antique Coin" })
 				elseif itemKey == "wind_spirit" then
 					if tostring(CurrentWeatherId):lower() == "windstorm" then
-						return { actionable = true, action = "wind_spirit", noPartyNeeded = true, desc = "Catching Wind Spirit on Abandoned Island" }
+						return tagPlanResources({ actionable = true, action = "wind_spirit", noPartyNeeded = true, desc = "Catching Wind Spirit on Abandoned Island" })
 					end
 					return { actionable = false, reason = "Waiting for Windstorm weather (Abandoned Island)" }
 				elseif itemKey == "cursed_finger" then
+					if isNpcOnCooldown("boss_sukuna") then
+						local rem = getNpcCooldownRemaining("boss_sukuna")
+						return { actionable = false, isCooldown = true, rem = rem, reason = "boss_sukuna cooldown (" .. fmtCooldownShort(rem) .. ")" }
+					end
 					local deck, sups, errD = buildDeckForObjective({ kind = "boss" })
 					if not deck then return { actionable = false, reason = errD } end
-					return { actionable = true, action = "npc", worldId = "SukunaWorld", npcId = "boss_sukuna", diff = "impossible", deck = deck, sups = sups, desc = "Farming Curse King for Cursed Fingers" }
+					return tagPlanResources({ actionable = true, action = "npc", worldId = "SukunaWorld", npcId = "boss_sukuna", diff = "impossible", deck = deck, sups = sups, desc = "Farming Curse King for Cursed Fingers" })
 				elseif itemKey == "adaptation_wheel" then
 					local own = getLiveOwnedItems()
 					local pItem = ((tonumber(own.portal_shibuya_nightmare) or 0) > 0 and "portal_shibuya_nightmare")
@@ -9399,7 +9620,7 @@ do
 					if not pItem then return { actionable = false, reason = "Need Shibuya Portal for Adaptation Wheel" } end
 					local deck, sups, errD = buildDeckForObjective({ kind = "boss" })
 					if not deck then return { actionable = false, reason = errD } end
-					return { actionable = true, action = "portal", worldId = "SukunaWorld", shortId = "shibuya", portalItemId = pItem, deck = deck, sups = sups, desc = "Running Shibuya Portal for Adaptation Wheel" }
+					return tagPlanResources({ actionable = true, action = "portal", worldId = "SukunaWorld", shortId = "shibuya", portalItemId = pItem, deck = deck, sups = sups, desc = "Running Shibuya Portal for Adaptation Wheel" })
 				end
 				return { actionable = false, reason = "Waiting for " .. itemKey .. " pickup to spawn in world" }
 			end
@@ -9412,14 +9633,14 @@ do
 
 			-- Training Dummy objectives (dummyOk == true)
 			if obj.dummyOk == true then
-				return {
+				return tagPlanResources({
 					actionable = true,
 					action = "dummy",
 					dummyPayload = buildDummyPayload(obj),
 					deck = deck,
 					sups = sups,
 					desc = "Training Dummy: " .. tostring(obj.text or kind):sub(1, 52),
-				}
+				})
 			end
 
 			-- Portal wave objectives
@@ -9431,7 +9652,7 @@ do
 				if (tonumber(own[pItem]) or 0) <= 0 then
 					return { actionable = false, reason = "Need " .. pItem .. " in Inventory" }
 				end
-				return { actionable = true, action = "portal", worldId = worldId, shortId = shortId, portalItemId = pItem, deck = deck, sups = sups, desc = "Portal Waves (" .. pItem .. ")" }
+				return tagPlanResources({ actionable = true, action = "portal", worldId = worldId, shortId = shortId, portalItemId = pItem, deck = deck, sups = sups, desc = "Portal Waves (" .. pItem .. ")" })
 			end
 
 			-- Boss / Boss Loss / Boss Set / Lose With / Scripted RZ Bosses
@@ -9445,16 +9666,20 @@ do
 				elseif not targetNpc and ev == "pain_rage_win" then
 					targetNpc = "boss_pain"
 				elseif not targetNpc and kind == "boss_set" and type(obj.npcs) == "table" and #obj.npcs > 0 then
-					-- Pick an off-cooldown boss in rotation
+					local minRem = math.huge
 					for offset = 1, #obj.npcs do
 						local cand = obj.npcs[((bossRotIdx + offset - 1) % #obj.npcs) + 1]
 						if not isNpcOnCooldown(cand) then
 							targetNpc = cand
 							bossRotIdx = (bossRotIdx + offset) % #obj.npcs
 							break
+						else
+							minRem = math.min(minRem, getNpcCooldownRemaining(cand))
 						end
 					end
-					targetNpc = targetNpc or obj.npcs[1]
+					if not targetNpc then
+						return { actionable = false, isCooldown = true, rem = (minRem < math.huge and minRem or 60), reason = "Story Bosses cooldown (" .. fmtCooldownShort(minRem < math.huge and minRem or 60) .. ")" }
+					end
 				elseif not targetNpc and isLoss then
 					targetNpc = "bc_magna_npc"
 				elseif not targetNpc then
@@ -9469,7 +9694,7 @@ do
 						return { actionable = false, reason = whyRaid }
 					end
 					local diff = obj.exactDifficulty or obj.difficulty or "nightmare"
-					return { actionable = true, action = "raid", raidId = raidMeta.id, worldId = raidMeta.worldId, diff = diff, isLoss = isLoss, deck = deck, sups = sups, desc = (isLoss and "Losing to " or "Fighting ") .. raidMeta.id .. " Raid (" .. diff .. ")" }
+					return tagPlanResources({ actionable = true, action = "raid", raidId = raidMeta.id, worldId = raidMeta.worldId, diff = diff, isLoss = isLoss, deck = deck, sups = sups, desc = (isLoss and "Losing to " or "Fighting ") .. raidMeta.id .. " Raid (" .. diff .. ")" })
 				end
 
 				-- Check if targetNpc is a Portal Anomaly Boss
@@ -9489,51 +9714,88 @@ do
 					if not pItem then
 						return { actionable = false, reason = "Need " .. (wantNm and nmId or regId) .. " in Inventory" }
 					end
-					return { actionable = true, action = "portal", worldId = anomMeta.worldId, shortId = anomMeta.short, portalItemId = pItem, deck = deck, sups = sups, desc = "Portal Boss: " .. cardNameOf(targetNpc) }
+					return tagPlanResources({ actionable = true, action = "portal", worldId = anomMeta.worldId, shortId = anomMeta.short, portalItemId = pItem, deck = deck, sups = sups, desc = "Portal Boss: " .. cardNameOf(targetNpc) })
 				end
 
-				-- Standard Story / World NPC
+				-- Standard Story / World NPC: respect Story cooldown when winning (losses have 0 cooldown)!
 				local worldId = NPC_TO_WORLD[targetNpc] or "PainWorld"
+				if (tonumber(NpcMinionsRequired[targetNpc]) or 0) > os.time() then
+					local mins = WORLD_MINIONS[worldId] or {}
+					local readyMins, minRem = {}, math.huge
+					for _, mid in ipairs(mins) do
+						if not isNpcOnCooldown(mid) then
+							table.insert(readyMins, mid)
+						else
+							minRem = math.min(minRem, getNpcCooldownRemaining(mid))
+						end
+					end
+					if #readyMins > 0 then
+						return tagPlanResources({ actionable = true, action = "npc_cycle", worldId = worldId, npcs = readyMins, diff = "normal", deck = deck, sups = sups, desc = "Clearing minions to unlock " .. tostring(targetNpc) })
+					elseif minRem < math.huge then
+						return { actionable = false, isCooldown = true, rem = minRem, reason = "Minions cooldown (" .. fmtCooldownShort(minRem) .. ")" }
+					end
+				end
+				if not isLoss and targetNpc ~= "evo_isshiki" and isNpcOnCooldown(targetNpc) then
+					local rem = getNpcCooldownRemaining(targetNpc)
+					return { actionable = false, isCooldown = true, rem = rem, reason = tostring(targetNpc) .. " cooldown (" .. fmtCooldownShort(rem) .. ")" }
+				end
 				local diff = obj.exactDifficulty or obj.difficulty or (isLoss and "impossible" or "normal")
-				if ev == "pain_rage_win" then diff = "impossible" end
-				return { actionable = true, action = "npc", worldId = worldId, npcId = targetNpc, diff = diff, isLoss = isLoss, deck = deck, sups = sups, desc = (isLoss and "Fast Loss vs " or "Fighting ") .. tostring(targetNpc) .. " (" .. diff .. ")" }
+				if ev == "pain_rage_win" or ev == "succeed_emilia" then diff = "impossible" end
+				return tagPlanResources({ actionable = true, action = "npc", worldId = worldId, npcId = targetNpc, diff = diff, isLoss = isLoss, deck = deck, sups = sups, desc = (isLoss and "Fast Loss vs " or "Fighting ") .. tostring(targetNpc) .. " (" .. diff .. ")" })
 			end
 
 			-- Dungeon objectives
 			if kind == "dungeon_kill" or kind == "dungeon_floor" or kind == "stages" or kind == "boss_count_crew" or obj.mode == "dungeon" then
 				local dId = obj.dungeon or pickDungeonForEnemy(obj.enemy or obj.enemyTag)
-				return { actionable = true, action = "dungeon", dungeonId = dId, deck = deck, sups = sups, desc = "Dungeon (" .. tostring(dId) .. "): " .. tostring(obj.text or kind):sub(1, 46) }
+				return tagPlanResources({ actionable = true, action = "dungeon", dungeonId = dId, deck = deck, sups = sups, desc = "Dungeon (" .. tostring(dId) .. "): " .. tostring(obj.text or kind):sub(1, 46) })
 			end
 
 			-- Hardcore Tower / Infinite Room / Infinity Castle Floors
 			if kind == "hardcore" then
-				return { actionable = true, action = "hardcore", targetFloor = tonumber(obj.floor) or 1000, deck = deck, sups = sups, desc = "Hardcore Tower F" .. tostring(obj.floor or 1000) }
+				return tagPlanResources({ actionable = true, action = "hardcore", targetFloor = tonumber(obj.floor) or 1000, deck = deck, sups = sups, desc = "Hardcore Tower F" .. tostring(obj.floor or 1000) })
 			elseif kind == "room" then
-				return { actionable = true, action = "room", room = tonumber(obj.room) or 1000, deck = deck, sups = sups, desc = "Infinite Room " .. tostring(obj.room or 1000) }
+				return tagPlanResources({ actionable = true, action = "room", room = tonumber(obj.room) or 1000, deck = deck, sups = sups, desc = "Infinite Room " .. tostring(obj.room or 1000) })
 			elseif kind == "floor" or kind == "floor_wins" then
 				local noSpeedPet = (obj.petsOk ~= true) and tostring(obj.text or ""):lower():find("pet") ~= nil
-				return { actionable = true, action = "tower", noSpeedPet = noSpeedPet, deck = deck, sups = sups, desc = "Infinity Castle: " .. tostring(obj.text or kind):sub(1, 48) }
+				return tagPlanResources({ actionable = true, action = "tower", noSpeedPet = noSpeedPet, deck = deck, sups = sups, desc = "Infinity Castle: " .. tostring(obj.text or kind):sub(1, 48) })
 			end
 
 			-- Trial boss win for Subaru Greed S3.2
 			if kind == "trial_win" then
-				return { actionable = true, action = "trial_any_boss", deck = deck, sups = sups, desc = "Fighting Trial Boss with Greed IF team" }
+				return tagPlanResources({ actionable = true, action = "trial_any_boss", deck = deck, sups = sups, desc = "Fighting Trial Boss with Greed IF team" })
 			end
 
 			-- Kill sets / enemy tags / counters / kill_with / kill_team
-			if kind == "kill_set" then
-				return { actionable = true, action = "npc_cycle", worldId = "AizenWorld", npcs = { "rukia", "ichigo", "boss_aizen" }, diff = "normal", deck = deck, sups = sups, desc = "Farming Soul Society targets" }
-			elseif obj.enemyTag == "arrancar" then
-				return { actionable = true, action = "npc_cycle", worldId = "AizenWorld", npcs = { "boss_aizen", "ichigo", "rukia" }, diff = "normal", deck = deck, sups = sups, desc = "Farming Arrancars (Soul Society)" }
+			if kind == "kill_set" or obj.enemyTag == "arrancar" then
+				local candNpcs = (kind == "kill_set") and { "rukia", "ichigo" } or { "boss_aizen", "ichigo", "rukia" }
+				local readyNpcs, minRem = {}, math.huge
+				for _, nid in ipairs(candNpcs) do
+					if not isNpcOnCooldown(nid) then
+						table.insert(readyNpcs, nid)
+					else
+						minRem = math.min(minRem, getNpcCooldownRemaining(nid))
+					end
+				end
+				if #readyNpcs > 0 then
+					local label = (kind == "kill_set") and "Soul Society targets (" .. table.concat(readyNpcs, ", ") .. ")" or "Arrancars (" .. table.concat(readyNpcs, ", ") .. ")"
+					return tagPlanResources({ actionable = true, action = "npc_cycle", worldId = "AizenWorld", npcs = readyNpcs, diff = "normal", deck = deck, sups = sups, desc = "Story: " .. label })
+				end
+				-- All Soul Society Story NPCs are on cooldown -> yield physical movement so Fishing / Story Farm runs during cooldown!
+				local cdSec = (minRem < math.huge) and minRem or 60
+				return { actionable = false, isCooldown = true, rem = cdSec, reason = "Soul Society cooldown (" .. fmtCooldownShort(cdSec) .. ")" }
 			elseif obj.enemyTag == "assassin" or obj.enemyTag == "green_goblin" then
 				local dId = pickDungeonForEnemy(obj.enemyTag)
-				return { actionable = true, action = "dungeon", dungeonId = dId, deck = deck, sups = sups, desc = "Farming " .. tostring(obj.enemyTag) .. " in Dungeon" }
+				return tagPlanResources({ actionable = true, action = "dungeon", dungeonId = dId, deck = deck, sups = sups, desc = "Farming " .. tostring(obj.enemyTag) .. " in Dungeon" })
 			elseif obj.stat == "boss_army" then
-				return { actionable = true, action = "npc", worldId = "FriezaWorld", npcId = "boss_frieza", diff = "normal", deck = deck, sups = sups, desc = "Fighting Boss with Summon Army" }
+				if isNpcOnCooldown("boss_frieza") then
+					local rem = getNpcCooldownRemaining("boss_frieza")
+					return { actionable = false, isCooldown = true, rem = rem, reason = "boss_frieza cooldown (" .. fmtCooldownShort(rem) .. ")" }
+				end
+				return tagPlanResources({ actionable = true, action = "npc", worldId = "FriezaWorld", npcId = "boss_frieza", diff = "normal", deck = deck, sups = sups, desc = "Fighting Boss with Summon Army" })
 			elseif obj.stat == "freeze_shark" then
-				return { actionable = true, action = "dungeon", dungeonId = "marine", deck = deck, sups = sups, desc = "Freezing Sharks in Marine Dungeon" }
+				return tagPlanResources({ actionable = true, action = "dungeon", dungeonId = "marine", deck = deck, sups = sups, desc = "Freezing Sharks in Marine Dungeon" })
 			elseif kind == "kill_with" or kind == "kill_team" or kind == "counter" then
-				return { actionable = true, action = "tower", deck = deck, sups = sups, desc = "Farming kills/ability in Castle: " .. tostring(obj.text or kind):sub(1, 42) }
+				return tagPlanResources({ actionable = true, action = "tower", deck = deck, sups = sups, desc = "Farming kills/ability in Castle: " .. tostring(obj.text or kind):sub(1, 42) })
 			end
 
 			return { actionable = false, reason = "Unsupported objective (" .. kind .. ")" }
@@ -9566,7 +9828,7 @@ do
 			if not activeFn() or not Window._alive then return false end
 
 			if not plan.noPartyNeeded then
-				local okParty, partyDesc = applyPartyAndDeck(partyOpt, plan.deck, plan.sups, setStatus)
+				local okParty, partyDesc = applyPartyAndDeck(partyOpt, plan.deck, plan.sups, setStatus, plan.action == "tower")
 				if not okParty then
 					setStatus("⏳ " .. tostring(partyDesc))
 					task.wait(0.8)
@@ -9588,20 +9850,31 @@ do
 				return true
 
 			elseif act == "echidna" then
+				-- Echidna lives in the Tea Garden (Maps.EchidnaTeaGarden."Echidna NPC"), prompt = HumanoidRootPart.TrialPrompt ("Talk")
 				pcall(function() fireRemote("EchidnaQuickTravel") end)
-				task.wait(1.2)
-				teleportNearNpc("Echidna", 2.5)
-				task.wait(0.4)
-				for _, d in ipairs(workspace:GetDescendants()) do
-					if d:IsA("ProximityPrompt") and d.Enabled then
-						local nm = (d.ObjectText .. " " .. d.ActionText .. " " .. (d.Parent and d.Parent.Name or "")):lower()
-						if nm:find("echidna") then
-							if fireproximityprompt then pcall(fireproximityprompt, d) end
-							break
+				task.wait(2.2)
+				local maps = workspace:FindFirstChild("Maps")
+				local garden = maps and maps:FindFirstChild("EchidnaTeaGarden")
+				local npc = garden and garden:FindFirstChild("Echidna NPC")
+				local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+				if npc and hrp then
+					pcall(function() hrp.CFrame = npc:GetPivot() * CFrame.new(0, 0, -5) end)
+					task.wait(1.2)
+					local pr = npc:FindFirstChild("TrialPrompt", true)
+					if not pr then
+						for _, d in ipairs(npc:GetDescendants()) do
+							if d:IsA("ProximityPrompt") then pr = d; break end
 						end
 					end
+					if pr and fireproximityprompt then pcall(fireproximityprompt, pr) end
+					task.wait(1.0)
+					local tg = LocalPlayer.PlayerGui:FindFirstChild("TrialGui")
+					local tm = tg and tg:FindFirstChild("Main")
+					if tm and tm:IsA("GuiObject") then tm.Visible = false end
+				else
+					teleportNearNpc("Echidna", 2.5)
 				end
-				task.wait(0.8)
+				task.wait(0.5)
 				return true
 
 			elseif act == "islands" then
@@ -9671,24 +9944,47 @@ do
 				return true
 
 			elseif act == "npc" or act == "npc_cycle" then
-				if curQuestWorld ~= plan.worldId then
+				local targets = {}
+				if act == "npc_cycle" and type(plan.npcs) == "table" then
+					for _, nid in ipairs(plan.npcs) do
+						if plan.isLoss or not isNpcOnCooldown(nid) then
+							table.insert(targets, nid)
+						end
+					end
+				elseif plan.npcId and (plan.isLoss or plan.npcId == "evo_isshiki" or not isNpcOnCooldown(plan.npcId)) then
+					table.insert(targets, plan.npcId)
+				end
+				if #targets == 0 then
+					return false
+				end
+				-- Always verify target NPC exists in workspace (Fishing or Story Farm may have teleported us away!)
+				if not findNpcModel(targets[1]) then
 					fireRemote("TeleportToWorld", plan.worldId)
 					curQuestWorld = plan.worldId
-					task.wait(1.5)
+					local tw = os.clock()
+					while activeFn() and not findNpcModel(targets[1]) and (os.clock() - tw) < 4.0 do
+						task.wait(0.2)
+					end
+					task.wait(0.35)
 				end
-				local npcId = plan.npcId
-				if act == "npc_cycle" and type(plan.npcs) == "table" and #plan.npcs > 0 then
-					npcCycleCursor = (npcCycleCursor % #plan.npcs) + 1
-					npcId = plan.npcs[npcCycleCursor]
+				for _, npcId in ipairs(targets) do
+					if not activeFn() then break end
+					if not plan.isLoss and npcId ~= "evo_isshiki" and isNpcOnCooldown(npcId) then
+						continue
+					end
+					teleportNearNpc(npcId, 2.2)
+					task.wait(0.15)
+					fireRemote("SetNPCDifficulty", npcId, plan.diff or "normal")
+					task.wait(0.1)
+					local seqBefore = BattleSeq
+					LastBattleResult = nil
+					LastAttemptedNpcId = npcId
+					fireRemote("StartNPCBattle", npcId)
+					waitQuestBattleEnd(activeFn, seqBefore, 55)
+					if LastBattleResult == "cooldown" or LastBattleResult == "minions_required" then
+						break
+					end
 				end
-				teleportNearNpc(npcId, 2.2)
-				task.wait(0.15)
-				fireRemote("SetNPCDifficulty", npcId, plan.diff or "normal")
-				task.wait(0.1)
-				local seqBefore = BattleSeq
-				LastBattleResult = nil
-				fireRemote("StartNPCBattle", npcId)
-				waitQuestBattleEnd(activeFn, seqBefore, 55)
 				return true
 
 			elseif act == "raid" then
@@ -10147,6 +10443,8 @@ do
 				local myTok = solveTrialTok
 				if not on then
 					Window._trialSolverDemanding = false
+					Window._trialSolverNeedsMove = false
+					Window._trialSolverNeedsCastle = false
 					TrialSolverLbl:UpdateName("Auto Solver: OFF", Color3.fromRGB(190, 220, 255))
 					if QE then task.spawn(QE.restoreMainPartyIfNeeded) end
 					return
@@ -10160,6 +10458,8 @@ do
 						local st = trialState
 						if type(st) ~= "table" or not QE then
 							Window._trialSolverDemanding = false
+							Window._trialSolverNeedsMove = false
+							Window._trialSolverNeedsCastle = false
 							TrialSolverLbl:UpdateName("Auto Solver: Waiting for TrialSync...", Color3.fromRGB(190, 220, 255))
 							task.wait(1.0)
 						else
@@ -10168,14 +10468,17 @@ do
 								TrialSolverLbl:UpdateName("Solver: " .. msg, col or Color3.fromRGB(125, 211, 252))
 							end)
 							if not claimedOrBoss then
-								-- 2. Scan active Trial lines (Part objectives + Daily Key objectives) for the first actionable task!
+								-- 2. Scan active Trial lines: if a Story objective is on cooldown and Fishing/Story Farm is ON,
+								--    yield physical movement & restore Main Party so Story Farm & Auto Fishing run cleanly during cooldown!
 								local chosenPlan = nil
 								local chosenTitle = nil
 								local waitReasons = {}
+								local cooldownReasons = {}
+								local storyFarmNeedsTurn = Flags.AutoFarmOrder == true and (Window._hasReadyStoryTargets and Window._hasReadyStoryTargets() == true)
+								local wantYieldMoveOnCd = (Flags.AutoFish == true or Flags.AutoFarmOrder == true)
 
 								for _, line in ipairs(st.lines or {}) do
 									if type(line) == "table" and not line.completed then
-										-- Check Part objectives if not yet at Final Boss
 										if not line.final and type(line.objectives) == "table" then
 											for idx, o in ipairs(line.objectives) do
 												if type(o) == "table" and o.done ~= true then
@@ -10183,10 +10486,19 @@ do
 													if schemaObj then
 														local plan = QE.planQuestObjective(schemaObj)
 														if plan.actionable then
-															chosenPlan = plan
-															chosenTitle = tostring(line.name or line.id) .. " • " .. tostring(o.text or "")
-															break
+															-- If an earlier Trial Story objective is on cooldown and Fishing/StoryFarm is ON,
+															-- skip movement/dungeon hijacks (or yield completely if Story Farm has ready targets)
+															local isContinuousGrind = (plan.action == "dungeon" or plan.action == "tower" or plan.action == "room" or plan.action == "hardcore")
+															local skipForCdRotation = (#cooldownReasons > 0 and wantYieldMoveOnCd and isContinuousGrind)
+															if not skipForCdRotation then
+																chosenPlan = plan
+																chosenTitle = tostring(line.name or line.id) .. " • " .. tostring(o.text or "")
+																break
+															end
 														elseif plan.reason then
+															if plan.isCooldown then
+																table.insert(cooldownReasons, tostring(line.id) .. ": " .. tostring(plan.reason))
+															end
 															table.insert(waitReasons, tostring(line.id) .. ": " .. tostring(plan.reason))
 														end
 													end
@@ -10195,7 +10507,6 @@ do
 										end
 										if chosenPlan then break end
 
-										-- Also check Daily Trial Key objectives (especially needed when at Final Boss with 0 keys, or for extra keys!)
 										local dl = line.daily
 										if type(dl) == "table" and dl.claimed ~= true and dl.ready ~= true and dl.blocked ~= true and type(dl.objectives) == "table" then
 											for idx, o in ipairs(dl.objectives) do
@@ -10204,10 +10515,17 @@ do
 													if schemaObj then
 														local plan = QE.planQuestObjective(schemaObj)
 														if plan.actionable then
-															chosenPlan = plan
-															chosenTitle = tostring(line.name or line.id) .. " [Daily] • " .. tostring(o.text or "")
-															break
+															local isContinuousGrind = (plan.action == "dungeon" or plan.action == "tower" or plan.action == "room" or plan.action == "hardcore")
+															local skipForCdRotation = (#cooldownReasons > 0 and wantYieldMoveOnCd and isContinuousGrind)
+															if not skipForCdRotation then
+																chosenPlan = plan
+																chosenTitle = tostring(line.name or line.id) .. " [Daily] • " .. tostring(o.text or "")
+																break
+															end
 														elseif plan.reason then
+															if plan.isCooldown then
+																table.insert(cooldownReasons, tostring(line.id) .. " daily: " .. tostring(plan.reason))
+															end
 															table.insert(waitReasons, tostring(line.id) .. " daily: " .. tostring(plan.reason))
 														end
 													end
@@ -10220,17 +10538,23 @@ do
 
 								if not chosenPlan then
 									Window._trialSolverDemanding = false
+									Window._trialSolverNeedsMove = false
+									Window._trialSolverNeedsCastle = false
 									QE.restoreMainPartyIfNeeded()
-									local why = (#waitReasons > 0 and waitReasons[1]) or "All doable objectives done / waiting"
-									TrialSolverLbl:UpdateName("⏸ Standby: " .. why, Color3.fromRGB(253, 186, 116))
-									task.wait(2.0)
+									local why = (#cooldownReasons > 0 and cooldownReasons[1]) or (#waitReasons > 0 and waitReasons[1]) or "All doable objectives done / waiting"
+									TrialSolverLbl:UpdateName("⏸ Cooldown/Standby (Fishing/Story active): " .. why, Color3.fromRGB(253, 186, 116))
+									task.wait(1.5)
 								else
+									Window._trialSolverNeedsMove = (chosenPlan.needsMove == true)
+									Window._trialSolverNeedsCastle = (chosenPlan.needsCastle == true)
 									Window._trialSolverDemanding = true
 									local blocker = getHigherPriorityBlocker("Auto Trials Solver")
 									if blocker then
 										TrialSolverLbl:UpdateName("⏸ Paused for " .. tostring(blocker), Color3.fromRGB(253, 186, 116))
 										if blocker ~= "Auto Evo Solver" then
 											Window._trialSolverDemanding = false
+											Window._trialSolverNeedsMove = false
+											Window._trialSolverNeedsCastle = false
 											QE.restoreMainPartyIfNeeded()
 										end
 										task.wait(1.2)
@@ -10255,6 +10579,8 @@ do
 					end
 					if solveTrialTok == myTok then
 						Window._trialSolverDemanding = false
+						Window._trialSolverNeedsMove = false
+						Window._trialSolverNeedsCastle = false
 						if QE then QE.restoreMainPartyIfNeeded() end
 					end
 				end)
@@ -10587,17 +10913,23 @@ do
 
 							if not chosenPlan then
 								Window._evoSolverDemanding = false
+								Window._evoSolverNeedsMove = false
+								Window._evoSolverNeedsCastle = false
 								QE.restoreMainPartyIfNeeded()
 								local why = (#waitReasons > 0 and waitReasons[1]) or "Waiting on collection / passive requirement"
 								EvoSolverLbl:UpdateName("⏸ Standby: " .. why, Color3.fromRGB(253, 186, 116))
 								task.wait(2.0)
 							else
+								Window._evoSolverNeedsMove = (chosenPlan.needsMove == true)
+								Window._evoSolverNeedsCastle = (chosenPlan.needsCastle == true)
 								Window._evoSolverDemanding = true
 								local blocker = getHigherPriorityBlocker("Auto Evo Solver")
 								if blocker then
 									EvoSolverLbl:UpdateName("⏸ Paused for " .. tostring(blocker), Color3.fromRGB(253, 186, 116))
 									if blocker ~= "Auto Trials Solver" then
 										Window._evoSolverDemanding = false
+										Window._evoSolverNeedsMove = false
+										Window._evoSolverNeedsCastle = false
 										QE.restoreMainPartyIfNeeded()
 									end
 									task.wait(1.2)
@@ -10621,6 +10953,8 @@ do
 					end
 					if solveEvoTok == myTok then
 						Window._evoSolverDemanding = false
+						Window._evoSolverNeedsMove = false
+						Window._evoSolverNeedsCastle = false
 						if QE then QE.restoreMainPartyIfNeeded() end
 					end
 				end)
@@ -11496,6 +11830,18 @@ local function fishMoveToSpot()
 	local standPos = spot.pos
 	local dist = (hrp.Position - standPos).Magnitude
 	if spot.isBestFixed and dist > 350 then
+		local npcsNow = workspace:FindFirstChild("NPCs")
+		local inLob = npcsNow ~= nil and (npcsNow:FindFirstChild("FishermanNPC") ~= nil or npcsNow:FindFirstChild("FishingGuideNPC") ~= nil)
+		if not inLob then
+			fireRemote("TeleportToWorld", "lobby")
+			local tl = os.clock()
+			while Flags.AutoFish and (os.clock() - tl) < 4.5 do
+				task.wait(0.15)
+				local n2 = workspace:FindFirstChild("NPCs")
+				if n2 and (n2:FindFirstChild("FishermanNPC") ~= nil or n2:FindFirstChild("FishingGuideNPC") ~= nil) then break end
+			end
+			task.wait(0.3)
+		end
 		fireRemote("FishingIslandTeleport", "sky_quarry")
 		if Window._waitNotPaused then Window._waitNotPaused(1.2) end
 		task.wait(1.0)
