@@ -1,0 +1,3261 @@
+--[[
+    ABA - Ranked Duo
+    ------------------------------------------------------------------
+    Runs on BOTH accounts at once:
+      1. Both enter the Ranked 1v1 queue on the exact same server-time slot
+      2. Both skip ban phase + pick a character
+      3. MAIN walks to ALT and attacks; ALT stays AFK and never fights back
+      4. If the opponent is NOT the partner account, the client leaves the
+         match (ReturnToMenu) and searches again
+      5. After the match both are returned to the lobby and the loop repeats
+
+    The script re-queues itself through queue_on_teleport() using the file
+    CFG.FILE (keep this script saved under that name in the executor's
+    workspace folder, e.g. writefile("aba_ranked_duo_2.lua", source)).
+]]
+
+local CFG = {
+    GAME_ID = 578392296,      -- Anime Battle Arena
+    HUB_PLACE = 1458767429,   -- main game / MainMenu place
+    LOBBY_PLACE = 2008032602, -- ranked lobby place
+    FILE = "aba_ranked_duo_2.lua",
+}
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+
+--// only run inside Anime Battle Arena (any account works)
+if game.GameId ~= CFG.GAME_ID then return end
+local player = Players.LocalPlayer
+if not player then
+    repeat task.wait(0.1) until Players.LocalPlayer
+    player = Players.LocalPlayer
+end
+
+--// self re-exec after every teleport (clear first so the queue never stacks up)
+local function clearTeleportQueue()
+    pcall(function() if clear_teleport_queue then clear_teleport_queue() end end)
+    pcall(function() if clearteleportqueue then clearteleportqueue() end end)
+    pcall(function() if clearqueueonteleport then clearqueueonteleport() end end)
+end
+clearTeleportQueue()
+pcall(queue_on_teleport, string.format("loadstring(readfile(%q))()", CFG.FILE))
+
+--// lowest graphics quality on the farm clients (less RAM/VRAM at map load)
+local origQuality = nil
+pcall(function() origQuality = settings().Rendering.QualityLevel end)
+pcall(function()
+    settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+end)
+
+local pg = player:WaitForChild("PlayerGui", 30)
+
+--// single instance per client
+shared.ABARankedDuo = shared.ABARankedDuo or { gen = 0 }
+if type(shared.ABARankedDuo.cleanup) == "function" then
+    pcall(shared.ABARankedDuo.cleanup)
+    shared.ABARankedDuo.cleanup = nil
+end
+shared.ABARankedDuo.gen = shared.ABARankedDuo.gen + (1)
+local MY_GEN = shared.ABARankedDuo.gen
+
+local PARTNER = ""
+local ACCENT = Color3.fromRGB(61, 220, 132)
+
+-- in-memory ring buffer only; console output stays off (prevents console lag over long sessions)
+local LOG_KEEP = 40
+local logRing, logRingPos, logRingCount = {}, 0, 0
+local function log(...)
+    local parts = {}
+    for i = 1, select("#", ...) do parts[i] = tostring(select(i, ...)) end
+    local line = table.concat(parts, " ")
+    logRingPos = (logRingPos % LOG_KEEP) + 1
+    logRing[logRingPos] = line
+    if logRingCount < LOG_KEEP then logRingCount = logRingCount + (1) end
+    if shared.ABARankedDuo and shared.ABARankedDuo.debug == true then
+        pcall(print, "[DUO:" .. player.Name .. "]", line)
+    end
+end
+shared.ABARankedDuo.getLog = function()
+    local out = {}
+    if logRingCount < LOG_KEEP then
+        for i = 1, logRingCount do out[i] = logRing[i] end
+    else
+        for i = 1, LOG_KEEP do
+            local idx = ((logRingPos + i - 1) % LOG_KEEP) + 1
+            out[i] = logRing[idx]
+        end
+    end
+    return out
+end
+
+--// default PlayerModule controls overwrite Humanoid:Move every frame; disable so Move() sticks
+local controlsDisabled = false
+local lastControlsTry = 0
+local function ensureControlsDisabled()
+    if controlsDisabled then return end
+    local t = os.clock()
+    if t - lastControlsTry < 0.5 then return end
+    lastControlsTry = t
+    local ps = player:FindFirstChild("PlayerScripts")
+    local pm = ps and ps:FindFirstChild("PlayerModule")
+    if not pm then return end
+    local ok, controls = pcall(function() return require(pm):GetControls() end)
+    if ok and controls then
+        pcall(function() controls:Disable() end)
+        controlsDisabled = true
+        log("CONTROLS", "disabled")
+    end
+end
+
+--=====================================================================
+-- persistent stats (per-account file avoids cross-client write races)
+--=====================================================================
+local STATS_FILE_MINE = "aba_duo_stats_" .. player.Name .. ".txt"
+local stat = { matches = 0, wins = 0, losses = 0 }
+
+local function loadStats()
+    local ok, data = pcall(readfile, STATS_FILE_MINE)
+    if ok and type(data) == "string" then
+        local m, w, l = data:match("^(%d+),(%d+),(%d+)$")
+        if m then
+            stat.matches = tonumber(m) or 0
+            stat.wins = tonumber(w) or 0
+            stat.losses = tonumber(l) or 0
+        end
+    end
+end
+
+local function saveStats()
+    pcall(writefile, STATS_FILE_MINE, string.format("%d,%d,%d", stat.matches, stat.wins, stat.losses))
+end
+
+loadStats()
+
+--=====================================================================
+-- options (saved per account)
+--=====================================================================
+local opt = {
+    cfgVersion = 6,
+    autoQueue = true,
+    autoFight = true,
+    attack = true,
+    noShiftLock = true,
+    lowRam = true,
+    paused = false,
+    pauseKey = "P",
+    autoReconnect = true,
+    strictElo = false,
+    queueMode = "1v1",
+    fpsBoost = true,
+    hideMap = true,
+    hideUI = true,
+    blackScreen = true,
+    hideOnExec = true,
+    largeWindow = true,
+    hideExtra = true,
+    fpsCap = 120,
+    mobileBtn = UIS.TouchEnabled,
+    partner = "",
+    character = "",
+    ownedCache = "",
+    autoPick = true,
+    autoLeave = true,
+    autoClaim = true,
+    region = "",
+    lastRegionJoin = 0,
+    autoRestartMatches = 0,
+    toggleKey = "RightShift",
+    mobileX = 16,
+    mobileY = 140,
+}
+local CFG_FILE = "aba_duo_cfg_" .. player.Name .. ".txt"
+
+local function saveConfig()
+    local lines = {}
+    for k, v in pairs(opt) do
+        if type(v) == "boolean" then
+            lines[#lines + 1] = k .. "=" .. tostring(v)
+        elseif type(v) == "number" then
+            lines[#lines + 1] = k .. "=" .. tostring(math.floor(v))
+        elseif type(v) == "string" then
+            lines[#lines + 1] = k .. "=" .. v
+        end
+    end
+    table.sort(lines)
+    pcall(writefile, CFG_FILE, table.concat(lines, "\n"))
+end
+
+local function loadConfig()
+    local ok, data = pcall(readfile, CFG_FILE)
+    if not ok or type(data) ~= "string" then return end
+    for line in data:gmatch("[^\r\n]+") do
+        local k, v = line:match("^([%w_]+)%s*=%s*(.-)%s*$")
+        if k and opt[k] ~= nil then
+            if type(opt[k]) == "boolean" then
+                opt[k] = v:lower() == "true"
+            elseif type(opt[k]) == "number" then
+                local n = tonumber(v)
+                if n then opt[k] = n end
+            elseif type(opt[k]) == "string" then
+                if k == "partner" then
+                    if v:match("^[%w_]*$") then opt[k] = v end
+                elseif k == "toggleKey" or k == "pauseKey" then
+                    if v:match("^[%w_]+$") and Enum.KeyCode[v] then opt[k] = v end
+                elseif k == "queueMode" then
+                    if v == "1v1" or v == "2v2" or v == "3v3" then opt[k] = v end
+                elseif k == "region" then
+                    if v:match("^[%w_ ]*$") then opt[k] = v end
+                elseif k == "character" then
+                    local name = v:match("^%s*(.-)%s*$")
+                    if name == "" or (#name <= 40 and name:match("^[^%c=]+$")) then opt[k] = name end
+                elseif k == "ownedCache" then
+                    if #v <= 4000 and v:match("^[^%c=]*$") then opt[k] = v end
+                end
+            end
+        end
+    end
+    log("CFG_LOAD", CFG_FILE)
+end
+
+loadConfig()
+local cfgVer = tonumber(opt.cfgVersion) or 0
+if cfgVer < 3 then
+    -- v3: enable the new visual/performance options on existing configs
+    opt.blackScreen = true
+    opt.hideOnExec = true
+    opt.largeWindow = true
+    opt.hideExtra = true
+    opt.hideMap = true
+    opt.fpsCap = 120
+    log("CFG_MIGRATE", "v3")
+end
+if cfgVer < 4 then
+    -- v4: automation pause, auto reconnect, ELO filter, queue mode
+    opt.paused = false
+    if type(opt.autoReconnect) ~= "boolean" then opt.autoReconnect = true end
+    if type(opt.pauseKey) ~= "string" or not Enum.KeyCode[opt.pauseKey] then opt.pauseKey = "P" end
+    if opt.pauseKey == opt.toggleKey then opt.pauseKey = "P" end
+    if opt.queueMode ~= "1v1" and opt.queueMode ~= "2v2" and opt.queueMode ~= "3v3" then opt.queueMode = "1v1" end
+    if type(opt.strictElo) ~= "boolean" then opt.strictElo = false end
+    log("CFG_MIGRATE", "v4")
+end
+if cfgVer < 5 then
+    -- v5: disable shift lock without overwriting existing user preferences
+    if type(opt.noShiftLock) ~= "boolean" then opt.noShiftLock = true end
+    log("CFG_MIGRATE", "v5")
+end
+if cfgVer < 6 then
+    -- v6: enable Low RAM Mode (audio/texture/material purge + ABA low settings)
+    opt.lowRam = true
+    log("CFG_MIGRATE", "v6")
+end
+opt.cfgVersion = 6
+if type(opt.fpsCap) ~= "number" or opt.fpsCap < 0 or opt.fpsCap > 360 then opt.fpsCap = 120 end
+if opt.pauseKey == opt.toggleKey then opt.pauseKey = "P" end
+saveConfig()
+PARTNER = opt.partner or ""
+
+--=====================================================================
+-- performance / visual helpers (FPS Boost, Hide Map, Auto Hide UI)
+--=====================================================================
+local savedLighting = nil
+local function applyFpsBoost(on)
+    pcall(function()
+        settings().Rendering.QualityLevel = on and Enum.QualityLevel.Level01 or (origQuality or Enum.QualityLevel.Level01)
+    end)
+    local L = game:GetService("Lighting")
+    if on then
+        if not savedLighting then
+            savedLighting = {
+                GlobalShadows = L.GlobalShadows,
+                Brightness = L.Brightness,
+                EnvironmentDiffuseScale = L.EnvironmentDiffuseScale,
+                EnvironmentSpecularScale = L.EnvironmentSpecularScale,
+                FogEnd = L.FogEnd,
+                post = {},
+            }
+            for _, d in ipairs(L:GetChildren()) do
+                if d:IsA("PostEffect") then
+                    savedLighting.post[d] = d.Enabled
+                    pcall(function() d.Enabled = false end)
+                end
+            end
+        end
+        pcall(function()
+            L.GlobalShadows = false
+            L.EnvironmentDiffuseScale = 0
+            L.EnvironmentSpecularScale = 0
+            L.FogEnd = 1e6
+        end)
+    elseif savedLighting then
+        pcall(function()
+            L.GlobalShadows = savedLighting.GlobalShadows
+            L.Brightness = savedLighting.Brightness
+            L.EnvironmentDiffuseScale = savedLighting.EnvironmentDiffuseScale
+            L.EnvironmentSpecularScale = savedLighting.EnvironmentSpecularScale
+            L.FogEnd = savedLighting.FogEnd
+        end)
+        for d, en in pairs(savedLighting.post) do
+            if d and d.Parent then pcall(function() d.Enabled = en end) end
+        end
+        savedLighting = nil
+    end
+end
+
+local FX_CLASSES = {
+    ParticleEmitter = true, Trail = true, Beam = true, Smoke = true,
+    Fire = true, Sparkles = true, Explosion = true, Highlight = true,
+}
+local savedFx = setmetatable({}, { __mode = "k" })
+local fxConn = nil
+local function hideFx(d)
+    if savedFx[d] ~= nil then return end
+    savedFx[d] = d.Enabled
+    pcall(function() d.Enabled = false end)
+end
+local function applyFx(on)
+    if on then
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if FX_CLASSES[d.ClassName] then hideFx(d) end
+        end
+        for _, d in ipairs(game:GetService("Lighting"):GetDescendants()) do
+            if FX_CLASSES[d.ClassName] then hideFx(d) end
+        end
+        if not fxConn then
+            fxConn = workspace.DescendantAdded:Connect(function(d)
+                if opt.fpsBoost and FX_CLASSES[d.ClassName] then hideFx(d) end
+            end)
+        end
+    else
+        if fxConn then fxConn:Disconnect(); fxConn = nil end
+        for d, en in pairs(savedFx) do
+            if d and d.Parent then pcall(function() d.Enabled = en end) end
+            savedFx[d] = nil
+        end
+    end
+end
+
+local hiddenParts = setmetatable({}, { __mode = "k" })
+local mapConn = nil
+local function inLiveSubtree(inst)
+    local p = inst
+    while p and p ~= workspace do
+        if p.Name == "Live" or p == workspace.CurrentCamera then return true end
+        p = p.Parent
+    end
+    return false
+end
+local function hideMapPart(p)
+    if hiddenParts[p] ~= nil then return end
+    if inLiveSubtree(p) then return end
+    hiddenParts[p] = p.LocalTransparencyModifier
+    pcall(function() p.LocalTransparencyModifier = 1 end)
+end
+local function applyHideMap(on)
+    if on then
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("BasePart") then hideMapPart(d) end
+        end
+        if not mapConn then
+            mapConn = workspace.DescendantAdded:Connect(function(d)
+                if opt.hideMap and d:IsA("BasePart") then hideMapPart(d) end
+            end)
+        end
+    else
+        if mapConn then mapConn:Disconnect(); mapConn = nil end
+        for p, orig in pairs(hiddenParts) do
+            if p and p.Parent then pcall(function() p.LocalTransparencyModifier = orig end) end
+            hiddenParts[p] = nil
+        end
+    end
+end
+
+-- visual/performance helpers grouped in one table to keep locals low
+CFG.vis = { LARGE_SCALE = 1.15, savedExtra = setmetatable({}, { __mode = "k" }) }
+function CFG.vis.applyBlackScreen(on)
+    local active = on == true
+    if CFG.vis.blackFrame then CFG.vis.blackFrame.Visible = active end
+    pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(not active) end)
+    if CFG.vis.lastBlackLog ~= active then
+        CFG.vis.lastBlackLog = active
+        log("BLACKSCREEN", active and "on" or "off")
+    end
+end
+function CFG.vis.applyNoShiftLock(on)
+    local active = on == true
+    local ugs = nil
+    pcall(function() ugs = UserSettings():GetService("UserGameSettings") end)
+    if active then
+        -- 1) Hook ABA's forked PlayerModule.CameraModule.CameraUtils (BaseCamera forces LockCenter every frame)
+        local ps = player:FindFirstChild("PlayerScripts")
+        local pm = ps and ps:FindFirstChild("PlayerModule")
+        local cm = pm and pm:FindFirstChild("CameraModule")
+        local cuMod = cm and cm:FindFirstChild("CameraUtils")
+        if cuMod and not CFG.vis.origSetMouseBeh then
+            local ok, cu = pcall(require, cuMod)
+            if ok and type(cu) == "table" then
+                CFG.vis.camUtils = cu
+                if type(cu.setMouseBehaviorOverride) == "function" then
+                    CFG.vis.origSetMouseBeh = cu.setMouseBehaviorOverride
+                    cu.setMouseBehaviorOverride = function(beh)
+                        if opt.noShiftLock and beh == Enum.MouseBehavior.LockCenter then
+                            pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
+                            return
+                        end
+                        return CFG.vis.origSetMouseBeh(beh)
+                    end
+                end
+                if type(cu.setRotationTypeOverride) == "function" then
+                    CFG.vis.origSetRotType = cu.setRotationTypeOverride
+                    cu.setRotationTypeOverride = function(rot)
+                        if opt.noShiftLock and rot == Enum.RotationType.CameraRelative then
+                            if ugs then pcall(function() ugs.RotationType = Enum.RotationType.MovementRelative end) end
+                            return
+                        end
+                        return CFG.vis.origSetRotType(rot)
+                    end
+                end
+            end
+        end
+        -- 2) Enable ABA's native Unlockde ScreenGui (stops LocalCharacterScriptNew shift-lock rotation & adds Modal cursor unlock)
+        local function syncUnlockde(u)
+            if not u or not u:IsA("ScreenGui") or u.Name ~= "Unlockde" then return end
+            if CFG.vis.savedUnlockde == nil then
+                pcall(function() CFG.vis.savedUnlockde = u.Enabled end)
+            end
+            if not u.Enabled then pcall(function() u.Enabled = true end) end
+            if CFG.vis.watchedUnlockde ~= u then
+                if CFG.vis.unlockdePropConn then pcall(function() CFG.vis.unlockdePropConn:Disconnect() end) end
+                CFG.vis.watchedUnlockde = u
+                CFG.vis.unlockdePropConn = u:GetPropertyChangedSignal("Enabled"):Connect(function()
+                    if opt.noShiftLock and not u.Enabled then
+                        pcall(function() u.Enabled = true end)
+                    end
+                end)
+            end
+        end
+        if pg then
+            syncUnlockde(pg:FindFirstChild("Unlockde"))
+            if not CFG.vis.unlockdeAddConn then
+                CFG.vis.unlockdeAddConn = pg.ChildAdded:Connect(function(c)
+                    if opt.noShiftLock and c.Name == "Unlockde" then syncUnlockde(c) end
+                end)
+            end
+        end
+        -- 3) Guard direct MouseBehavior / DevEnableMouseLock / RotationType writes
+        if CFG.vis.origDevML == nil then
+            pcall(function() CFG.vis.origDevML = player.DevEnableMouseLock end)
+        end
+        pcall(function() player.DevEnableMouseLock = false end)
+        if ugs then
+            pcall(function()
+                if ugs.ControlMode == Enum.ControlMode.MouseLockSwitch then
+                    if CFG.vis.origCtrlMode == nil then CFG.vis.origCtrlMode = ugs.ControlMode end
+                    ugs.ControlMode = Enum.ControlMode.Classic
+                end
+                ugs.RotationType = Enum.RotationType.MovementRelative
+            end)
+        end
+        pcall(function()
+            if UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
+                UIS.MouseBehavior = Enum.MouseBehavior.Default
+            end
+            UIS.MouseIconEnabled = true
+        end)
+        if not CFG.vis.mouseBehConn then
+            CFG.vis.mouseBehConn = UIS:GetPropertyChangedSignal("MouseBehavior"):Connect(function()
+                if opt.noShiftLock and UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
+                    pcall(function()
+                        UIS.MouseBehavior = Enum.MouseBehavior.Default
+                        UIS.MouseIconEnabled = true
+                    end)
+                end
+            end)
+        end
+    else
+        if CFG.vis.mouseBehConn then pcall(function() CFG.vis.mouseBehConn:Disconnect() end); CFG.vis.mouseBehConn = nil end
+        if CFG.vis.unlockdePropConn then pcall(function() CFG.vis.unlockdePropConn:Disconnect() end); CFG.vis.unlockdePropConn = nil end
+        if CFG.vis.unlockdeAddConn then pcall(function() CFG.vis.unlockdeAddConn:Disconnect() end); CFG.vis.unlockdeAddConn = nil end
+        CFG.vis.watchedUnlockde = nil
+        if CFG.vis.camUtils then
+            if CFG.vis.origSetMouseBeh then CFG.vis.camUtils.setMouseBehaviorOverride = CFG.vis.origSetMouseBeh end
+            if CFG.vis.origSetRotType then CFG.vis.camUtils.setRotationTypeOverride = CFG.vis.origSetRotType end
+            CFG.vis.camUtils = nil
+            CFG.vis.origSetMouseBeh = nil
+            CFG.vis.origSetRotType = nil
+        end
+        if pg and CFG.vis.savedUnlockde ~= nil then
+            local u = pg:FindFirstChild("Unlockde")
+            if u then pcall(function() u.Enabled = CFG.vis.savedUnlockde end) end
+            CFG.vis.savedUnlockde = nil
+        end
+        if CFG.vis.origDevML ~= nil then
+            pcall(function() player.DevEnableMouseLock = CFG.vis.origDevML end)
+            CFG.vis.origDevML = nil
+        end
+        if ugs and CFG.vis.origCtrlMode ~= nil then
+            pcall(function() ugs.ControlMode = CFG.vis.origCtrlMode end)
+            CFG.vis.origCtrlMode = nil
+        end
+    end
+    if CFG.vis.lastShiftLog ~= active then
+        CFG.vis.lastShiftLog = active
+        log("NOSHIFTLOCK", active and "on" or "off")
+    end
+end
+function CFG.vis.hideExtraObj(d)
+    if CFG.vis.savedExtra[d] ~= nil then return end
+    local ok, en = pcall(function() return d.Enabled end)
+    if not ok then return end
+    CFG.vis.savedExtra[d] = en
+    pcall(function() d.Enabled = false end)
+    CFG.vis.extraCount = (CFG.vis.extraCount or 0) + 1
+end
+function CFG.vis.isExtraFrame(d)
+    return d:IsA("BillboardGui") or d:IsA("SurfaceGui")
+end
+function CFG.vis.applyHideExtra(on)
+    if on then
+        local count = 0
+        for _, root in ipairs({ workspace, pg }) do
+            if root then
+                for _, d in ipairs(root:GetDescendants()) do
+                    if CFG.vis.isExtraFrame(d) then
+                        CFG.vis.hideExtraObj(d)
+                        count = count + (1)
+                    end
+                end
+            end
+        end
+        if not CFG.vis.extraConn then
+            CFG.vis.extraConn = workspace.DescendantAdded:Connect(function(d)
+                if opt.hideExtra and CFG.vis.isExtraFrame(d) then CFG.vis.hideExtraObj(d) end
+            end)
+        end
+        if not CFG.vis.extraPgConn and pg then
+            CFG.vis.extraPgConn = pg.DescendantAdded:Connect(function(d)
+                if opt.hideExtra and CFG.vis.isExtraFrame(d) then CFG.vis.hideExtraObj(d) end
+            end)
+        end
+        pcall(function() game:GetService("StarterGui"):SetCore("TopbarEnabled", false) end)
+        if CFG.vis.lastExtraCount ~= count then
+            CFG.vis.lastExtraCount = count
+            log("HIDEEXTRA", "on", "frames=" .. count)
+        end
+    else
+        if CFG.vis.extraConn then pcall(function() CFG.vis.extraConn:Disconnect() end); CFG.vis.extraConn = nil end
+        if CFG.vis.extraPgConn then pcall(function() CFG.vis.extraPgConn:Disconnect() end); CFG.vis.extraPgConn = nil end
+        for d, en in pairs(CFG.vis.savedExtra) do
+            if d and d.Parent then pcall(function() d.Enabled = en end) end
+            CFG.vis.savedExtra[d] = nil
+        end
+        CFG.vis.extraCount = 0
+        pcall(function() game:GetService("StarterGui"):SetCore("TopbarEnabled", true) end)
+        if CFG.vis.lastExtraCount ~= false then
+            CFG.vis.lastExtraCount = false
+            log("HIDEEXTRA", "off")
+        end
+    end
+end
+function CFG.vis.applyFpsCap(cap)
+    cap = math.floor(tonumber(cap) or 0)
+    if cap < 0 then cap = 0 end
+    if CFG.vis.lastFpsCap ~= cap then
+        CFG.vis.lastFpsCap = cap
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, cap)
+        end
+        log("FPSCAP", cap > 0 and tostring(cap) or "off")
+    end
+end
+
+local LOW_RAM_SETTINGS = { "MaterialTexture", "Music", "ModeMusic", "MikuMusic", "Shadows" }
+
+function CFG.vis.stripRamObj(d)
+    if not d then return end
+    local cls = d.ClassName
+    if cls == "Sound" then
+        pcall(function()
+            d:Stop()
+            d.Volume = 0
+            if d.SoundId ~= "" then d.SoundId = "" end
+        end)
+    elseif cls == "Decal" or cls == "Texture" then
+        pcall(function()
+            d.Transparency = 1
+            if d.Texture ~= "" then d.Texture = "" end
+        end)
+    elseif cls == "MeshPart" then
+        pcall(function()
+            if d.TextureID ~= "" then d.TextureID = "" end
+            d.CastShadow = false
+            local m = d.Material
+            if m ~= Enum.Material.Neon and m ~= Enum.Material.ForceField and m ~= Enum.Material.SmoothPlastic then
+                d.Material = Enum.Material.SmoothPlastic
+                d.MaterialVariant = ""
+            end
+        end)
+    elseif cls == "SpecialMesh" then
+        pcall(function()
+            if d.TextureId ~= "" then d.TextureId = "" end
+        end)
+    elseif cls == "SurfaceAppearance" then
+        pcall(function() d:Destroy() end)
+    elseif cls == "Shirt" then
+        pcall(function() if d.ShirtTemplate ~= "" then d.ShirtTemplate = "" end end)
+    elseif cls == "Pants" then
+        pcall(function() if d.PantsTemplate ~= "" then d.PantsTemplate = "" end end)
+    elseif cls == "ShirtGraphic" then
+        pcall(function() if d.Graphic ~= "" then d.Graphic = "" end end)
+    elseif cls == "Sky" then
+        pcall(function()
+            d.SkyboxBk, d.SkyboxDn, d.SkyboxFt = "", "", ""
+            d.SkyboxLf, d.SkyboxRt, d.SkyboxUp = "", "", ""
+            d.SunTextureId, d.MoonTextureId = "", ""
+        end)
+    elseif cls == "Clouds" then
+        pcall(function() d.Enabled = false end)
+    elseif d:IsA("BasePart") then
+        pcall(function()
+            d.CastShadow = false
+            local m = d.Material
+            if m ~= Enum.Material.Neon and m ~= Enum.Material.ForceField and m ~= Enum.Material.SmoothPlastic then
+                d.Material = Enum.Material.SmoothPlastic
+                d.MaterialVariant = ""
+            end
+        end)
+    end
+end
+
+function CFG.vis.syncAbaLowSettings()
+    if not opt.lowRam then return end
+    local ps = player:FindFirstChild("PlayerScripts")
+    local mp = ps and ps:FindFirstChild("MusicPlayer")
+    if mp and mp:IsA("LocalScript") and not mp.Disabled then
+        CFG.vis.savedMusicScript = true
+        pcall(function() mp.Disabled = true end)
+    end
+    if CFG.vis.abaLowSettingsSent then return end
+    local bp = player:FindFirstChildOfClass("Backpack")
+    local inp = (bp and bp:FindFirstChild("Input")) or (player.Character and player.Character:FindFirstChild("Input"))
+    if not inp then return end
+    CFG.vis.abaLowSettingsSent = true
+    local psMod = ps and ps:FindFirstChild("PlayerSettings")
+    local defs = nil
+    if psMod then
+        local ok, m = pcall(require, psMod)
+        if ok and type(m) == "table" then defs = m end
+    end
+    local renvG = (type(getrenv) == "function" and getrenv()._G) or _G
+    local gps = type(renvG) == "table" and type(renvG.PlayerSettings) == "table" and renvG.PlayerSettings or nil
+    for _, key in ipairs(LOW_RAM_SETTINGS) do
+        local cur = gps and gps[key] or nil
+        if cur ~= "Off" then
+            if gps then gps[key] = "Off" end
+            if defs and defs[key] and type(defs[key].UpdateLocalValue) == "function" then
+                task.spawn(pcall, defs[key].UpdateLocalValue, player, "Off", cur or "On")
+            end
+        end
+        pcall(function() inp:FireServer("ChangeSetting", key, "Off") end)
+    end
+    log("LOWRAM_SETTINGS", "ABA settings -> Off")
+end
+
+function CFG.vis.applyLowRam(on)
+    local active = on == true
+    local ugs = nil
+    pcall(function() ugs = UserSettings():GetService("UserGameSettings") end)
+    if active then
+        if ugs then
+            if CFG.vis.origMasterVol == nil then
+                pcall(function() CFG.vis.origMasterVol = ugs.MasterVolume end)
+            end
+            pcall(function() ugs.MasterVolume = 0 end)
+        end
+        pcall(function()
+            local t = workspace:FindFirstChildOfClass("Terrain")
+            if t then
+                t.WaterWaveSize = 0
+                t.WaterWaveSpeed = 0
+                t.WaterReflectance = 0
+                t.WaterTransparency = 0
+            end
+        end)
+        CFG.vis.syncAbaLowSettings()
+        if not CFG.vis.lowRamConns then
+            CFG.vis.lowRamConns = {}
+            local roots = {
+                workspace,
+                game:GetService("ReplicatedStorage"),
+                game:GetService("SoundService"),
+                game:GetService("Lighting"),
+                Players,
+            }
+            for _, r in ipairs(roots) do
+                if r then
+                    CFG.vis.lowRamConns[#CFG.vis.lowRamConns + 1] = r.DescendantAdded:Connect(function(d)
+                        if opt.lowRam then CFG.vis.stripRamObj(d) end
+                    end)
+                end
+            end
+        end
+        if not CFG.vis.lowRamSwept then
+            CFG.vis.lowRamSwept = true
+            local sweepGen = MY_GEN
+            task.spawn(function()
+                local roots = {
+                    workspace,
+                    game:GetService("ReplicatedStorage"),
+                    game:GetService("SoundService"),
+                    game:GetService("Lighting"),
+                    game:GetService("StarterGui"),
+                    Players,
+                }
+                local n = 0
+                for _, r in ipairs(roots) do
+                    if r then
+                        for _, d in ipairs(r:GetDescendants()) do
+                            if not opt.lowRam or not shared.ABARankedDuo or shared.ABARankedDuo.gen ~= sweepGen then
+                                return
+                            end
+                            CFG.vis.stripRamObj(d)
+                            n = n + 1
+                            if n % 1500 == 0 then task.wait() end
+                        end
+                    end
+                end
+                pcall(collectgarbage, "collect")
+                log("LOWRAM_PURGE", "scanned=" .. n)
+            end)
+        end
+    else
+        if CFG.vis.lowRamConns then
+            for _, c in ipairs(CFG.vis.lowRamConns) do pcall(function() c:Disconnect() end) end
+            CFG.vis.lowRamConns = nil
+        end
+        CFG.vis.lowRamSwept = false
+        CFG.vis.abaLowSettingsSent = false
+        if ugs and CFG.vis.origMasterVol ~= nil then
+            pcall(function() ugs.MasterVolume = CFG.vis.origMasterVol end)
+            CFG.vis.origMasterVol = nil
+        end
+        if CFG.vis.savedMusicScript then
+            local ps = player:FindFirstChild("PlayerScripts")
+            local mp = ps and ps:FindFirstChild("MusicPlayer")
+            if mp and mp:IsA("LocalScript") then pcall(function() mp.Disabled = false end) end
+            CFG.vis.savedMusicScript = nil
+        end
+    end
+    if CFG.vis.lastLowRamLog ~= active then
+        CFG.vis.lastLowRamLog = active
+        log("LOWRAM", active and "on" or "off")
+    end
+end
+
+local KEEP_GUIS = { LobbyGui = true, MainMenu = true, HUD = true, Win = true, BanChooser = true, Rematch = true, Unlockde = true }
+local hiddenGuis = setmetatable({}, { __mode = "k" })
+local enabledConns = setmetatable({}, { __mode = "k" })
+local guiConn = nil
+local lastUiSweep = 0
+local lastHideUiLog = ""
+local coreTypes = {
+    Enum.CoreGuiType.PlayerList, Enum.CoreGuiType.Health, Enum.CoreGuiType.Backpack,
+    Enum.CoreGuiType.Chat, Enum.CoreGuiType.EmotesMenu, Enum.CoreGuiType.SelfView,
+    Enum.CoreGuiType.Captures, Enum.CoreGuiType.AvatarSwitcher, Enum.CoreGuiType.ExperienceShop,
+}
+
+local function isHidableGui(g)
+    return g ~= nil and g:IsA("ScreenGui") and g.Name ~= "RankedDuoUI" and g.Name ~= "RankedDuoFluentUI" and not KEEP_GUIS[g.Name]
+end
+
+local function watchGui(g)
+    if enabledConns[g] then return end
+    enabledConns[g] = g:GetPropertyChangedSignal("Enabled"):Connect(function()
+        if not opt.hideUI then return end
+        if g.Enabled and isHidableGui(g) then
+            hiddenGuis[g] = true
+            pcall(function() g.Enabled = false end)
+        end
+    end)
+end
+
+local function hideOneGui(g)
+    if not isHidableGui(g) then return false end
+    watchGui(g)
+    local ok, en = pcall(function() return g.Enabled end)
+    if not ok or not en then return false end
+    hiddenGuis[g] = true
+    pcall(function() g.Enabled = false end)
+    return true
+end
+
+local function logHideState()
+    local hidden, kept = {}, {}
+    if pg then
+        for _, c in ipairs(pg:GetChildren()) do
+            if c:IsA("ScreenGui") then
+                if c.Name == "RankedDuoUI" or c.Name == "RankedDuoFluentUI" or KEEP_GUIS[c.Name] then
+                    kept[#kept + 1] = c.Name
+                else
+                    hidden[#hidden + 1] = c.Name
+                end
+            end
+        end
+    end
+    table.sort(hidden)
+    table.sort(kept)
+    local sig = table.concat(hidden, ",") .. "|" .. table.concat(kept, ",")
+    if sig ~= lastHideUiLog then
+        lastHideUiLog = sig
+        log("HIDEUI", "hidden=[" .. table.concat(hidden, ",") .. "] kept=[" .. table.concat(kept, ",") .. "]")
+    end
+end
+
+local function applyHideUI(on)
+    local sg = game:GetService("StarterGui")
+    if on then
+        if pg then
+            for _, c in ipairs(pg:GetChildren()) do
+                if isHidableGui(c) then hideOneGui(c) end
+            end
+            if not guiConn then
+                guiConn = pg.ChildAdded:Connect(function(c)
+                    if opt.hideUI and isHidableGui(c) then hideOneGui(c) end
+                end)
+            end
+        end
+        for _, t in ipairs(coreTypes) do
+            pcall(function() sg:SetCoreGuiEnabled(t, false) end)
+        end
+        logHideState()
+    else
+        if guiConn then guiConn:Disconnect(); guiConn = nil end
+        for g, conn in pairs(enabledConns) do
+            if conn then pcall(function() conn:Disconnect() end) end
+            enabledConns[g] = nil
+        end
+        local restored = {}
+        for g in pairs(hiddenGuis) do
+            if g and g.Parent then
+                pcall(function() g.Enabled = true end)
+                restored[#restored + 1] = g.Name
+            end
+            hiddenGuis[g] = nil
+        end
+        for _, t in ipairs(coreTypes) do
+            pcall(function() sg:SetCoreGuiEnabled(t, true) end)
+        end
+        table.sort(restored)
+        log("HIDEUI", "restored=[" .. table.concat(restored, ",") .. "]")
+        lastHideUiLog = ""
+    end
+end
+
+local refreshMobileBtn = nil
+local function applyVisuals()
+    applyFpsBoost(opt.fpsBoost)
+    applyFx(opt.fpsBoost)
+    applyHideMap(opt.hideMap)
+    applyHideUI(opt.hideUI)
+    CFG.vis.applyBlackScreen(opt.blackScreen)
+    CFG.vis.applyHideExtra(opt.hideExtra)
+    CFG.vis.applyNoShiftLock(opt.noShiftLock)
+    CFG.vis.applyLowRam(opt.lowRam)
+    CFG.vis.applyFpsCap(opt.fpsCap)
+    if CFG.vis.rootScale then CFG.vis.rootScale.Scale = opt.largeWindow and CFG.vis.LARGE_SCALE or 1 end
+    if CFG.vis.lastLargeLog ~= (opt.largeWindow == true) then
+        CFG.vis.lastLargeLog = (opt.largeWindow == true)
+        log("LARGEWIN", opt.largeWindow and "on" or "off")
+    end
+    if refreshMobileBtn then refreshMobileBtn() end
+end
+
+applyVisuals()
+
+--=====================================================================
+-- UI (Fluent)
+--=====================================================================
+do
+    local FLUENT_URL = "https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"
+    local function mk(class, props, parent)
+        local i = Instance.new(class)
+        for k, v in pairs(props) do i[k] = v end
+        if parent then i.Parent = parent end
+        return i
+    end
+
+    local gui = mk("ScreenGui", {
+        Name = "RankedDuoUI",
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = 999,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    })
+    do
+        local ok, hui = pcall(gethui)
+        gui.Parent = (ok and hui) or pg
+    end
+
+    -- full-screen black overlay (under the Fluent window, above the game UI)
+    CFG.vis.blackFrame = mk("Frame", {
+        Name = "BlackScreen",
+        BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+        BorderSizePixel = 0,
+        Position = UDim2.new(0, 0, 0, 0),
+        Size = UDim2.new(1, 0, 1, 0),
+        Active = false,
+        ZIndex = 0,
+        Visible = opt.blackScreen == true,
+    }, gui)
+
+    local uiConns = {}
+    local Fluent = nil
+    local Window = nil
+    local statusParagraph = nil
+    local partnerDropdown = nil
+    local charDropdown = nil
+    local keybindElem = nil
+    local pauseToggle = nil
+    local pauseKeyElem = nil
+    CFG.ui = { Fluent = nil, Window = nil, statusParagraph = nil }
+    shared.ABARankedDuo.ui = CFG.ui
+
+    local function toggleWindowVisible()
+        if Window then
+            pcall(function() Window:Minimize() end)
+        end
+    end
+
+    local function togglePaused(force)
+        local newVal = force
+        if newVal == nil then newVal = not opt.paused end
+        opt.paused = newVal == true
+        saveConfig()
+        if opt.paused then
+            local ch = player.Character
+            local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+            if hum then pcall(function() hum:Move(Vector3.zero) end) end
+        end
+        if pauseToggle and pauseToggle.SetValue then
+            pcall(function() pauseToggle:SetValue(opt.paused) end)
+        end
+        log("PAUSE", opt.paused and "on" or "off")
+    end
+    CFG.togglePaused = togglePaused
+    shared.ABARankedDuo.togglePaused = togglePaused
+
+    -- quick pause keybind (independent of the Fluent window)
+    table.insert(uiConns, UIS.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+        if UIS:GetFocusedTextBox() then return end
+        if input.KeyCode == Enum.KeyCode[opt.pauseKey] then
+            togglePaused()
+        end
+    end))
+
+    -- floating draggable mobile button
+    local MOBILE_SIZE = 46
+    local function clampMobilePos(x, y)
+        local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+        x = math.clamp(math.floor(x), 0, math.max(0, vp.X - MOBILE_SIZE))
+        y = math.clamp(math.floor(y), 0, math.max(0, vp.Y - MOBILE_SIZE))
+        return x, y
+    end
+    local mobileX, mobileY = clampMobilePos(opt.mobileX or 16, opt.mobileY or 140)
+    opt.mobileX, opt.mobileY = mobileX, mobileY
+    local mobileToggle = mk("TextButton", {
+        Name = "MobileToggle",
+        BackgroundColor3 = Color3.fromRGB(20, 25, 35),
+        AutoButtonColor = false,
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(mobileX, mobileY),
+        Size = UDim2.new(0, MOBILE_SIZE, 0, MOBILE_SIZE),
+        Font = Enum.Font.GothamBold,
+        Text = "DUO",
+        TextColor3 = ACCENT,
+        TextSize = 11,
+        ZIndex = 200,
+    }, gui)
+    mk("UICorner", { CornerRadius = UDim.new(1, 0) }, mobileToggle)
+    mk("UIStroke", { Color = ACCENT, Thickness = 2, Transparency = 0.25 }, mobileToggle)
+
+    local mDrag, mMoved, mStart, mStartXY = false, false, nil, nil
+    mobileToggle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            mDrag = true
+            mMoved = false
+            mStart = input.Position
+            mStartXY = Vector2.new(mobileX, mobileY)
+        end
+    end)
+    table.insert(uiConns, UIS.InputChanged:Connect(function(input)
+        if not mDrag then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local d = input.Position - mStart
+            if d.Magnitude > 6 then mMoved = true end
+            if mMoved then
+                local nx, ny = clampMobilePos(mStartXY.X + d.X, mStartXY.Y + d.Y)
+                mobileX, mobileY = nx, ny
+                mobileToggle.Position = UDim2.fromOffset(mobileX, mobileY)
+            end
+        end
+    end))
+    table.insert(uiConns, UIS.InputEnded:Connect(function(input)
+        if not mDrag then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            mDrag = false
+            if mMoved then
+                opt.mobileX, opt.mobileY = mobileX, mobileY
+                saveConfig()
+            else
+                toggleWindowVisible()
+            end
+        end
+    end))
+
+    refreshMobileBtn = function()
+        mobileToggle.Visible = opt.mobileBtn == true
+    end
+    refreshMobileBtn()
+
+    -- full teardown for this generation: restores visuals, disconnects listeners, removes its GUIs
+    function CFG.cleanupAll()
+        if shared.ABARankedDuo and shared.ABARankedDuo.cleanup == CFG.cleanupAll then
+            shared.ABARankedDuo.cleanup = nil
+        end
+        if shared.ABARankedDuo then shared.ABARankedDuo.togglePaused = nil end
+        applyFpsBoost(false)
+        applyFx(false)
+        applyHideMap(false)
+        applyHideUI(false)
+        CFG.vis.applyBlackScreen(false)
+        CFG.vis.applyHideExtra(false)
+        CFG.vis.applyNoShiftLock(false)
+        CFG.vis.applyLowRam(false)
+        if type(setfpscap) == "function" then pcall(setfpscap, 0) end
+        CFG.vis.lastFpsCap = nil
+        if CFG.vis.blackFrame then pcall(function() CFG.vis.blackFrame:Destroy() end); CFG.vis.blackFrame = nil end
+        for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
+        table.clear(uiConns)
+        if Fluent and not Fluent.Unloaded then pcall(function() Fluent:Destroy() end) end
+        Fluent = nil
+        Window = nil
+        if gui and gui.Parent then pcall(function() gui:Destroy() end) end
+        if CFG.ui then
+            CFG.ui.Fluent = nil
+            CFG.ui.Window = nil
+            CFG.ui.statusParagraph = nil
+            CFG.ui.partnerDropdown = nil
+            CFG.ui.charDropdown = nil
+            CFG.ui.keybind = nil
+            CFG.ui.pauseToggle = nil
+            CFG.ui.pauseKey = nil
+        end
+    end
+    shared.ABARankedDuo.cleanup = CFG.cleanupAll
+
+    local function stopScript()
+        if shared.ABARankedDuo then
+            shared.ABARankedDuo.gen = shared.ABARankedDuo.gen + (1)
+            shared.ABARankedDuo.cleanup = nil
+        end
+        clearTeleportQueue()
+        pcall(CFG.cleanupAll)
+        if controlsDisabled then
+            local ps = player:FindFirstChild("PlayerScripts")
+            local pm = ps and ps:FindFirstChild("PlayerModule")
+            if pm then
+                local ok, controls = pcall(function() return require(pm):GetControls() end)
+                if ok and controls then
+                    pcall(function() controls:Enable() end)
+                end
+            end
+            controlsDisabled = false
+        end
+        log("STOPPED")
+    end
+
+    function CFG.buildPartnerOptions()
+        local names = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= player then names[#names + 1] = p.Name end
+        end
+        table.sort(names, function(a, b) return a:lower() < b:lower() end)
+        local opts = { "Auto-detect" }
+        if PARTNER ~= "" and not table.find(names, PARTNER) then
+            opts[#opts + 1] = PARTNER
+        end
+        for _, nm in ipairs(names) do
+            opts[#opts + 1] = nm
+        end
+        return opts
+    end
+
+    function CFG.setPartner(name, syncUi)
+        opt.partner = (name == "Auto-detect" and "") or name or ""
+        PARTNER = opt.partner
+        saveConfig()
+        if syncUi ~= false and partnerDropdown then
+            if PARTNER ~= "" and partnerDropdown.SetValues then
+                pcall(function() partnerDropdown:SetValues(CFG.buildPartnerOptions()) end)
+            end
+            if partnerDropdown.SetValue then
+                pcall(function() partnerDropdown:SetValue(PARTNER ~= "" and PARTNER or "Auto-detect") end)
+            end
+        end
+        log("PARTNER_SET", PARTNER ~= "" and PARTNER or "auto")
+    end
+
+    -- load Fluent UI (release bundle; cached copy as offline fallback)
+    local okFluent, lib = pcall(function()
+        local okh, src = pcall(function() return game:HttpGet(FLUENT_URL) end)
+        if not okh or type(src) ~= "string" or #src < 10000 then
+            local okc, cached = pcall(readfile, "aba_fluent_main.lua")
+            if okc and type(cached) == "string" and #cached >= 10000 then
+                src = cached
+            else
+                error(tostring(src))
+            end
+        else
+            pcall(writefile, "aba_fluent_main.lua", src)
+        end
+        return loadstring(src, "Fluent")()
+    end)
+
+    if okFluent and type(lib) == "table" then
+        Fluent = lib
+        if Fluent.GUI then
+            Fluent.GUI.DisplayOrder = 2000
+            pcall(function() Fluent.GUI.Name = "RankedDuoFluentUI" end)
+            pcall(function() Fluent.GUI.ResetOnSpawn = false end)
+        end
+        Window = Fluent:CreateWindow({
+            Title = "ABA - Ranked Duo",
+            SubTitle = player.Name,
+            TabWidth = 140,
+            Size = UDim2.fromOffset(560, 450),
+            Acrylic = false,
+            Theme = "Dark",
+            MinimizeKey = Enum.KeyCode[opt.toggleKey] or Enum.KeyCode.RightShift,
+        })
+
+        if Window.Root then
+            local scale = Instance.new("UIScale")
+            scale.Scale = opt.largeWindow and CFG.vis.LARGE_SCALE or 1
+            scale.Parent = Window.Root
+            CFG.vis.rootScale = scale
+        end
+
+        local Tabs = {
+            Main = Window:AddTab({ Title = "Main", Icon = "home" }),
+            Setup = Window:AddTab({ Title = "Setup", Icon = "users" }),
+            Visuals = Window:AddTab({ Title = "Visuals & UI", Icon = "settings" }),
+        }
+
+        statusParagraph = Tabs.Main:AddParagraph({
+            Title = "STARTING",
+            Content = "Initializing...",
+        })
+
+        local function addOptToggle(tab, id, title, key, desc)
+            return tab:AddToggle(id, {
+                Title = title,
+                Description = desc,
+                Default = opt[key] == true,
+                Callback = function(v)
+                    opt[key] = v == true
+                    saveConfig()
+                    applyVisuals()
+                end,
+            })
+        end
+
+        -- Main tab
+        addOptToggle(Tabs.Main, "AutoQueue", "Auto Queue", "autoQueue")
+        addOptToggle(Tabs.Main, "AutoFight", "Auto Fight", "autoFight")
+        addOptToggle(Tabs.Main, "Attack", "Attack & Skills", "attack")
+        addOptToggle(Tabs.Main, "AutoPick", "Auto Pick", "autoPick")
+        addOptToggle(Tabs.Main, "AutoLeave", "Main Menu (Auto Leave)", "autoLeave")
+        addOptToggle(Tabs.Main, "AutoClaim", "Auto Claim Daily Quests", "autoClaim")
+        addOptToggle(Tabs.Main, "NoShiftLock", "Disable Shift Lock", "noShiftLock", "Unlocks mouse cursor and stops camera shift-lock")
+        pauseToggle = Tabs.Main:AddToggle("Paused", {
+            Title = "Pause Automation (" .. opt.pauseKey .. ")",
+            Description = "Freezes queue/combat without unloading the script",
+            Default = opt.paused == true,
+            Callback = function(v)
+                if opt.paused ~= (v == true) then
+                    togglePaused(v == true)
+                end
+            end,
+        })
+        addOptToggle(Tabs.Main, "AutoReconnect", "Auto Reconnect", "autoReconnect", "Recovers from dead servers / stuck loads")
+        Tabs.Main:AddButton({
+            Title = "Reconnect Now",
+            Description = "Teleport back to the main menu (re-runs the script)",
+            Callback = function()
+                if CFG.tryReconnect then CFG.tryReconnect("manual") end
+            end,
+        })
+
+        -- Setup tab
+        partnerDropdown = Tabs.Setup:AddDropdown("PartnerDrop", {
+            Title = "Partner Account",
+            Values = CFG.buildPartnerOptions(),
+            Default = PARTNER ~= "" and PARTNER or "Auto-detect",
+            Callback = function(v)
+                if type(v) ~= "string" then return end
+                CFG.setPartner(v, false)
+            end,
+        })
+
+        Tabs.Setup:AddButton({
+            Title = "Refresh Partner List",
+            Callback = function()
+                local opts = CFG.buildPartnerOptions()
+                if partnerDropdown and partnerDropdown.SetValues then
+                    pcall(function() partnerDropdown:SetValues(opts) end)
+                end
+                if Fluent then
+                    Fluent:Notify({ Title = "Partners Refreshed", Content = (#opts - 1) .. " player(s) in server", Duration = 2 })
+                end
+            end,
+        })
+
+        local function setCharacter(name)
+            opt.character = (name == "Default (owned only)" and "") or name or ""
+            saveConfig()
+            log("CFG_CHARACTER", opt.character ~= "" and opt.character or "default")
+        end
+
+        local function ownedCharacters()
+            local function cached()
+                local cache = opt.ownedCache or ""
+                if cache == "" then return nil end
+                local list = {}
+                for nm in cache:gmatch("[^|]+") do list[#list + 1] = nm end
+                if #list == 0 then return nil end
+                table.sort(list, function(a, b) return a:lower() < b:lower() end)
+                return list
+            end
+            local stats = player:FindFirstChild("ReplicatedStats")
+            local unlocked = stats and stats:FindFirstChild("Unlocked")
+            if not unlocked or type(unlocked.Value) ~= "string" or unlocked.Value == "" then
+                return cached()
+            end
+            local ok, data = pcall(function() return HttpService:JSONDecode(unlocked.Value) end)
+            if not ok or type(data) ~= "table" then return cached() end
+            local list = {}
+            for k in pairs(data) do
+                if type(k) == "string" and k ~= "" then list[#list + 1] = k end
+            end
+            if #list == 0 then return cached() end
+            table.sort(list, function(a, b) return a:lower() < b:lower() end)
+            local cache = table.concat(list, "|")
+            if opt.ownedCache ~= cache then
+                opt.ownedCache = cache
+                saveConfig()
+            end
+            return list
+        end
+
+        local function buildCharOptions()
+            local opts = { "Default (owned only)" }
+            local owned = ownedCharacters()
+            if owned then
+                for _, nm in ipairs(owned) do
+                    opts[#opts + 1] = nm
+                end
+            end
+            return opts
+        end
+
+        local charOpts = buildCharOptions()
+        if opt.character ~= "" and table.find(charOpts, opt.character) == nil then
+            opt.character = ""
+            saveConfig()
+            log("CFG_CHARACTER", "default", "not_owned")
+        end
+
+        charDropdown = Tabs.Setup:AddDropdown("CharDrop", {
+            Title = "Character (Owned Only)",
+            Values = charOpts,
+            Default = opt.character ~= "" and opt.character or "Default (owned only)",
+            Callback = function(v)
+                if type(v) ~= "string" then return end
+                setCharacter(v)
+            end,
+        })
+
+        Tabs.Setup:AddButton({
+            Title = "Refresh Owned Characters",
+            Callback = function()
+                local opts = buildCharOptions()
+                if opt.character ~= "" and table.find(opts, opt.character) == nil then
+                    opt.character = ""
+                    saveConfig()
+                    log("CFG_CHARACTER", "default", "not_owned")
+                end
+                if charDropdown then
+                    if charDropdown.SetValues then pcall(function() charDropdown:SetValues(opts) end) end
+                    if opt.character == "" and charDropdown.SetValue then
+                        pcall(function() charDropdown:SetValue("Default (owned only)") end)
+                    end
+                end
+                if Fluent then
+                    Fluent:Notify({ Title = "Roster Refreshed", Content = (#opts - 1) .. " owned character(s)", Duration = 2 })
+                end
+            end,
+        })
+
+        local REGION_LABELS = { "AUTO", "AFRICA", "RUSSIA", "ASIA", "Europe", "AUSTRALIA", "North America", "South America" }
+        if opt.region ~= "" and table.find(REGION_LABELS, opt.region) == nil then
+            opt.region = ""
+            saveConfig()
+        end
+        Tabs.Setup:AddDropdown("RegionDrop", {
+            Title = "Region",
+            Values = REGION_LABELS,
+            Default = opt.region ~= "" and opt.region or "AUTO",
+            Callback = function(v)
+                if type(v) ~= "string" then return end
+                opt.region = (v == "AUTO") and "" or v
+                opt.lastRegionJoin = 0
+                saveConfig()
+                log("CFG_REGION", v)
+            end,
+        })
+
+        Tabs.Setup:AddDropdown("QueueModeDrop", {
+            Title = "Queue Mode",
+            Description = "1v1 = Elo1, 2v2 = Elo2, 3v3 = Elo3",
+            Values = { "1v1", "2v2", "3v3" },
+            Default = opt.queueMode or "1v1",
+            Callback = function(v)
+                if type(v) ~= "string" then return end
+                if v ~= "1v1" and v ~= "2v2" and v ~= "3v3" then return end
+                opt.queueMode = v
+                saveConfig()
+                CFG.strictSent = false
+                log("CFG_QUEUEMODE", v)
+            end,
+        })
+        addOptToggle(Tabs.Setup, "StrictElo", "Strict ELO Matching", "strictElo", "Only match players close to your ELO")
+
+        local RESTART_LABELS = { "OFF", "5", "10", "15", "20" }
+        local curRestart = math.floor(tonumber(opt.autoRestartMatches) or 0)
+        local initRestart = curRestart > 0 and tostring(curRestart) or "OFF"
+        if table.find(RESTART_LABELS, initRestart) == nil then
+            RESTART_LABELS[#RESTART_LABELS + 1] = initRestart
+        end
+        Tabs.Setup:AddDropdown("RestartDrop", {
+            Title = "Auto Restart After Matches",
+            Values = RESTART_LABELS,
+            Default = initRestart,
+            Callback = function(v)
+                if type(v) ~= "string" then return end
+                opt.autoRestartMatches = (v == "OFF") and 0 or (tonumber(v) or 0)
+                saveConfig()
+                log("CFG_AUTORESTART", v)
+            end,
+        })
+
+        -- Visuals & UI tab
+        addOptToggle(Tabs.Visuals, "FpsBoost", "FPS Boost", "fpsBoost")
+        addOptToggle(Tabs.Visuals, "LowRam", "Low RAM Mode", "lowRam", "Purges sounds, textures & materials and disables ABA music/textures")
+        addOptToggle(Tabs.Visuals, "HideMap", "Hide Map", "hideMap")
+        addOptToggle(Tabs.Visuals, "BlackScreen", "Black Screen", "blackScreen")
+        addOptToggle(Tabs.Visuals, "HideUI", "Auto Hide Game UI", "hideUI")
+        addOptToggle(Tabs.Visuals, "HideOnExec", "Auto Hide UI on Execute", "hideOnExec", "Window starts hidden on execute")
+        addOptToggle(Tabs.Visuals, "LargeWindow", "Large Window", "largeWindow")
+        addOptToggle(Tabs.Visuals, "HideExtra", "Hide Additional Frame", "hideExtra")
+        addOptToggle(Tabs.Visuals, "MobileBtn", "Mobile Floating Button", "mobileBtn")
+
+        local FPS_LABELS = { "OFF", "15", "20", "30", "60", "90", "120", "144", "165", "240" }
+        local curFps = math.floor(tonumber(opt.fpsCap) or 0)
+        local initFps = curFps > 0 and tostring(curFps) or "OFF"
+        if table.find(FPS_LABELS, initFps) == nil then
+            FPS_LABELS[#FPS_LABELS + 1] = initFps
+        end
+        Tabs.Visuals:AddDropdown("FpsCapDrop", {
+            Title = "Set FPS Cap",
+            Values = FPS_LABELS,
+            Default = initFps,
+            Callback = function(v)
+                if type(v) ~= "string" then return end
+                opt.fpsCap = (v == "OFF") and 0 or (tonumber(v) or 0)
+                saveConfig()
+                applyVisuals()
+                log("CFG_FPSCAP", v)
+            end,
+        })
+
+        keybindElem = Tabs.Visuals:AddKeybind("ToggleKey", {
+            Title = "UI Toggle Keybind",
+            Mode = "Toggle",
+            Default = opt.toggleKey,
+            ChangedCallback = function(newKey)
+                if typeof(newKey) == "EnumItem" and newKey.EnumType == Enum.KeyCode then
+                    if newKey.Name == opt.pauseKey then
+                        if keybindElem and keybindElem.SetValue then pcall(function() keybindElem:SetValue(opt.toggleKey) end) end
+                        return
+                    end
+                    opt.toggleKey = newKey.Name
+                    saveConfig()
+                    if Fluent then Fluent.MinimizeKey = newKey end
+                    log("UI_KEY", opt.toggleKey)
+                elseif keybindElem and keybindElem.SetValue then
+                    pcall(function() keybindElem:SetValue(opt.toggleKey) end)
+                end
+            end,
+        })
+
+        pauseKeyElem = Tabs.Visuals:AddKeybind("PauseKey", {
+            Title = "Pause Automation Keybind",
+            Mode = "Toggle",
+            Default = opt.pauseKey,
+            ChangedCallback = function(newKey)
+                if typeof(newKey) == "EnumItem" and newKey.EnumType == Enum.KeyCode then
+                    if newKey.Name == opt.toggleKey then
+                        if pauseKeyElem and pauseKeyElem.SetValue then pcall(function() pauseKeyElem:SetValue(opt.pauseKey) end) end
+                        return
+                    end
+                    opt.pauseKey = newKey.Name
+                    saveConfig()
+                    if pauseToggle and pauseToggle.SetTitle then
+                        pcall(function() pauseToggle:SetTitle("Pause Automation (" .. opt.pauseKey .. ")") end)
+                    end
+                    log("PAUSE_KEY", opt.pauseKey)
+                elseif pauseKeyElem and pauseKeyElem.SetValue then
+                    pcall(function() pauseKeyElem:SetValue(opt.pauseKey) end)
+                end
+            end,
+        })
+
+        Tabs.Visuals:AddButton({
+            Title = "Stop & Unload Script",
+            Description = "Cleanly stops all loops and restores visuals/controls",
+            Callback = stopScript,
+        })
+
+        pcall(function() Window:SelectTab(1) end)
+
+        if opt.hideOnExec then
+            Window.Minimized = true
+            Window.Root.Visible = false
+        end
+
+        CFG.ui.Fluent = Fluent
+        CFG.ui.Window = Window
+        CFG.ui.statusParagraph = statusParagraph
+        CFG.ui.partnerDropdown = partnerDropdown
+        CFG.ui.charDropdown = charDropdown
+        CFG.ui.keybind = keybindElem
+        CFG.ui.pauseToggle = pauseToggle
+        CFG.ui.pauseKey = pauseKeyElem
+        log("FLUENT", "loaded", tostring(opt.toggleKey))
+    else
+        log("FLUENT_FAIL", tostring(lib):sub(1, 120))
+    end
+end
+
+--=====================================================================
+-- helpers
+--=====================================================================
+local function press(btn)
+    if not btn then return false end
+    local ok, conns = pcall(function() return getconnections(btn.Activated) end)
+    if ok and type(conns) == "table" and #conns > 0 then
+        pcall(function() firesignal(btn.Activated) end)
+        return true
+    end
+    ok, conns = pcall(function() return getconnections(btn.MouseButton1Click) end)
+    if ok and type(conns) == "table" and #conns > 0 then
+        pcall(function() firesignal(btn.MouseButton1Click) end)
+        return true
+    end
+    pcall(function() firesignal(btn.Activated) end)
+    return true
+end
+
+-- ranked lobby queue remote (works even if LobbyGui's local button handler is stuck/dead)
+local function getInputRemote()
+    local rs = game:GetService("ReplicatedStorage")
+    local inp = rs:FindFirstChild("Input")
+    if inp and inp:IsA("RemoteEvent") then return inp end
+    for _, folderName in ipairs({ "RemotesNParty", "Remotes" }) do
+        local folder = rs:FindFirstChild(folderName)
+        local inner = folder and folder:FindFirstChild("Input")
+        if inner and inner:IsA("RemoteEvent") then return inner end
+    end
+    return nil
+end
+
+local ELO_BY_MODE = { ["1v1"] = "Elo1", ["2v2"] = "Elo2", ["3v3"] = "Elo3" }
+
+local function lobbyInput(cmd, arg1)
+    local inp = getInputRemote()
+    if inp then
+        local ok
+        if arg1 ~= nil then
+            ok = pcall(function() inp:FireServer("Party", cmd, arg1) end)
+        else
+            ok = pcall(function() inp:FireServer("Party", cmd) end)
+        end
+        return ok
+    end
+    return false
+end
+
+local function queueEnter(btn)
+    local elo = ELO_BY_MODE[opt.queueMode] or "Elo1"
+    if not lobbyInput("EnterQueue", elo) then press(btn) end
+end
+
+local function queueLeave(btn)
+    if not lobbyInput("LeaveQueue") then press(btn) end
+end
+
+-- true when this player's party is currently inside ReplicatedStorage.Lobbies (server-confirmed queue)
+local function isServerQueued()
+    local lob = game:GetService("ReplicatedStorage"):FindFirstChild("Lobbies")
+    if not lob then return false end
+    for _, elo in ipairs(lob:GetChildren()) do
+        for _, party in ipairs(elo:GetChildren()) do
+            if party:FindFirstChild(player.Name) then return true end
+        end
+    end
+    return false
+end
+
+--=====================================================================
+-- state
+--=====================================================================
+local state = "BOOT"
+local detail = ""
+local queueSince = nil
+local lastQueuePress = 0
+local queueFailCount = 0
+local handledEnd = false
+local banT = 0
+local banStep = 0
+local pickT = 0
+local pickStep = 0
+local pickCharName = nil
+local pickCharT = 0
+local pickCharTries = 0
+local pickCharClicked = false
+local pickCharConfirmed = false
+local pickCharFallback = false
+local endLeaveT = 0
+local endLeaveSent = false
+local hubT = 0
+local lastM1 = 0
+local lastUlt = 0
+local lastDash = 0
+local lastMoveT = { 0, 0, 0, 0 }
+local moveIdx = 0
+local lastOppName = nil
+local lastPhaseLogged = nil
+local leaveT = 0
+local joinT = 0
+local joinTries = 0
+local loadingSince = nil
+local loadingJoinT = 0
+local loadingJoinTries = 0
+local deadLoadT = nil
+local deadLoadHubT = 0
+local sessionMatches = 0
+local stuckCheckT = nil
+local stuckBestDist = nil
+local stuckPos = nil
+local stuckFails = 0
+local stuckAttempt = 0
+local unstuckUntil = 0
+local unstuckDir = Vector3.zero
+local aqOff = false
+local lastReconnectT = 0
+CFG.strictSent = false
+
+function CFG.tryReconnect(reason)
+    local now = workspace:GetServerTimeNow()
+    if now - lastReconnectT < 12 then return false end
+    lastReconnectT = now
+    local teleported = false
+    if type(reconnect) == "function" then
+        teleported = pcall(reconnect)
+        if teleported then log("RECONNECT", tostring(reason), "native") end
+    end
+    if not teleported then
+        teleported = pcall(function()
+            game:GetService("TeleportService"):Teleport(CFG.HUB_PLACE, player)
+        end)
+        log("RECONNECT", tostring(reason), teleported and "teleport" or "fail")
+    end
+    return teleported
+end
+shared.ABARankedDuo.reconnect = CFG.tryReconnect
+
+-- navigation / pathfinding state
+local PathfindingService = game:GetService("PathfindingService")
+local navRayParams = RaycastParams.new()
+navRayParams.FilterType = Enum.RaycastFilterType.Exclude
+navRayParams.IgnoreWater = true
+local navPath = nil
+local navIndex = 1
+local navGoal = nil
+local navComputedT = 0
+local navFail = 0
+local moveFxAt = { 0, 0 }
+local combatState = nil
+local castLockUntil = 0
+local stuckSpots = {}
+local combatLogAt = { 0, 0 }
+local recoverSince = 0
+local recoverCount = 0
+local recoverFreeUntil = 0
+
+--=====================================================================
+-- cross-client heartbeat (shared executor workspace on this PC)
+--=====================================================================
+function CFG.hbFileFor(name)
+    return "aba_duo_hb_" .. name .. ".txt"
+end
+local HB_MINE = CFG.hbFileFor(player.Name)
+local lastHb = 0
+local lobbySince = nil
+local lastDetect = 0
+
+function CFG.writeHeartbeat(now, force)
+    if not force and now - lastHb < 0.25 then return end
+    lastHb = now
+    pcall(writefile, HB_MINE, string.format("%d|%s|%.3f|%s", game.PlaceId, game.JobId, now, state))
+end
+
+function CFG.readPartnerHb(now)
+    if PARTNER == "" then return nil end
+    local ok, data = pcall(readfile, CFG.hbFileFor(PARTNER))
+    if not ok or type(data) ~= "string" then return nil end
+    local place, job, t, st = data:match("^(%-?%d+)|([^|]*)|([%d%.]+)|([^\r\n]+)")
+    place, t = tonumber(place), tonumber(t)
+    if not place or not t then return nil end
+    if math.abs(now - t) > 2.5 then return nil end
+    return { place = place, job = job, t = t, state = st, same = (place == game.PlaceId and job == game.JobId) }
+end
+
+-- deterministic queue leader: the lexicographically smaller account name initiates
+function CFG.amLeader()
+    return PARTNER ~= "" and player.Name < PARTNER
+end
+
+-- auto-pick the partner from the players in this server / other running instances (saved until changed)
+function CFG.detectPartner(now)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then
+            local ok, data = pcall(readfile, CFG.hbFileFor(p.Name))
+            if ok and type(data) == "string" then
+                local place, job, t = data:match("^(%-?%d+)|([^|]*)|([%d%.]+)")
+                place, t = tonumber(place), tonumber(t)
+                if place == game.PlaceId and job == game.JobId and t and math.abs(now - t) <= 3 then
+                    return p.Name
+                end
+            end
+        end
+    end
+    local others = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then others[#others + 1] = p.Name end
+    end
+    if #others == 1 then return others[1] end
+    local okf, files = pcall(listfiles, "")
+    if not okf or type(files) ~= "table" then
+        okf, files = pcall(function() return listfiles() end)
+    end
+    local bestName, bestT = nil, nil
+    if okf and type(files) == "table" then
+        for _, f in ipairs(files) do
+            local nm = tostring(f):match("aba_duo_hb_([%w_]+)%.txt$")
+            if nm and nm ~= player.Name then
+                local ok2, data = pcall(readfile, CFG.hbFileFor(nm))
+                if ok2 and type(data) == "string" then
+                    local _, _, t = data:match("^(%-?%d+)|([^|]*)|([%d%.]+)")
+                    t = tonumber(t)
+                    if t and math.abs(now - t) <= 15 and (not bestT or t > bestT) then
+                        bestName, bestT = nm, t
+                    end
+                end
+            end
+        end
+    end
+    return bestName or ""
+end
+
+function CFG.maybeDetectPartner(now)
+    if opt.partner ~= "" then return end
+    if now - lastDetect < 1 then return end
+    lastDetect = now
+    local found = CFG.detectPartner(now)
+    if found ~= "" then
+        if CFG.setPartner then CFG.setPartner(found, true) end
+        log("PARTNER_DETECTED", found)
+    end
+end
+
+-- returns the name of any non-partner player present in the match (for early 1v1 BAN/PICK leave)
+function CFG.findStrangerInServer()
+    if PARTNER == "" then return nil end
+    if (opt.queueMode or "1v1") ~= "1v1" then return nil end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player and p.Name ~= PARTNER then
+            return p.Name
+        end
+    end
+    local live = workspace:FindFirstChild("Live")
+    if live then
+        for _, c in ipairs(live:GetChildren()) do
+            local nm = c.Name
+            if nm ~= player.Name and nm ~= PARTNER then
+                if Players:FindFirstChild(nm) or (c:IsA("Model") and c:FindFirstChildOfClass("Humanoid")) then
+                    return nm
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function CFG.findBanUi()
+    local bc = pg:FindFirstChild("BanChooser")
+    if bc and bc.Enabled then
+        local cs = bc:FindFirstChild("CharacterSelect")
+        local pb = cs and cs:FindFirstChild("Pass Ban")
+        local nx = cs and cs:FindFirstChild("Next")
+        if pb and pb:IsA("TextButton") and pb.Visible then
+            return pb, nx
+        end
+    end
+    local clk = os.clock()
+    if clk - (CFG.banScanT or 0) < 0.2 then
+        return CFG.banBtn, CFG.banNext
+    end
+    CFG.banScanT = clk
+    CFG.banBtn, CFG.banNext = nil, nil
+    for _, c in ipairs(pg:GetChildren()) do
+        if c:IsA("ScreenGui") and c.Enabled and c.Name ~= "RankedDuoUI" and c.Name ~= "RankedDuoFluentUI" and not KEEP_GUIS[c.Name] and c.Name ~= "HUD" then
+            for _, d in ipairs(c:GetDescendants()) do
+                if d:IsA("TextButton") and d.Visible and d.Text == "Pass Ban" then
+                    local parent = d.Parent
+                    local nxt = parent and parent:FindFirstChild("Next")
+                    CFG.banBtn, CFG.banNext = d, nxt
+                    return d, nxt
+                end
+            end
+        end
+    end
+    return nil, nil
+end
+
+-- find a selectable character slot in CharacterSelect by name (case-insensitive, exact first)
+function CFG.findCharSlot(cs, want)
+    local chars = cs and cs:FindFirstChild("Characters")
+    want = (want or ""):match("^%s*(.-)%s*$")
+    if not chars or want == "" then return nil end
+    local target = want:lower()
+    local partial, partialN = nil, 0
+    for _, d in ipairs(chars:GetDescendants()) do
+        if d:IsA("ImageButton") and d.Visible and d.Name ~= "Icon" then
+            local n = d.Name:lower()
+            if n == target then
+                return d
+            elseif n:find(target, 1, true) and not n:find("random", 1, true) then
+                partial, partialN = d, partialN + 1
+            end
+        end
+    end
+    if partialN == 1 then return partial end
+    return nil
+end
+
+--=====================================================================
+-- combat
+--=====================================================================
+function CFG.getFightChars()
+    local me = player.Character
+    local myRoot = me and me:FindFirstChild("HumanoidRootPart")
+    local myHum = me and me:FindFirstChildOfClass("Humanoid")
+    if not (myRoot and myHum and myHum.Health > 0) then return nil end
+    local live = workspace:FindFirstChild("Live")
+    -- partner is always the priority target; otherwise pick the nearest live player
+    local bestP, bestCh, bestRoot, bestDist, bestPartner = nil, nil, nil, nil, false
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then
+            local ch = p.Character or (live and live:FindFirstChild(p.Name))
+            local h = ch and ch:FindFirstChildOfClass("Humanoid")
+            local root = ch and ch:FindFirstChild("HumanoidRootPart")
+            if ch and h and root and h.Health > 0 then
+                local isPartner = PARTNER ~= "" and p.Name == PARTNER
+                local d = (root.Position - myRoot.Position).Magnitude
+                if (isPartner and not bestPartner) or (isPartner == bestPartner and (not bestDist or d < bestDist)) then
+                    bestP, bestCh, bestRoot, bestDist, bestPartner = p, ch, root, d, isPartner
+                end
+            end
+        end
+    end
+    if not bestP then return nil end
+    return myRoot, myHum, bestP, bestCh, bestRoot
+end
+
+function CFG.dashBurst(root, dir, power, up)
+    if not root or not root.Parent then return end
+    local bv = Instance.new("BodyVelocity")
+    bv.Name = "ABAUnstuckDash"
+    bv.MaxForce = Vector3.new(120000, 120000, 120000)
+    bv.Velocity = dir * power + Vector3.new(0, up or 38, 0)
+    bv.P = 5000
+    bv.Parent = root
+    game:GetService("Debris"):AddItem(bv, 0.22)
+end
+
+-- compute a path around walls / up stairs toward the partner (throttled)
+function CFG.computeNavPath(fromPos, toPos, now)
+    if now - navComputedT < 0.7 then return navPath ~= nil end
+    navComputedT = now
+    navPath = nil
+    local ok, err = pcall(function()
+        local path = PathfindingService:CreatePath({
+            AgentRadius = 2.5,
+            AgentHeight = 5.5,
+            AgentCanJump = true,
+            AgentJumpHeight = 8,
+            AgentMaxSlope = 65,
+            WaypointSpacing = 4,
+        })
+        path:ComputeAsync(fromPos, toPos)
+        if path.Status == Enum.PathStatus.Success then
+            local wps = path:GetWaypoints()
+            local out = {}
+            for _, wp in ipairs(wps) do
+                out[#out + 1] = { pos = wp.Position, action = wp.Action }
+            end
+            if #out >= 2 then
+                navPath = out
+                navIndex = 2
+                navGoal = toPos
+            end
+        else
+            navFail = navFail + (1)
+            log("PATH_FAIL", tostring(path.Status))
+        end
+    end)
+    if not ok then
+        navFail = navFail + (1)
+        log("PATH_FAIL", tostring(err):sub(1, 45))
+    end
+    if navPath then
+        log("PATH_FOLLOW", "wps=" .. #navPath, "dist=" .. math.floor((toPos - fromPos).Magnitude))
+        return true
+    end
+    return false
+end
+
+function CFG.followNavPath(myRoot, myHum)
+    if not navPath then return nil end
+    while navIndex <= #navPath do
+        local wp = navPath[navIndex]
+        local d = wp.pos - myRoot.Position
+        local fd = Vector3.new(d.X, 0, d.Z).Magnitude
+        if fd < 2.4 and math.abs(d.Y) < 4.5 then
+            navIndex = navIndex + (1)
+        else
+            break
+        end
+    end
+    if navIndex > #navPath then
+        navPath = nil
+        return nil
+    end
+    local wp = navPath[navIndex]
+    local d = wp.pos - myRoot.Position
+    if wp.action == Enum.PathWaypointAction.Jump or d.Y > 2.2 then
+        pcall(function()
+            myHum.Jump = true
+            myHum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end)
+    end
+    local flatDir = Vector3.new(d.X, 0, d.Z)
+    if flatDir.Magnitude < 0.2 then return Vector3.zero end
+    return flatDir.Unit
+end
+
+-- lead the target by its velocity so camera/mousehit/camdir land during knockback or falls
+function CFG.getPredictedPos(eRoot, myRoot, dist)
+    local vel = eRoot.AssemblyLinearVelocity
+    local lead = math.clamp(dist / 90, 0.05, 0.22)
+    return eRoot.Position + vel * lead, lead, vel
+end
+
+function CFG.rotY(v, side)
+    local r = math.rad(35) * side
+    local c, s = math.cos(r), math.sin(r)
+    return Vector3.new(v.X * c - v.Z * s, 0, v.X * s + v.Z * c)
+end
+
+-- short-lived memory of stuck spots (expires after 8s)
+function CFG.rememberStuck(pos, now)
+    stuckSpots[#stuckSpots + 1] = { pos = Vector3.new(pos.X, 0, pos.Z), t = now }
+    for i = #stuckSpots, 1, -1 do
+        if now - stuckSpots[i].t > 8 then table.remove(stuckSpots, i) end
+    end
+end
+
+function CFG.nearStuckSpot(pos, now, radius)
+    local p = Vector3.new(pos.X, 0, pos.Z)
+    local best, bestD = nil, radius or 7
+    for _, s in ipairs(stuckSpots) do
+        if now - s.t <= 8 then
+            local d = (s.pos - p).Magnitude
+            if d <= bestD then best, bestD = s, d end
+        end
+    end
+    return best ~= nil, best
+end
+
+function CFG.awayFromStuck(pos, dir, now)
+    local probeA = pos + dir * 6
+    local probeB = pos - dir * 6
+    local nearA = CFG.nearStuckSpot(probeA, now, 6)
+    local nearB = CFG.nearStuckSpot(probeB, now, 6)
+    if nearA and not nearB then return -dir end
+    if not nearA and nearB then return dir end
+    local curNear, spot = CFG.nearStuckSpot(pos, now, 7)
+    if curNear and spot then
+        local away = Vector3.new(pos.X - spot.pos.X, 0, pos.Z - spot.pos.Z)
+        if away.Magnitude > 0.2 and dir:Dot(away.Unit) < 0 then return -dir end
+    end
+    return dir
+end
+
+function CFG.fightStep(now, hud)
+    local myRoot, myHum, enemy, echar, eRoot = CFG.getFightChars()
+    if not myRoot then
+        detail = "Respawning..."
+        return
+    end
+    local eHum = echar:FindFirstChildOfClass("Humanoid")
+    detail = string.format("vs %s - %d HP", enemy.Name, math.floor(eHum.Health))
+    if enemy.Name ~= lastOppName then
+        lastOppName = enemy.Name
+        stuckCheckT = nil
+        stuckBestDist = nil
+        stuckPos = nil
+        stuckFails = 0
+        stuckAttempt = 0
+        unstuckUntil = 0
+        navPath = nil
+        lastM1 = 0
+        lastUlt = 0
+        lastDash = 0
+        moveIdx = 0
+        castLockUntil = 0
+        for i = 1, 4 do lastMoveT[i] = 0 end
+        log("OPPONENT", enemy.Name, "job", game.JobId:sub(1, 8))
+    end
+
+    if (opt.queueMode or "1v1") == "1v1" and PARTNER ~= "" and enemy.Name ~= PARTNER then
+        -- wrong opponent: press ReturnToMenu and jump back to the main menu place
+        state = "LEAVING"
+        detail = "Not " .. PARTNER .. " (" .. enemy.Name .. ") - leaving"
+        if now - leaveT > 2.5 then
+            leaveT = now
+            local lbc = hud:FindFirstChild("LeftBotCorner")
+            local rtm = lbc and lbc:FindFirstChild("ReturnToMenu")
+            if rtm then press(rtm) end
+            pcall(function()
+                game:GetService("TeleportService"):Teleport(CFG.HUB_PLACE, player)
+            end)
+            log("LEAVE_NON_PARTNER", enemy.Name)
+        end
+        return
+    end
+
+    local targetPos = eRoot.Position
+    local delta = targetPos - myRoot.Position
+    local flat = Vector3.new(delta.X, 0, delta.Z)
+    local flatDist = flat.Magnitude
+    local dist = delta.Magnitude
+    local yGap = targetPos.Y - myRoot.Position.Y
+    local aimPos, predictLead, eVel = targetPos, 0, Vector3.zero
+    if opt.attack then
+        aimPos, predictLead, eVel = CFG.getPredictedPos(eRoot, myRoot, dist)
+        if eVel.Magnitude > 6 and now - combatLogAt[1] > 1.2 then
+            combatLogAt[1] = now
+            log("PREDICT", "lead=" .. string.format("%.2f", predictLead), "vel=" .. math.floor(eVel.Magnitude))
+        end
+    end
+
+    -- smart combat state machine: RECOVER / CHASE / ENGAGE
+    -- RECOVER only when the partner is genuinely above and out of reach, never just because we are airborne;
+    -- if recovery stalls it times out into a 3s aggressive window so matches cannot drag on.
+    local groundedNow = myHum.FloorMaterial ~= Enum.Material.Air
+    local newCombat
+    if yGap > 9 and flatDist > 8 and now >= recoverFreeUntil then
+        newCombat = "RECOVER"
+    elseif dist > 18 then
+        newCombat = "CHASE"
+    else
+        newCombat = "ENGAGE"
+    end
+    if newCombat ~= combatState then
+        combatState = newCombat
+        if combatState == "RECOVER" then
+            recoverSince = now
+            recoverCount = 0
+        end
+        log("STATE", "-> " .. combatState, "dist=" .. math.floor(dist), "yGap=" .. math.floor(yGap))
+    end
+
+    -- partner airborne? (skip upward height_dash while they are in the air; keep chasing horizontally)
+    local partnerAirborne = false
+    if eHum then
+        if eHum.FloorMaterial == Enum.Material.Air then
+            partnerAirborne = true
+        else
+            navRayParams.FilterDescendantsInstances = { eRoot.Parent, myRoot.Parent }
+            local groundBelow = workspace:Raycast(eRoot.Position, Vector3.new(0, -18, 0), navRayParams)
+            if groundBelow == nil then partnerAirborne = true end
+        end
+    end
+
+    -- face the partner (runs on both clients regardless of any toggle)
+    local lookPos = Vector3.new(targetPos.X, myRoot.Position.Y, targetPos.Z)
+    if (lookPos - myRoot.Position).Magnitude > 0.1 then
+        myRoot.CFrame = CFrame.lookAt(myRoot.Position, lookPos)
+    end
+
+    -- camera aims at the predicted partner position (attacking client only)
+    local cam = workspace.CurrentCamera
+    if cam and opt.attack then
+        cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aimPos + Vector3.new(0, 1.5, 0))
+    end
+
+    -- vertical recovery: escalating jump-dash boosts toward a higher partner, with timeout fallback
+    local flatDir = flatDist > 0.05 and flat.Unit or Vector3.new(1, 0, 0)
+    if combatState == "RECOVER" then
+        if recoverSince == 0 then recoverSince = now recoverCount = 0 end
+        if groundedNow and yGap > 9 and not partnerAirborne then
+            local waitGap = recoverCount >= 2 and 0.8 or 1.1
+            if now - moveFxAt[2] > waitGap then
+                moveFxAt[2] = now
+                recoverCount = recoverCount + 1
+                local boost = math.min(recoverCount, 4)
+                local up = math.clamp(yGap * 3.2 + boost * 4, 36, 66)
+                local fwd = 54 + boost * 5
+                pcall(CFG.dashBurst, myRoot, flatDir, fwd, up)
+                pcall(function()
+                    myHum.Jump = true
+                    myHum:ChangeState(Enum.HumanoidStateType.Jumping)
+                end)
+                log("RECOVER", "boost", recoverCount, "yGap=" .. math.floor(yGap), "up=" .. math.floor(up))
+            end
+        elseif now - recoverSince > 6 then
+            recoverFreeUntil = now + 3
+            recoverSince = 0
+            recoverCount = 0
+            combatState = "CHASE"
+            log("RECOVER", "timeout_chase", "yGap=" .. math.floor(yGap), "dist=" .. math.floor(dist))
+        end
+    else
+        recoverSince = 0
+        recoverCount = 0
+    end
+
+    -- both characters always walk toward each other, with smart obstacle/height navigation + unstuck recovery
+    local flatPos = Vector3.new(myRoot.Position.X, 0, myRoot.Position.Z)
+    if flatDist > 4.5 then
+        local dirFlat = flatDir
+
+        -- stuck check: no progress toward partner AND barely moving
+        if not stuckCheckT then
+            stuckCheckT = now
+            stuckBestDist = flatDist
+            stuckPos = flatPos
+        elseif now - stuckCheckT >= 1.2 then
+            local progressed = (stuckBestDist - flatDist) >= 1.5
+            local moved = stuckPos and (flatPos - stuckPos).Magnitude or 0
+            stuckCheckT = now
+            stuckBestDist = flatDist
+            stuckPos = flatPos
+            if progressed then
+                if stuckAttempt > 0 then log("UNSTUCK", "recovered", "attempts=" .. stuckAttempt) end
+                stuckFails = 0
+                stuckAttempt = 0
+                unstuckUntil = 0
+            elseif moved < 1.5 then
+                stuckFails = stuckFails + (1)
+                local need = stuckAttempt > 0 and 1 or 2
+                if stuckFails >= need then
+                    stuckFails = 0
+                    stuckAttempt = stuckAttempt + (1)
+                    CFG.rememberStuck(flatPos, now)
+                    local perp = Vector3.new(-dirFlat.Z, 0, dirFlat.X)
+                    local side = (stuckAttempt % 2 == 0) and 1 or -1
+                    local diagDir = CFG.awayFromStuck(flatPos, (perp * side + dirFlat * 0.25).Unit, now)
+                    log("STUCK", "attempt", stuckAttempt, "dist", math.floor(flatDist), "pathFails=" .. navFail)
+                    if stuckAttempt <= 2 then
+                        -- 1-2: short diagonal sidestep + jump
+                        unstuckDir = diagDir
+                        unstuckUntil = now + 0.8
+                        pcall(function()
+                            myHum.Jump = true
+                            myHum:ChangeState(Enum.HumanoidStateType.Jumping)
+                        end)
+                        log("UNSTUCK", "sidestep_jump", stuckAttempt)
+                    elseif stuckAttempt <= 4 then
+                        -- 3-4: pathfinding recompute around the obstacle
+                        navPath = nil
+                        navComputedT = 0
+                        if CFG.computeNavPath(myRoot.Position, targetPos, now) then
+                            log("UNSTUCK", "pathfind", stuckAttempt)
+                        else
+                            unstuckDir = diagDir
+                            unstuckUntil = now + 0.8
+                            pcall(function()
+                                myHum.Jump = true
+                                myHum:ChangeState(Enum.HumanoidStateType.Jumping)
+                            end)
+                            log("UNSTUCK", "sidestep_fallback", stuckAttempt)
+                        end
+                    elseif stuckAttempt <= 6 then
+                        -- 5-6: dash bursts (only after pathfinding failed repeatedly)
+                        local dashDir = (dirFlat * 0.65 + perp * side * 0.55).Unit
+                        pcall(CFG.dashBurst, myRoot, dashDir, stuckAttempt >= 6 and 115 or 85, 38)
+                        unstuckUntil = now + 0.35
+                        unstuckDir = dashDir
+                        log("UNSTUCK", "dash", stuckAttempt, "pathFails=" .. navFail)
+                    else
+                        -- 7+: leave to hub and requeue
+                        local lbc = hud:FindFirstChild("LeftBotCorner")
+                        local rtm = lbc and lbc:FindFirstChild("ReturnToMenu")
+                        if rtm then press(rtm) end
+                        pcall(function()
+                            game:GetService("TeleportService"):Teleport(CFG.HUB_PLACE, player)
+                        end)
+                        log("STUCK_LEAVE", "dist", math.floor(flatDist))
+                        stuckCheckT = nil
+                        stuckBestDist = nil
+                        stuckPos = nil
+                        stuckFails = 0
+                        stuckAttempt = 0
+                        unstuckUntil = 0
+                        navPath = nil
+                        state = "LEAVING"
+                        detail = "Stuck - leaving to rejoin..."
+                        return
+                    end
+                end
+            else
+                -- moving (knockback / sidestep) but not toward the enemy: not stuck yet
+                if stuckAttempt == 0 then stuckFails = 0 end
+            end
+        end
+
+        -- multi-ray whiskers (center, +35, -35) + step/ledge rays (ignore characters, Live, Thrown)
+        local live = workspace:FindFirstChild("Live")
+        local thrown = workspace:FindFirstChild("Thrown")
+        local filt = { myRoot.Parent, echar }
+        if live then filt[#filt + 1] = live end
+        if thrown then filt[#filt + 1] = thrown end
+        navRayParams.FilterDescendantsInstances = filt
+        local rayLen = math.min(flatDist, 6.5)
+        local dirL = CFG.rotY(dirFlat, 1)
+        local dirR = CFG.rotY(dirFlat, -1)
+        local upperHit = workspace:Raycast(myRoot.Position, dirFlat * rayLen, navRayParams)
+        local hitL = workspace:Raycast(myRoot.Position, dirL * rayLen, navRayParams)
+        local hitR = workspace:Raycast(myRoot.Position, dirR * rayLen, navRayParams)
+        local dC = upperHit and upperHit.Distance or 999
+        local dL = hitL and hitL.Distance or 999
+        local dR = hitR and hitR.Distance or 999
+        local lowerHit = nil
+        if not upperHit then
+            lowerHit = workspace:Raycast(myRoot.Position - Vector3.new(0, 2.3, 0), dirFlat * rayLen, navRayParams)
+        end
+        local grounded = groundedNow
+        local floorAhead = nil
+        if not upperHit and not lowerHit and grounded and flatDist > 6 then
+            floorAhead = workspace:Raycast(myRoot.Position + dirFlat * 4.5, Vector3.new(0, -7, 0), navRayParams)
+        end
+
+        -- low step/stair, higher partner, or ledge/gap ahead -> jump while moving forward
+        local jumpReason = nil
+        if yGap > 3 and grounded then
+            jumpReason = "higher"
+        elseif not upperHit and lowerHit then
+            jumpReason = "step"
+        elseif not upperHit and not lowerHit and grounded and flatDist > 6 and floorAhead == nil and yGap > -5 then
+            jumpReason = "ledge"
+        end
+        if jumpReason then
+            pcall(function()
+                myHum.Jump = true
+                myHum:ChangeState(Enum.HumanoidStateType.Jumping)
+            end)
+            if now - moveFxAt[1] > 1.0 then
+                moveFxAt[1] = now
+                log("RAY_JUMP", jumpReason, "dist=" .. math.floor(flatDist), "yGap=" .. math.floor(yGap))
+            end
+        end
+
+        -- whisker steering: steer smoothly toward the clearer side when an obstacle is near
+        local moveDir = dirFlat
+        local steerDir, steerName, steerAlt = nil, nil, nil
+        if upperHit then
+            if dR > dL + 0.8 then
+                steerDir = (dirFlat * 0.45 + dirR * 0.55).Unit
+                steerAlt = (dirFlat * 0.45 + dirL * 0.55).Unit
+                steerName = "right"
+            elseif dL > dR + 0.8 then
+                steerDir = (dirFlat * 0.45 + dirL * 0.55).Unit
+                steerAlt = (dirFlat * 0.45 + dirR * 0.55).Unit
+                steerName = "left"
+            end
+        elseif hitL and not hitR and dL < 4.5 then
+            steerDir = (dirFlat * 0.65 + dirR * 0.35).Unit
+            steerAlt = (dirFlat * 0.65 + dirL * 0.35).Unit
+            steerName = "right"
+        elseif hitR and not hitL and dR < 4.5 then
+            steerDir = (dirFlat * 0.65 + dirL * 0.35).Unit
+            steerAlt = (dirFlat * 0.65 + dirR * 0.35).Unit
+            steerName = "left"
+        end
+        if steerDir then
+            -- bias away from recent stuck spots
+            if CFG.nearStuckSpot(flatPos + steerDir * 6, now, 6) and steerAlt and not CFG.nearStuckSpot(flatPos + steerAlt * 6, now, 6) then
+                steerDir, steerAlt = steerAlt, steerDir
+                steerName = steerName == "right" and "left" or "right"
+            end
+        end
+
+        local bothSidesBlocked = upperHit and dL < 2.6 and dR < 2.6
+        local needPath = upperHit and (bothSidesBlocked or steerDir == nil)
+        if needPath then
+            local stale = (not navPath) or (now - navComputedT > 1.6) or (navGoal and (navGoal - targetPos).Magnitude > 8)
+            if stale then
+                CFG.computeNavPath(myRoot.Position, targetPos, now)
+            end
+            if navPath then
+                local pd = CFG.followNavPath(myRoot, myHum)
+                if pd then moveDir = pd end
+            elseif steerDir then
+                moveDir = steerDir
+            end
+        elseif steerDir then
+            moveDir = steerDir
+            if now - combatLogAt[2] > 0.8 then
+                combatLogAt[2] = now
+                log("WHISKER_STEER", steerName, "dC=" .. (upperHit and math.floor(dC) or "-"), "dL=" .. (hitL and math.floor(dL) or "-"), "dR=" .. (hitR and math.floor(dR) or "-"))
+            end
+        elseif navPath then
+            local pd = CFG.followNavPath(myRoot, myHum)
+            if pd then moveDir = pd end
+        end
+
+        if now < unstuckUntil then
+            myHum:Move(unstuckDir)
+        else
+            myHum:Move(moveDir)
+        end
+    else
+        stuckCheckT = nil
+        stuckBestDist = nil
+        stuckPos = nil
+        stuckFails = 0
+        stuckAttempt = 0
+        unstuckUntil = 0
+        navPath = nil
+        myHum:Move(Vector3.zero)
+    end
+
+    -- ================= COMBAT STATE BEHAVIOR =================
+    if not opt.autoFight then
+        detail = "Auto Fight is OFF"
+        return
+    end
+    if not opt.attack then
+        detail = "Attack OFF - feeding " .. PARTNER .. " - " .. math.floor(myHum.Health) .. " HP"
+        return
+    end
+    if combatState == "RECOVER" then
+        detail = "Recovering..."
+        return
+    end
+
+    local bp = player:FindFirstChildOfClass("Backpack")
+    local input = (bp and bp:FindFirstChild("Input")) or (player.Character and player.Character:FindFirstChild("Input"))
+    if not input then return end
+
+    -- predicted aim for camera / mousehit / camdir
+    local campos = cam and cam.CFrame.Position or myRoot.Position
+    local aim = CFrame.new(aimPos + Vector3.new(0, 1.5, 0))
+    local dir = aimPos - campos
+    if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, -1) end
+    dir = dir.Unit
+
+    -- cast lock: brief 0.25s window after UseMode / UseMove so casts are not cancelled
+    local lockFree = now >= castLockUntil
+    if lockFree and now - lastUlt >= 3 and dist <= 28 then
+        lastUlt = now
+        local fired = false
+        local ult = hud:FindFirstChild("Ultimate")
+        if ult then
+            local btn = ult
+            if not btn:IsA("GuiButton") then
+                btn = ult:FindFirstChildWhichIsA("GuiButton", true)
+            end
+            if btn then
+                local ok, conns = pcall(function() return getconnections(btn.Activated) end)
+                if ok and type(conns) == "table" and #conns > 0 then pcall(firesignal, btn.Activated); fired = true end
+                if not fired then
+                    ok, conns = pcall(function() return getconnections(btn.MouseButton1Click) end)
+                    if ok and type(conns) == "table" and #conns > 0 then pcall(firesignal, btn.MouseButton1Click); fired = true end
+                end
+            end
+        end
+        if not fired then pcall(function() input:FireServer("UseMode") end) end
+        castLockUntil = now + 0.25
+        lockFree = false
+        log("ULT", math.floor(dist))
+        log("CAST_LOCK", "UseMode", "0.25s")
+    end
+
+    -- gap-closing dash: faster/stronger while CHASE
+    local dashCd = combatState == "CHASE" and 1.8 or 2.6
+    if now >= castLockUntil and now - lastDash >= dashCd and dist > 6 and dist <= 70 then
+        lastDash = now
+        local pwr = combatState == "CHASE" and 95 or 75
+        pcall(CFG.dashBurst, myRoot, flat.Unit, pwr, 8)
+        log("DASH", math.floor(dist))
+    end
+
+    if now >= castLockUntil then
+        -- ENGAGE: chain M1 + ready skills cleanly
+        if combatState == "ENGAGE" and now - lastM1 >= 0.12 and dist <= 14 then
+            lastM1 = now
+            pcall(function()
+                input:FireServer("M1", {
+                    air = not groundedNow,
+                    mousehit = aim,
+                    md = myHum.MoveDirection,
+                    skeydown = true,
+                    skeyreal = false,
+                })
+            end)
+        end
+
+        local moves = hud:FindFirstChild("Moves")
+        if moves then
+            local moveMaxDist = combatState == "ENGAGE" and 34 or 28
+            local pickIdx, pickAge = nil, -1
+            for slot = 1, 4 do
+                local btn = moves:FindFirstChild(tostring(slot))
+                local label = btn and btn:FindFirstChild("TextLabel")
+                local toolName = btn and (btn:GetAttribute("MoveName") or (label and label.Text))
+                if btn and btn.Visible and toolName and toolName ~= "" and dist <= moveMaxDist then
+                    local tool = bp and bp:FindFirstChild(toolName)
+                    local cool = tool and tonumber(tool:GetAttribute("COOLDOWN"))
+                    local cd = (cool and cool > 0) and cool or 1
+                    if now - (lastMoveT[slot] or 0) >= cd then
+                        local age = now - (lastMoveT[slot] or 0)
+                        if age > pickAge then pickIdx, pickAge = slot, age end
+                    end
+                end
+            end
+            if pickIdx then
+                moveIdx = pickIdx
+                local btn = moves:FindFirstChild(tostring(pickIdx))
+                local label = btn and btn:FindFirstChild("TextLabel")
+                local toolName = btn and (btn:GetAttribute("MoveName") or (label and label.Text))
+                if btn and btn.Visible and toolName and toolName ~= "" then
+                        lastMoveT[moveIdx] = now
+                        local casted = pcall(function()
+                            input:FireServer("UseMove", {
+                                ToolName = toolName,
+                                range = tostring(moveIdx),
+                                air = not groundedNow,
+                                running = false,
+                                campos = campos,
+                                camdir = dir,
+                                targ = echar,
+                                teamtarg = echar,
+                                mousehit = aim,
+                                neutral = true,
+                                spacedown = false,
+                            })
+                        end)
+                        if casted then
+                            castLockUntil = now + 0.25
+                            log("CAST_LOCK", "UseMove", toolName, "0.25s")
+                        end
+                end
+            end
+        end
+    end
+end
+
+--=====================================================================
+-- auto claim (daily quests)
+-- DailyQuestGui.List holds one frame per quest (Base, Q1..Q6). A quest frame
+-- shows Purchase ("TAKE") while it can be accepted; after accepting, the
+-- server tracks it in ReplicatedStats.DailyQuest with remaining Requirements
+-- (0 = done). Done quests are claimed with QuestStuff:FireServer("Take", id)
+-- or by pressing the frame's Purchase button. Only one quest is active at a
+-- time, so once nothing is active we accept the easiest available quest.
+--=====================================================================
+local claimState = { tick = 0, openT = 0, acceptT = 0, lastClaim = {} }
+
+local function scanQuestFrames()
+    local gui = pg:FindFirstChild("DailyQuestGui")
+    if not gui then return nil, nil end
+    local list = gui:FindFirstChild("List")
+    if not list then return nil, gui end
+    local entries = {}
+    for _, fr in ipairs(list:GetChildren()) do
+        if fr:IsA("Frame") then
+            local pur = fr:FindFirstChild("Purchase")
+            local fin = fr:FindFirstChild("Finished")
+            local desc = fr:FindFirstChild("Description")
+            entries[#entries + 1] = {
+                id = fr.Name,
+                purchase = pur,
+                available = pur ~= nil and pur.Visible == true,
+                finished = fin ~= nil and fin.Visible == true,
+                desc = desc and tostring(desc.Text) or "",
+            }
+        end
+    end
+    return entries, gui
+end
+
+function CFG.claimRewards(now)
+    if not opt.autoClaim then return end
+    if now - claimState.tick < 1.2 then return end
+    claimState.tick = now
+    if game.PlaceId ~= CFG.HUB_PLACE then return end
+    local stats = player:FindFirstChild("ReplicatedStats")
+    if not stats then return end
+    local dq = stats:FindFirstChild("DailyQuest")
+    local raw = dq and tostring(dq.Value) or ""
+    local data = nil
+    if raw ~= "" and raw ~= "[]" and raw ~= "{}" then
+        local ok, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+        if ok and type(dec) == "table" then data = dec end
+    end
+
+    local entries, gui = scanQuestFrames()
+    if not gui then
+        if now - claimState.openT > 6 then
+            claimState.openT = now
+            local hud = pg:FindFirstChild("HUD")
+            local rbc = hud and hud:FindFirstChild("RightBotCorner")
+            local l1 = rbc and rbc:FindFirstChild("Line1")
+            local btn = l1 and l1:FindFirstChild("QuestButton")
+            if btn then
+                press(btn)
+                log("QUEST_OPEN")
+            end
+        end
+        return
+    end
+
+    local function clickEntry(btn)
+        if not btn then return false end
+        pcall(function() gui.Enabled = true end)
+        local okp = press(btn)
+        pcall(function() gui.Enabled = false end)
+        return okp
+    end
+
+    local qs = game:GetService("ReplicatedStorage"):FindFirstChild("QuestStuff")
+    local hasActive = false
+    if data then
+        for id, q in pairs(data) do
+            if type(q) == "table" and type(q.Requirements) == "table" then
+                local qid = type(q.QuestId) == "string" and q.QuestId or (type(id) == "string" and id or nil)
+                if qid then
+                    hasActive = true
+                    local hasNum, done = false, true
+                    for _, rv in pairs(q.Requirements) do
+                        if type(rv) == "number" then
+                            hasNum = true
+                            if rv > 0 then done = false break end
+                        end
+                    end
+                    if hasNum and done and now - (claimState.lastClaim[qid] or 0) > 4 then
+                        claimState.lastClaim[qid] = now
+                        local sent = false
+                        for _, e in ipairs(entries) do
+                            if e.id == qid and e.purchase and e.purchase.Visible then
+                                if clickEntry(e.purchase) then sent = true break end
+                            end
+                        end
+                        if not sent and qs and qs:IsA("RemoteEvent") then
+                            sent = pcall(function() qs:FireServer("Take", qid) end)
+                        end
+                        log("CLAIM_QUEST", qid, tostring(q.Description or ""):sub(1, 40), sent and "sent" or "fail")
+                    end
+                end
+            end
+        end
+    end
+
+    if not hasActive and now - claimState.acceptT > 5 then
+        local best, bestScore = nil, -99
+        for _, e in ipairs(entries) do
+            if e.available and e.purchase then
+                local d = e.desc:lower()
+                local score = 0
+                if e.id == "Base" then score = score - 3 end
+                if d:find("win", 1, true) then score = score + 2 end
+                if d:find("ranked", 1, true) or d:find("public", 1, true) or d:find("casual", 1, true) then score = score + 2 end
+                if d:find("in a row", 1, true) then score = score - 3 end
+                if d:find(" as ", 1, true) then score = score - 1 end
+                if d:find("kills", 1, true) then score = score - 1 end
+                if d:find("points", 1, true) then score = score - 1 end
+                if score > bestScore then best, bestScore = e, score end
+            end
+        end
+        if best then
+            claimState.acceptT = now
+            local okp = clickEntry(best.purchase)
+            log("QUEST_ACCEPT", best.id, okp and "ok" or "fail", best.desc:sub(1, 45))
+        end
+    end
+
+    for _, e in ipairs(entries) do
+        if e.finished and e.purchase and e.purchase.Visible and now - (claimState.lastClaim[e.id] or 0) > 4 then
+            claimState.lastClaim[e.id] = now
+            clickEntry(e.purchase)
+            log("CLAIM_GUI", e.id)
+        end
+    end
+    pcall(function() if gui.Enabled then gui.Enabled = false end end)
+end
+
+--=====================================================================
+-- winner detection
+--=====================================================================
+local WINNER_SKIP = {
+    Watermark = true, PingInfo = true, Chat = true, RankedDuoUI = true, RankedDuoFluentUI = true,
+    LobbyGui = true, HudShop = true, DrRandomList = true, SettingsGui = true, MobileGui = true,
+    UpdateLog = true, DonationShop = true, ChatGui = true, CharacterSelectKeep = true,
+    CustomLeaderboard = true, EmptyScreenGui = true, OffScreenIndicators = true, RaikohoCutscene = true,
+    ScreenGui = true, Unlockde = true, MainMenu = true, BanChooser = true,
+}
+function CFG.findWinnerText()
+    local clk = os.clock()
+    if clk - (CFG.winnerScanT or 0) < 0.2 then return CFG.winnerText end
+    CFG.winnerScanT = clk
+    CFG.winnerText = nil
+    local function scan(root)
+        for _, d in ipairs(root:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Visible and d.Text and d.Text:upper():find("WINNER", 1, true) then
+                return d.Text
+            end
+        end
+        return nil
+    end
+    local hud = pg:FindFirstChild("HUD")
+    if hud then
+        local w = scan(hud)
+        if w then CFG.winnerText = w; return w end
+    end
+    for _, c in ipairs(pg:GetChildren()) do
+        if c:IsA("ScreenGui") and c.Enabled and not WINNER_SKIP[c.Name] and not c.Name:find("Leaderboard") then
+            local w = scan(c)
+            if w then CFG.winnerText = w; return w end
+        end
+    end
+    return nil
+end
+
+--=====================================================================
+-- main CFG.tick
+--=====================================================================
+function CFG.tick()
+    local now = workspace:GetServerTimeNow()
+    local lg = pg:FindFirstChild("LobbyGui")
+    local hud = pg:FindFirstChild("HUD")
+    if lg or hud or pg:FindFirstChild("MainMenu") then
+        loadingSince = nil
+        loadingJoinTries = 0
+        deadLoadT = nil
+    end
+    if opt.autoClaim then
+        pcall(CFG.claimRewards, now)
+    end
+
+    if lg then
+        --================ LOBBY ================
+        if not lobbySince then lobbySince = now; joinTries = 0 end
+        if not aqOff then
+            aqOff = true
+            local inp = getInputRemote()
+            if inp then
+                pcall(function() inp:FireServer("SetSetting", "AutoQueue", false) end)
+                log("AUTOQUEUE_OFF")
+            end
+        end
+        if not CFG.strictSent then
+            local inp = getInputRemote()
+            if inp then
+                CFG.strictSent = true
+                pcall(function() inp:FireServer("SetSetting", "StrictElo", opt.strictElo == true) end)
+                log("STRICT_ELO", opt.strictElo and "on" or "off")
+            end
+        end
+        -- quiet region join (optional, opt.region saved per account; cooldown persisted in cfg to avoid reload loops)
+        if opt.region ~= "" then
+            local lastJoin = tonumber(opt.lastRegionJoin) or 0
+            if now - lastJoin > 300 then
+                local irp = game:GetService("ReplicatedStorage"):FindFirstChild("InputRegionPicker")
+                if irp and irp:IsA("RemoteEvent") then
+                    opt.lastRegionJoin = now
+                    saveConfig()
+                    pcall(function() irp:FireServer("JoinRegion", opt.region) end)
+                    log("REGION_JOIN", opt.region)
+                end
+            end
+        end
+        pcall(CFG.claimRewards, now)
+        local qMode = opt.queueMode or "1v1"
+        local first = lg:FindFirstChild("First")
+        local f1 = lg:FindFirstChild(qMode)
+        if not f1 and qMode == "1v1" then f1 = lg:FindFirstChild("1v1") end
+        if first and first.Visible then
+            state = "LOBBY"
+            detail = "Opening " .. qMode .. "..."
+            queueSince = nil
+            local modes = first:FindFirstChild("Modes")
+            local mode = modes and (modes:FindFirstChild(qMode) or modes:FindFirstChild("1v1"))
+            local join = mode and mode:FindFirstChild("Enter")
+            if opt.autoQueue then press(join) end
+        elseif f1 and f1.Visible then
+            local btn = f1:FindFirstChild("EnterQueue")
+            local txt = btn and btn.Text or ""
+            local serverQueued = isServerQueued()
+            local confirmed = serverQueued or txt == "Leave Queue"
+            local phb = CFG.readPartnerHb(now)
+            local partnerHere = phb and phb.same or false
+            local pst = partnerHere and phb.state or nil
+
+            -- split-brain recovery: join the partner's lobby server directly (friend-join equivalent)
+            if phb and not phb.same and phb.place == game.PlaceId and (phb.state == "LOBBY" or phb.state == "QUEUED") and now - lobbySince > 6 then
+                if joinTries < 3 then
+                    if now - joinT > 4 then
+                        joinT = now
+                        joinTries = joinTries + (1)
+                        pcall(function()
+                            game:GetService("TeleportService"):TeleportToPlaceInstance(phb.place, phb.job, player)
+                        end)
+                        log("JOIN_PARTNER", phb.job:sub(1, 8), "lobby")
+                        state = "LOBBY"
+                        detail = "Joining partner's lobby..."
+                        return
+                    end
+                elseif now - lobbySince > 16 then
+                    joinTries = 0
+                    lobbySince = nil
+                    pcall(function()
+                        game:GetService("TeleportService"):Teleport(CFG.HUB_PLACE, player)
+                    end)
+                    log("LOBBY_SPLIT_HUB", tostring(phb.job:sub(1, 8)))
+                    state = "LOBBY"
+                    detail = "Re-syncing via main menu..."
+                    return
+                end
+            end
+
+            if confirmed then
+                state = "QUEUED"
+                queueFailCount = 0
+                if not queueSince then queueSince = now end
+                local qs = f1:FindFirstChild("QueueSize")
+                detail = qs and qs.Text or "In queue"
+                local aligned = partnerHere and pst == "QUEUED"
+                if opt.autoQueue and not aligned then
+                    -- partner confirmed in this lobby but not queued -> leave quickly;
+                    -- partner still loading / heartbeat missing or elsewhere -> give it a bit longer
+                    local waitFor = (partnerHere and pst == "LOBBY") and 4.0 or 9.0
+                    if now - queueSince > waitFor then
+                        queueLeave(btn)
+                        lastQueuePress = now
+                        queueSince = nil
+                        log("QUEUE_LEAVE_SOLO", "partner=" .. tostring(pst))
+                    end
+                end
+            else
+                queueSince = nil
+                local pressing = now - lastQueuePress < 1.4
+                state = "LOBBY"
+                if opt.autoQueue then
+                    if partnerHere and (pst == "QUEUED" or (CFG.amLeader() and pst == "LOBBY")) then
+                        if not pressing then
+                            if queueFailCount >= 6 then
+                                -- server kept ignoring EnterQueue: reset the party once, then keep retrying
+                                lobbyInput("LeaveParty")
+                                queueFailCount = 0
+                                lastQueuePress = now
+                                detail = "Resetting party..."
+                                log("QUEUE_RETRY_LEAVE_PARTY", "attempts=6")
+                            else
+                                queueEnter(btn)
+                                queueFailCount = queueFailCount + (1)
+                                lastQueuePress = now
+                                detail = "Joining queue..."
+                                log("QUEUE_FIRE", CFG.amLeader() and "leader" or "follower", string.format("%.3f", now))
+                            end
+                        else
+                            detail = "Joining queue..."
+                        end
+                    elseif partnerHere then
+                        detail = "Waiting for partner (" .. tostring(pst) .. ")"
+                    else
+                        detail = "Waiting for partner client..."
+                    end
+                else
+                    detail = "Auto Queue is OFF"
+                end
+            end
+            CFG.writeHeartbeat(now, confirmed or now - lastQueuePress < 0.35)
+        else
+            state = "LOBBY"
+            queueSince = nil
+            detail = "Back to mode select..."
+            for _, nm in ipairs({ "1v1", "2v2", "3v3", "Casual" }) do
+                if nm ~= qMode then
+                    local fr = lg:FindFirstChild(nm)
+                    if fr and fr.Visible then
+                        local back = fr:FindFirstChild("Back")
+                        if back then press(back) end
+                    end
+                end
+            end
+        end
+        handledEnd = false
+        banStep, pickStep = 0, 0
+        pickCharName, pickCharT, pickCharTries = nil, 0, 0
+        pickCharClicked, pickCharConfirmed, pickCharFallback = false, false, false
+        leaveT = 0
+        if lastPhaseLogged ~= "LOBBY" then
+            lastPhaseLogged = "LOBBY"
+            lastOppName = nil
+            log("ENTER_LOBBY", "place", game.PlaceId, "job", game.JobId:sub(1, 8))
+        end
+        return
+    end
+    lobbySince = nil
+    CFG.strictSent = false
+    queueFailCount = 0
+
+    --================ BAN ================
+    local hudMoves = hud and hud:FindFirstChild("Moves")
+    local activelyFighting = hudMoves and hudMoves.Visible and hudMoves:FindFirstChild("1") ~= nil
+    local bc = pg:FindFirstChild("BanChooser")
+    local passBan, banNext = nil, nil
+    if not activelyFighting then
+        passBan, banNext = CFG.findBanUi()
+    end
+    if passBan or (bc and bc.Enabled ~= false) then
+        state = "BAN PHASE"
+        if lastPhaseLogged ~= "BAN" then
+            lastPhaseLogged = "BAN"
+            log("ENTER_BAN", "place", game.PlaceId)
+        end
+        local stranger = CFG.findStrangerInServer()
+        if stranger then
+            state = "LEAVING"
+            detail = "Not " .. PARTNER .. " (" .. stranger .. ") - leaving"
+            if now - leaveT > 1.5 then
+                leaveT = now
+                local lbc = hud and hud:FindFirstChild("LeftBotCorner")
+                local rtm = lbc and lbc:FindFirstChild("ReturnToMenu")
+                if rtm then press(rtm) end
+                pcall(function()
+                    game:GetService("TeleportService"):Teleport(CFG.HUB_PLACE, player)
+                end)
+                log("LEAVE_NON_PARTNER_EARLY", "ban", stranger)
+            end
+            return
+        end
+        detail = "Passing bans..."
+        if now - banT > 0.35 then
+            if banStep == 0 and passBan then
+                press(passBan)
+                banStep = 1
+                banT = now
+            elseif banNext and banNext.Visible then
+                press(banNext)
+                banStep = 0
+                banT = now
+            elseif bc then
+                local cs = bc:FindFirstChild("CharacterSelect")
+                if cs then
+                    local pb = cs:FindFirstChild("Pass Ban")
+                    local nx = cs:FindFirstChild("Next")
+                    local rem = cs:FindFirstChild("Remaining")
+                    if rem then detail = rem.Text end
+                    if banStep == 0 and pb and pb.Visible then
+                        press(pb)
+                        banStep = 1
+                        banT = now
+                    elseif nx and nx.Visible then
+                        press(nx)
+                        banStep = 0
+                        banT = now
+                    end
+                end
+            end
+        end
+        return
+    end
+
+    --================ PICK ================
+    if hud and hud:FindFirstChild("CharacterSelect") and hud.CharacterSelect.Visible then
+        state = "PICK"
+        local stranger = CFG.findStrangerInServer()
+        if stranger then
+            state = "LEAVING"
+            detail = "Not " .. PARTNER .. " (" .. stranger .. ") - leaving"
+            if now - leaveT > 1.5 then
+                leaveT = now
+                local lbc = hud:FindFirstChild("LeftBotCorner")
+                local rtm = lbc and lbc:FindFirstChild("ReturnToMenu")
+                if rtm then press(rtm) end
+                pcall(function()
+                    game:GetService("TeleportService"):Teleport(CFG.HUB_PLACE, player)
+                end)
+                log("LEAVE_NON_PARTNER_EARLY", "pick", stranger)
+            end
+            return
+        end
+        local cs = hud.CharacterSelect
+        if lastPhaseLogged ~= "PICK" then
+            lastPhaseLogged = "PICK"
+            pickStep = 0
+            pickT = 0
+            pickCharName, pickCharT, pickCharTries = nil, 0, 0
+            pickCharClicked, pickCharConfirmed, pickCharFallback = false, false, false
+            log("ENTER_PICK", "place", game.PlaceId, "want=" .. ((opt.autoPick and (opt.character or "") ~= "") and opt.character or "default"))
+        end
+        local info = cs:FindFirstChild("InfoBox")
+        local play = info and info:FindFirstChild("Play")
+        local title = info and info:FindFirstChild("Title1")
+        local nxt = cs:FindFirstChild("Next")
+        local playText = play and (play.Text or "") or ""
+        local isBuy = playText:upper():find("BUY", 1, true) ~= nil
+
+        -- original default behavior: SELECT (Play) + Next alternating loop
+        local function defaultPick()
+            if now - pickT > 0.28 then
+                if pickStep == 0 then
+                    if play and play.Visible then
+                        if isBuy then
+                            -- never spend on an unavailable/locked character; reset to free Random first
+                            local rnd = CFG.findCharSlot(cs, "Random")
+                            if rnd then press(rnd) end
+                        else
+                            press(play)
+                        end
+                    end
+                    pickStep = 1
+                elseif pickStep == 1 then
+                    if nxt then press(nxt) end
+                    pickStep = 0
+                end
+                pickT = now
+            end
+        end
+
+        local want = (opt.autoPick and (opt.character or ""):match("^%s*(.-)%s*$")) or ""
+        if want == "" then
+            detail = "Selecting character"
+            defaultPick()
+            return
+        end
+        if pickCharName ~= want then
+            pickCharName = want
+            pickCharT, pickCharTries = 0, 0
+            pickCharClicked, pickCharConfirmed, pickCharFallback = false, false, false
+        end
+        if pickCharFallback then
+            detail = "Default pick (char fallback)"
+            defaultPick()
+            return
+        end
+
+        local slot = CFG.findCharSlot(cs, want)
+        if not slot then
+            -- grid may still be populating; give it a moment before falling back
+            if pickCharT == 0 then pickCharT = now end
+            if now - pickCharT > 0.6 then
+                pickCharFallback = true
+                log("CHAR_FALLBACK", want, "not_found")
+                detail = "Character not found - default pick"
+                defaultPick()
+            else
+                detail = "Picking " .. want
+            end
+            return
+        end
+
+        local curTitle = title and (title.Text or "") or ""
+        if not pickCharClicked then
+            press(slot)
+            pickCharClicked = true
+            pickCharTries = 1
+            pickCharT = now
+            log("CHAR_CLICK", want)
+            detail = "Selecting " .. want
+        elseif curTitle:lower() ~= want:lower() then
+            if now - pickCharT > 0.35 then
+                if pickCharTries < 5 then
+                    press(slot)
+                    pickCharTries = pickCharTries + (1)
+                    pickCharT = now
+                else
+                    pickCharFallback = true
+                    log("CHAR_FALLBACK", want, "no_response")
+                end
+            end
+            detail = "Selecting " .. want
+        elseif isBuy then
+            -- not owned / not selectable: reset InfoBox to Random and use the default flow
+            pickCharFallback = true
+            log("CHAR_FALLBACK", want, "locked")
+            local rnd = CFG.findCharSlot(cs, "Random")
+            if rnd then press(rnd) end
+            detail = "Character locked - default pick"
+        elseif not pickCharConfirmed then
+            if now - pickCharT > 0.08 then
+                if play then press(play) end
+                pickCharConfirmed = true
+                pickCharT = now
+                log("CHAR_CONFIRM", want, playText)
+            end
+            detail = "Confirming " .. want
+        else
+            -- still open: re-fire SELECT in case the click got eaten, then wait for the pick to lock
+            if now - pickCharT > 0.7 then
+                if play and play.Visible and not isBuy then press(play) end
+                pickCharT = now
+            end
+            detail = "Waiting for pick (" .. want .. ")"
+        end
+        return
+    end
+
+    --================ FIGHT / END ================
+    if hud then
+        local winner = CFG.findWinnerText()
+        if winner then
+            state = "ENDED"
+            detail = winner
+            if not handledEnd then
+                handledEnd = true
+                endLeaveT = 0
+                endLeaveSent = false
+                stat.matches = stat.matches + (1)
+                local myTeam = player.Team and player.Team.Name
+                local won = myTeam and winner:upper():find(myTeam:upper(), 1, true) ~= nil
+                if won then
+                    stat.wins = stat.wins + (1)
+                else
+                    stat.losses = stat.losses + (1)
+                end
+                saveStats()
+                log("WINNER", winner, "me=" .. tostring(myTeam), won and "WIN" or "LOSS")
+                sessionMatches = sessionMatches + (1)
+                if opt.autoRestartMatches and opt.autoRestartMatches > 0 and sessionMatches >= opt.autoRestartMatches then
+                    sessionMatches = 0
+                    log("AUTO_RESTART", "matches=" .. math.floor(opt.autoRestartMatches) .. " -> hub")
+                    local lbc = hud:FindFirstChild("LeftBotCorner")
+                    local rtm = lbc and lbc:FindFirstChild("ReturnToMenu")
+                    if rtm then press(rtm) end
+                    pcall(function()
+                        game:GetService("TeleportService"):Teleport(CFG.HUB_PLACE, player)
+                    end)
+                    return
+                end
+            end
+            -- leave the match right away via the HUD "Main Menu" button instead of waiting for the game to kick us out
+            if opt.autoLeave and not endLeaveSent then
+                local lbc = hud:FindFirstChild("LeftBotCorner")
+                local rtm = lbc and lbc:FindFirstChild("ReturnToMenu")
+                if rtm and rtm.Visible then
+                    press(rtm)
+                    endLeaveSent = true
+                    endLeaveT = now
+                    detail = "Main Menu..."
+                    log("AUTO_MAIN_MENU")
+                elseif endLeaveT == 0 then
+                    endLeaveT = now
+                elseif now - endLeaveT > 2.5 then
+                    if rtm then press(rtm) end
+                    endLeaveSent = true
+                    endLeaveT = now
+                    detail = "Main Menu..."
+                    log("AUTO_MAIN_MENU", "forced", rtm and "hidden" or "no_btn")
+                end
+            end
+            return
+        end
+        local moves = hud:FindFirstChild("Moves")
+        if moves and moves.Visible and moves:FindFirstChild("1") then
+            state = "FIGHT"
+            CFG.fightStep(now, hud)
+            return
+        end
+    end
+
+    --================ HUB ================
+    local mm = pg:FindFirstChild("MainMenu")
+    if mm then
+        state = "HUB"
+        pcall(CFG.claimRewards, now)
+        -- friend-join equivalent: jump straight into the partner's lobby / hub server via jobId
+        local phb = CFG.readPartnerHb(now)
+        local isJoinable = phb and (
+            (phb.place == CFG.LOBBY_PLACE and (phb.state == "LOBBY" or phb.state == "QUEUED"))
+            or (phb.place == game.PlaceId and phb.state == "HUB" and not phb.same)
+        )
+        if isJoinable and joinTries < 3 then
+            if now - joinT > 4 then
+                joinT = now
+                joinTries = joinTries + (1)
+                pcall(function()
+                    game:GetService("TeleportService"):TeleportToPlaceInstance(phb.place, phb.job, player)
+                end)
+                log("JOIN_PARTNER", phb.job:sub(1, 8), tostring(phb.state))
+                detail = "Joining partner's server..."
+                return
+            end
+            detail = "Joining partner's server..."
+            return
+        end
+        if not isJoinable then joinTries = 0 end
+        if now - hubT > 2.5 then
+            local ranked = mm:FindFirstChild("RANKED")
+            if ranked then press(ranked) end
+            hubT = now
+            detail = "Entering Ranked lobby..."
+            log("HUB_FIRE", string.format("%.3f", now))
+        else
+            detail = "Entering Ranked lobby..."
+        end
+        return
+    end
+
+    --================ HUB (menu closed) ================
+    if hud and hud:FindFirstChild("LeftBotCorner") then
+        local rtm = hud.LeftBotCorner:FindFirstChild("ReturnToMenu")
+        if rtm and now - hubT > 2.5 then
+            press(rtm)
+            hubT = now
+            state = "HUB"
+            detail = "Opening menu..."
+            return
+        end
+    end
+
+    state = "LOADING"
+    if not loadingSince then loadingSince = now end
+    local phb = CFG.readPartnerHb(now)
+    -- dead-server watchdog: both clients stuck LOADING in the same place+job for > 40s
+    if phb and phb.same and phb.state == "LOADING" then
+        if not deadLoadT then deadLoadT = now end
+        local stuckFor = now - deadLoadT
+        if stuckFor > 40 and CFG.amLeader() then
+            if now - deadLoadHubT > 6 then
+                deadLoadHubT = now
+                deadLoadT = now
+                pcall(function()
+                    game:GetService("TeleportService"):Teleport(CFG.HUB_PLACE, player)
+                end)
+                log("WATCHDOG_DEAD_LOAD_HUB", phb.job:sub(1, 8), math.floor(stuckFor) .. "s")
+            end
+            detail = "Dead server - leaving to hub..."
+            return
+        elseif stuckFor > 40 then
+            detail = "Dead server - waiting for leader..."
+            return
+        end
+    else
+        deadLoadT = nil
+    end
+    if opt.autoReconnect and now - loadingSince > 55 then
+        detail = "Reconnecting..."
+        local okr = CFG.tryReconnect("stuck_loading")
+        if okr then loadingSince = now end
+        return
+    end
+    if phb and phb.place == CFG.LOBBY_PLACE and (phb.state == "LOBBY" or phb.state == "QUEUED") and not (phb.place == game.PlaceId and phb.job == game.JobId) then
+        if now - loadingSince > 30 and loadingJoinTries < 2 then
+            if now - loadingJoinT > 6 then
+                loadingJoinT = now
+                loadingJoinTries = loadingJoinTries + (1)
+                pcall(function()
+                    game:GetService("TeleportService"):TeleportToPlaceInstance(phb.place, phb.job, player)
+                end)
+                log("UNSTICK_JOIN", phb.job:sub(1, 8))
+                detail = "Stuck loading - joining partner's lobby..."
+                return
+            end
+            detail = "Joining partner's lobby..."
+        else
+            detail = (now - loadingSince > 15) and string.format("Slow load... (%ds)", math.floor(now - loadingSince)) or "Waiting for game..."
+        end
+    else
+        loadingJoinTries = 0
+        detail = (now - loadingSince > 15) and string.format("Slow load... (%ds)", math.floor(now - loadingSince)) or "Waiting for game..."
+    end
+end
+
+--=====================================================================
+-- refresh UI (Fluent status paragraph)
+--=====================================================================
+function CFG.refresh()
+    local ui = CFG.ui
+    if not ui or not ui.statusParagraph then return end
+    local now = os.clock()
+    if now - (ui.lastRefresh or 0) < 0.2 then return end
+    ui.lastRefresh = now
+
+    local statusText = opt.paused and "PAUSED" or state
+    if not opt.paused and state == "FIGHT" and combatState then
+        statusText = state .. " - " .. combatState
+    end
+
+    if now - (ui.lastPingT or 0) >= 0.5 then
+        ui.lastPingT = now
+        local okp, v = pcall(function()
+            return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+        end)
+        if okp and tonumber(v) then ui.ping = math.floor(tonumber(v)) end
+        local okm, mem = pcall(function()
+            return game:GetService("Stats"):GetTotalMemoryUsageMb()
+        end)
+        if okm and tonumber(mem) then ui.ramMb = math.floor(tonumber(mem)) end
+    end
+
+    if now - (ui.lastPartnerHbRead or 0) >= 0.3 then
+        ui.lastPartnerHbRead = now
+        ui.cachedHb = CFG.readPartnerHb(workspace:GetServerTimeNow())
+    end
+    local p = PARTNER ~= "" and Players:FindFirstChild(PARTNER) or nil
+    local hb = ui.cachedHb
+    local pText
+    if PARTNER == "" then
+        pText = "NO PARTNER"
+    elseif not p then
+        pText = "OFFLINE"
+    elseif hb and hb.same and hb.state == "QUEUED" then
+        pText = "QUEUED"
+    elseif p.Team ~= nil then
+        pText = "IN MATCH"
+    elseif hb and hb.same then
+        pText = "IN LOBBY"
+    else
+        pText = "OTHER LOBBY"
+    end
+
+    local restartLim = math.floor(tonumber(opt.autoRestartMatches) or 0)
+    local sessStr = restartLim > 0 and string.format(" | Session: %d/%d", sessionMatches, restartLim) or ""
+    local srvNow = workspace:GetServerTimeNow()
+    local hbAge = math.max(0, srvNow - lastHb)
+    local jobShort = string.sub(game.JobId or "", 1, 8)
+    if jobShort == "" then jobShort = "local" end
+    local desc = string.format(
+        "%s\nPartner: %s (%s)\nMatches: %d | Wins: %d | Losses: %d%s\nServer: %d | Job: %s | Ping: %dms | RAM: %dMB | HB: %.1fs | Black: %s%s",
+        detail or "",
+        PARTNER ~= "" and PARTNER or "Auto",
+        pText,
+        stat.matches,
+        stat.wins,
+        stat.losses,
+        sessStr,
+        game.PlaceId,
+        jobShort,
+        ui.ping or 0,
+        ui.ramMb or 0,
+        hbAge,
+        opt.blackScreen and "on" or "off",
+        opt.paused and " | PAUSED" or ""
+    )
+
+    if statusText ~= ui.lastTitle then
+        ui.lastTitle = statusText
+        pcall(function() ui.statusParagraph:SetTitle(statusText) end)
+    end
+    if desc ~= ui.lastDesc then
+        ui.lastDesc = desc
+        pcall(function() ui.statusParagraph:SetDesc(desc) end)
+    end
+end
+
+--=====================================================================
+-- anti-idle heartbeat (stops Roblox from idling the AFK client out)
+--=====================================================================
+do
+    local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+    if ok and vim then
+        task.spawn(function()
+            while shared.ABARankedDuo and shared.ABARankedDuo.gen == MY_GEN do
+                pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.F13, false, game) end)
+                task.wait(0.05)
+                pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.F13, false, game) end)
+                task.wait(40)
+            end
+        end)
+    end
+end
+
+--=====================================================================
+-- loop
+--=====================================================================
+task.spawn(function()
+    while shared.ABARankedDuo and shared.ABARankedDuo.gen == MY_GEN do
+        if not player.Parent then
+            pcall(CFG.tryReconnect, "player_removed")
+            task.wait(0.5)
+        elseif opt.paused then
+            state = "PAUSED"
+            detail = "Paused - press " .. tostring(opt.pauseKey) .. " to resume"
+            pcall(CFG.refresh)
+            pcall(CFG.writeHeartbeat, workspace:GetServerTimeNow(), false)
+            task.wait(0.1)
+        else
+            pcall(CFG.maybeDetectPartner, workspace:GetServerTimeNow())
+            ensureControlsDisabled()
+            local ok, err = pcall(CFG.tick)
+            if not ok then
+                detail = "err: " .. tostring(err):sub(1, 60)
+            end
+            pcall(CFG.refresh)
+            pcall(CFG.writeHeartbeat, workspace:GetServerTimeNow(), false)
+            if os.clock() - lastUiSweep > 1.5 then
+                lastUiSweep = os.clock()
+                if opt.hideUI then pcall(applyHideUI, true) end
+                if opt.noShiftLock then pcall(CFG.vis.applyNoShiftLock, true) end
+                if opt.lowRam then pcall(CFG.vis.syncAbaLowSettings) end
+            end
+            task.wait(state == "FIGHT" and 0.05 or 0.1)
+        end
+    end
+    -- replaced by a newer generation: tear down fully only if it did not already run our cleanup
+    if shared.ABARankedDuo and shared.ABARankedDuo.cleanup == CFG.cleanupAll then
+        pcall(CFG.cleanupAll)
+    end
+end)
+
+return "ABA Ranked Duo started as " .. player.Name
+
