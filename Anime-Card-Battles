@@ -1729,12 +1729,14 @@ do
 						st.Color = Color3.fromRGB(255, 255, 255)
 						st.Transparency = 0.88
 
-						box.FocusLost:Connect(function()
+						box.FocusLost:Connect(function(enterPressed)
 							if ISettings.Callback then
-								task.spawn(ISettings.Callback, box.Text)
+								task.spawn(ISettings.Callback, box.Text, enterPressed)
 							end
 						end)
 						function inf:UpdateName(New) iName.Text = New end
+						function inf:GetText() return box.Text end
+						function inf:SetText(New) box.Text = tostring(New or "") end
 						return inf
 					end
 
@@ -2180,6 +2182,7 @@ local Flags = {
 	AutoDungeonUseRevive = false,
 	AutoDungeonBuildEquip = false,
 	AutoDungeonEquipBest = false,
+	DungeonAutoPickMode = "", -- "" = untouched, "on", "off"
 	AutoClaimLoop = false,
 	AutoClaimAch = false,
 	AutoSkillTree = false,
@@ -7397,9 +7400,8 @@ ToggleRefs.AutoDungeonUseRevive = DungeonSec:Toggle({
 	end,
 })
 do
-	local DungeonSettingsOrder = { "autoRestart", "autoPick", "autoMerge", "skipTransition" }
-	ToggleRefs.AutoDungeon = DungeonSec:Toggle({
-		Name = "Auto Dungeon",
+local DungeonSettingsOrder = { "autoRestart", "autoMerge", "skipTransition" }
+ToggleRefs.AutoDungeon = DungeonSec:Toggle({		Name = "Auto Dungeon",
 		Default = false,
 		Callback = function(on)
 			Flags.AutoDungeon = on
@@ -7832,6 +7834,40 @@ end
 		end,
 	})
 
+	do
+		local lastAutoPickAt = 0
+		local function applyGameAutoPick(force)
+			local mode = Flags.DungeonAutoPickMode
+			if not Window._alive or (mode ~= "on" and mode ~= "off") then return end
+			local want = mode == "on"
+			if not force then
+				local settings = type(DungeonState.settings) == "table" and DungeonState.settings or nil
+				if DungeonState.inDungeon ~= true or not settings then return end
+				if (settings.autoPick == true) == want then return end
+				if (os.clock() - lastAutoPickAt) < 1.5 then return end
+			end
+			lastAutoPickAt = os.clock()
+			fireRemote("DungeonAction", "SetSetting", { key = "autoPick", value = want })
+		end
+
+		ToggleRefs.DungeonGameAutoPick = EquipSec:Toggle({
+			Name = "Auto-Pick Best Team (Game)",
+			Default = Flags.DungeonAutoPickMode == "on",
+			Callback = function(on)
+				Flags.DungeonAutoPickMode = on and "on" or "off"
+				saveConfig()
+				applyGameAutoPick(true)
+			end,
+		})
+
+		local rSync = getRemote("SyncDungeonState")
+		if rSync and rSync:IsA("RemoteEvent") then
+			table.insert(Connections, rSync.OnClientEvent:Connect(function()
+				task.defer(applyGameAutoPick, false)
+			end))
+		end
+	end
+
 	EquipSec:Button({
 		Name = "Apply Build / Best Now",
 		Callback = function()
@@ -8055,6 +8091,102 @@ end
 		saveConfig()
 		refreshSlotTiles()
 	end)
+
+	-- Copy / Paste Build (share a team as a short JSON string)
+	do
+		local function notify(msg)
+			Window:Notify({ Title = "Dungeon Build", Description = msg, Lifetime = 3 })
+		end
+
+		local pasteInput
+
+		local function exportBuild()
+			return HttpService:JSONEncode({
+				team = SavedSelections.dungeonTeam,
+				supports = SavedSelections.dungeonSupports,
+			})
+		end
+
+		local function applyBuild(raw)
+			raw = tostring(raw or ""):match("^%s*(.-)%s*$")
+			if raw == "" then
+				notify("Paste a build first.")
+				return
+			end
+			local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
+			if not ok or type(data) ~= "table" or type(data.team) ~= "table" or type(data.supports) ~= "table" then
+				notify("Invalid build code.")
+				return
+			end
+
+			local hasCardList = next(cardsById) ~= nil
+			local total, skipped = 0, 0
+			local function readSlots(src, wantSupport)
+				local out, used = { "", "", "", "" }, {}
+				for i = 1, 4 do
+					local cid = src[i]
+					if type(cid) == "string" and cid ~= "" then
+						local known = not hasCardList or (cardsById[cid] ~= nil and isSupportCardId(cid) == wantSupport)
+						if known and not used[cid] then
+							out[i] = cid
+							used[cid] = true
+							total += 1
+						else
+							skipped += 1
+						end
+					end
+				end
+				return out
+			end
+
+			local team = readSlots(data.team, false)
+			local supports = readSlots(data.supports, true)
+			-- never wipe the current build because of a bad code
+			if total == 0 then
+				notify("No valid cards in this code. Build unchanged.")
+				return
+			end
+
+			for i = 1, 4 do
+				SavedSelections.dungeonTeam[i] = team[i]
+				SavedSelections.dungeonSupports[i] = supports[i]
+			end
+			saveConfig()
+			selectedKind, selectedSlot = nil, nil
+			if pickerFrame then pickerFrame.Visible = false end
+			refreshSlotTiles()
+			if Flags.AutoDungeonBuildEquip or Flags.AutoDungeonEquipBest then
+				task.spawn(function() syncDungeonBuildNow(false) end)
+			end
+			notify(string.format("Build applied: %d cards%s", total, skipped > 0 and (" (" .. skipped .. " skipped)") or ""))
+		end
+
+		BuildSec:Button({
+			Name = "Copy Build",
+			Callback = function()
+				local code = exportBuild()
+				if setclipboard and pcall(setclipboard, code) then
+					notify("Build copied to clipboard.")
+				else
+					pasteInput:SetText(code)
+					notify("Clipboard not supported. Copy it from the Paste Build box.")
+				end
+			end,
+		})
+
+		pasteInput = BuildSec:Input({
+			Name = "Paste Build",
+			Placeholder = "Paste code & press Enter",
+			Callback = function(txt, enterPressed)
+				if enterPressed then applyBuild(txt) end
+			end,
+		})
+
+		BuildSec:Button({
+			Name = "Apply Pasted Build",
+			Callback = function() applyBuild(pasteInput:GetText()) end,
+		})
+	end
 
 	-- Collapsible Card Picker Panel (below slots)
 	pickerFrame = Instance.new("Frame", buildHost)
@@ -12580,6 +12712,7 @@ RelRight:Button({
 	end,
 })
 
+;(function() -- own function scope: the main chunk hit Luau's 200-local limit
 -- ==================== 5. ACTIVITIES TAB ====================
 local FishSec = ActTab:Section({ Side = "Left" })
 local MineSec = ActTab:Section({ Side = "Left" })
@@ -15919,3 +16052,4 @@ end
 
 Window:Notify({ Title = "SkyBlue Hub", Description = "MacLib UI Loaded! (RightCtrl to toggle)", Lifetime = 4 })
 print("[SkyBlueMacLib] Loaded successfully!")
+end)()
