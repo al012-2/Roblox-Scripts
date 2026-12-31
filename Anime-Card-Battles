@@ -713,8 +713,8 @@ do
 			for _, entry in ipairs(tabEntries) do
 				local tabTitle = entry.tabNameLabel.Text
 				local scrollFrame = entry.scrolling
-				for _, colName in ipairs({"Left", "Right"}) do
-					local col = scrollFrame:FindFirstChild(colName)
+				for _, colName in ipairs({"FullTop", "Left", "Right", "Full"}) do
+					local col = scrollFrame:FindFirstChild(colName, true)
 					if col then
 						for _, sec in ipairs(col:GetChildren()) do
 							if sec:IsA("Frame") and sec.Name == "Section" then
@@ -1183,10 +1183,31 @@ do
 
 				local elementsScrollingUIListLayout = Instance.new("UIListLayout", elementsScrolling)
 				elementsScrollingUIListLayout.Padding = UDim.new(0, 12)
-				elementsScrollingUIListLayout.FillDirection = Enum.FillDirection.Horizontal
+				elementsScrollingUIListLayout.FillDirection = Enum.FillDirection.Vertical
 				elementsScrollingUIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
-				local left = Instance.new("Frame", elementsScrolling)
+				local fullTop = Instance.new("Frame", elementsScrolling)
+				fullTop.Name = "FullTop"
+				fullTop.AutomaticSize = Enum.AutomaticSize.Y
+				fullTop.BackgroundTransparency = 1
+				fullTop.LayoutOrder = 0
+				fullTop.Size = UDim2.new(1, 0, 0, 0)
+				local fullTopLayout = Instance.new("UIListLayout", fullTop)
+				fullTopLayout.Padding = UDim.new(0, 12)
+				fullTopLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+				local columns = Instance.new("Frame", elementsScrolling)
+				columns.Name = "Columns"
+				columns.AutomaticSize = Enum.AutomaticSize.Y
+				columns.BackgroundTransparency = 1
+				columns.LayoutOrder = 1
+				columns.Size = UDim2.new(1, 0, 0, 0)
+				local colsLayout = Instance.new("UIListLayout", columns)
+				colsLayout.Padding = UDim.new(0, 12)
+				colsLayout.FillDirection = Enum.FillDirection.Horizontal
+				colsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+				local left = Instance.new("Frame", columns)
 				left.Name = "Left"
 				left.AutomaticSize = Enum.AutomaticSize.Y
 				left.BackgroundTransparency = 1
@@ -1195,7 +1216,7 @@ do
 				leftLayout.Padding = UDim.new(0, 12)
 				leftLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
-				local right = Instance.new("Frame", elementsScrolling)
+				local right = Instance.new("Frame", columns)
 				right.Name = "Right"
 				right.AutomaticSize = Enum.AutomaticSize.Y
 				right.BackgroundTransparency = 1
@@ -1204,6 +1225,16 @@ do
 				local rightLayout = Instance.new("UIListLayout", right)
 				rightLayout.Padding = UDim.new(0, 12)
 				rightLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+				local fullBot = Instance.new("Frame", elementsScrolling)
+				fullBot.Name = "Full"
+				fullBot.AutomaticSize = Enum.AutomaticSize.Y
+				fullBot.BackgroundTransparency = 1
+				fullBot.LayoutOrder = 2
+				fullBot.Size = UDim2.new(1, 0, 0, 0)
+				local fullBotLayout = Instance.new("UIListLayout", fullBot)
+				fullBotLayout.Padding = UDim.new(0, 12)
+				fullBotLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
 				function TabFunctions:Section(SSettings)
 					local SectionFunctions = {}
@@ -1214,7 +1245,15 @@ do
 					section.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 					section.BackgroundTransparency = 0.96
 					section.Size = UDim2.fromScale(1, 0)
-					section.Parent = (SSettings.Side == "Right") and right or left
+					if SSettings.Side == "FullTop" then
+						section.Parent = fullTop
+					elseif SSettings.Side == "Full" then
+						section.Parent = fullBot
+					elseif SSettings.Side == "Right" then
+						section.Parent = right
+					else
+						section.Parent = left
+					end
 
 					Instance.new("UICorner", section).CornerRadius = UDim.new(0, 8)
 					local sStroke = Instance.new("UIStroke", section)
@@ -2138,6 +2177,9 @@ local Flags = {
 	RaidScaled = false,
 	AutoClaimWBQuests = false,
 	AutoDungeon = false,
+	AutoDungeonUseRevive = false,
+	AutoDungeonBuildEquip = false,
+	AutoDungeonEquipBest = false,
 	AutoClaimLoop = false,
 	AutoClaimAch = false,
 	AutoSkillTree = false,
@@ -2362,6 +2404,8 @@ local SavedSelections = {
 	raidDiff = "nightmare",
 	ticket = "smart",
 	dungeon = "marine",
+	dungeonTeam = { "", "", "", "" },
+	dungeonSupports = { "", "", "", "" },
 	slotMode = "auto",
 	mutations = nil,
 	raids = nil,
@@ -2632,7 +2676,7 @@ local function loadConfig()
 		PriorityOrder = normalizePriorityOrder(data.priorityOrder)
 	end
 	if type(data.selections) == "table" then
-		for _, k in ipairs({ "fishZone", "customFishSpot", "storyMode", "startWorld", "storyWorlds", "storyBots", "raidDiff", "ticket", "dungeon", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem", "pauseTargetTower", "pauseStopFloor", "pauseAtTargetFloor", "evoSubaruRoute", "raidShopSource", "raidShopItems", "mainParty", "trialParty", "evoParty" }) do
+		for _, k in ipairs({ "fishZone", "customFishSpot", "storyMode", "startWorld", "storyWorlds", "storyBots", "raidDiff", "ticket", "dungeon", "dungeonTeam", "dungeonSupports", "slotMode", "mutations", "raids", "potions", "ores", "portals", "portalDiff", "hideMethod", "hideKey", "gearCat", "gearItem", "pauseTargetTower", "pauseStopFloor", "pauseAtTargetFloor", "evoSubaruRoute", "raidShopSource", "raidShopItems", "mainParty", "trialParty", "evoParty" }) do
 			if data.selections[k] ~= nil then
 				SavedSelections[k] = data.selections[k]
 			end
@@ -2988,6 +3032,7 @@ local StoryTab    = CombatGroup:Tab({ Name = "Story Farm", Icon = "⚔" })
 local TowerTab    = CombatGroup:Tab({ Name = "Infinity Castle", Icon = "🏰" })
 local RaidsTab    = CombatGroup:Tab({ Name = "Raids", Icon = "👹" })
 local BossesTab   = CombatGroup:Tab({ Name = "Bosses", Icon = "👺" })
+local DungeonTab  = CombatGroup:Tab({ Name = "Dungeon", Icon = "🏛" })
 
 local ProgGroup   = Window:TabGroup({ Title = "Progress & Items" })
 local QuestsTab   = ProgGroup:Tab({ Name = "Quests & Events", Icon = "🎁" })
@@ -6331,7 +6376,7 @@ task.delay(1.5, function() inspectRelic(SelectedRelicEntry) end)
 local RaidAutoSec  = RaidsTab:Section({ Side = "Left" })
 local RaidSetupSec = RaidsTab:Section({ Side = "Left" })
 local WorldBossSec = BossesTab:Section({ Side = "Left" })
-local DungeonSec   = BossesTab:Section({ Side = "Right" })
+local DungeonSec   = DungeonTab:Section({ Side = "Left" })
 
 RaidAutoSec:Header({ Name = "Auto Raid" })
 local RaidStatusLabel = RaidAutoSec:Label({ Text = "Status: Ready" })
@@ -7343,11 +7388,12 @@ DungeonSec:Button({
 		end)
 	end,
 })
-DungeonSec:Toggle({
+ToggleRefs.AutoDungeonUseRevive = DungeonSec:Toggle({
 	Name = "Dungeon: Use Revive Instead of Decline",
-	Default = false,
+	Default = Flags.AutoDungeonUseRevive == true,
 	Callback = function(on)
 		Flags.AutoDungeonUseRevive = on
+		saveConfig()
 	end,
 })
 do
@@ -7449,6 +7495,841 @@ do
 		end,
 	})
 end
+
+-- ==================== 3.15 DUNGEON VISUAL TEAM BUILDER & SMART AUTO-EQUIP ====================
+;(function()
+	local EquipSec = DungeonTab:Section({ Side = "Right" })
+	local BuildSec = DungeonTab:Section({ Side = "Full" })
+
+	EquipSec:Header({ Name = "Auto Equip & Upgrades" })
+	local EquipStatusLbl = EquipSec:Label({ Text = "Build Equip: Idle (Enter Dungeon)" })
+
+	if type(SavedSelections.dungeonTeam) ~= "table" then
+		SavedSelections.dungeonTeam = { "", "", "", "" }
+	end
+	if type(SavedSelections.dungeonSupports) ~= "table" then
+		SavedSelections.dungeonSupports = { "", "", "", "" }
+	end
+	for i = 1, 4 do
+		if type(SavedSelections.dungeonTeam[i]) ~= "string" then SavedSelections.dungeonTeam[i] = "" end
+		if type(SavedSelections.dungeonSupports[i]) ~= "string" then SavedSelections.dungeonSupports[i] = "" end
+	end
+
+	local okCD, CardData = pcall(function()
+		return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("CardData"))
+	end)
+	local cardsById = (okCD and type(CardData) == "table" and type(CardData.ById) == "table") and CardData.ById or {}
+
+	local BORDER_MULT  = { 1, 4, 16, 64, 256 }
+	local BORDER_TAG   = { "N", "G", "R", "U", "I" }
+	local BORDER_NAME  = { "Normal", "Gold", "Rainbow", "Universal", "Infernal" }
+	local BORDER_COLOR = {
+		Color3.fromRGB(148, 163, 184), -- Normal
+		Color3.fromRGB(250, 204, 21),  -- Gold
+		Color3.fromRGB(244, 114, 182), -- Rainbow
+		Color3.fromRGB(168, 85, 247),  -- Universal
+		Color3.fromRGB(248, 113, 113), -- Infernal
+	}
+
+	local function isSupportCardId(cid, c)
+		c = c or cardsById[cid]
+		if c and c.support == true then return true end
+		return type(cid) == "string" and (cid:sub(1, 4) == "sup_" or cid == "ise_truck_kun")
+	end
+
+	local function cardBaseRarity(c)
+		if type(c) ~= "table" then return 0 end
+		return tonumber(c.displayRarity or c.baseRarity) or 0
+	end
+
+	local function formatRarityShort(n)
+		n = tonumber(n) or 0
+		if n >= 1e12 then return string.format("1/%.2fT", n / 1e12)
+		elseif n >= 1e9 then return string.format("1/%.2fB", n / 1e9)
+		elseif n >= 1e6 then return string.format("1/%.1fM", n / 1e6)
+		elseif n >= 1e3 then return string.format("1/%.1fK", n / 1e3)
+		elseif n > 0 then return "1/" .. tostring(math.floor(n))
+		end
+		return ""
+	end
+
+	local function cardImageOf(c)
+		if type(c) ~= "table" then return "" end
+		local img = c.imageSmall or c.imageLarge or ""
+		return (type(img) == "string") and img or ""
+	end
+
+	local function highestOwnedBorder(runCards, cid)
+		if type(runCards) ~= "table" or type(cid) ~= "string" or cid == "" then return nil end
+		local entry = runCards[cid]
+		if type(entry) == "table" then
+			for b = 5, 1, -1 do
+				local cnt = tonumber(entry[b] or entry[tostring(b)]) or 0
+				if cnt > 0 then return b end
+			end
+		elseif type(entry) == "number" and entry > 0 then
+			return 1
+		end
+		return nil
+	end
+
+	-- Build sorted master lists (ALL game cards, 1 entry per card, Rarest -> Weakest)
+	local ALL_MAIN_CARDS, ALL_SUP_CARDS = {}, {}
+	for cid, c in pairs(cardsById) do
+		if type(c) == "table" and type(cid) == "string" and not cid:find("^evo_scroll") then
+			local rec = {
+				id = cid,
+				name = tostring(c.name or cid),
+				rarity = cardBaseRarity(c),
+				statMult = tonumber(c.statMult) or 1,
+				img = cardImageOf(c),
+				search = (tostring(c.name or "") .. " " .. cid .. " " .. tostring(c.anime or "") .. " " .. tostring(c.searchTags or "")):lower(),
+			}
+			if isSupportCardId(cid, c) then
+				table.insert(ALL_SUP_CARDS, rec)
+			else
+				table.insert(ALL_MAIN_CARDS, rec)
+			end
+		end
+	end
+	local function sortByRarityDesc(a, b)
+		if a.rarity ~= b.rarity then return a.rarity > b.rarity end
+		return a.name < b.name
+	end
+	table.sort(ALL_MAIN_CARDS, sortByRarityDesc)
+	table.sort(ALL_SUP_CARDS, sortByRarityDesc)
+
+	local function getRunTeamAndSupports(run)
+		local curT, curS = {}, {}
+		if type(run) == "table" then
+			local rt = run.team or run.deck
+			if type(rt) == "table" then
+				for s = 1, 4 do
+					local e = rt[s] or rt[tostring(s)]
+					if type(e) == "table" and type(e.cardId) == "string" and e.cardId ~= "" then
+						curT[s] = { cardId = e.cardId, borderLevel = tonumber(e.borderLevel) or 1 }
+					end
+				end
+			end
+			local rs = run.supports or run.supportDeck
+			if type(rs) == "table" then
+				for s = 1, 4 do
+					local e = rs[s] or rs[tostring(s)]
+					if type(e) == "string" and e ~= "" then
+						curS[s] = e
+					end
+				end
+			end
+		end
+		return curT, curS
+	end
+
+	local refreshSlotTiles = function() end
+	local equipBusy = false
+	local lastEquipAttemptAt = 0
+
+	local function syncDungeonBuildNow(forceNow)
+		if equipBusy or not Window._alive then return end
+		if not forceNow and not Flags.AutoDungeonBuildEquip and not Flags.AutoDungeonEquipBest then return end
+		if LocalPlayer:GetAttribute("InDungeon") ~= true or DungeonState.inDungeon ~= true then
+			if forceNow then
+				EquipStatusLbl:UpdateName("Build Equip: Enter a Dungeon first")
+			end
+			return
+		end
+		local run = type(DungeonState.run) == "table" and DungeonState.run or nil
+		local runCards = run and type(run.cards) == "table" and run.cards or nil
+		if not run or not runCards then return end
+		if not forceNow and (os.clock() - lastEquipAttemptAt) < 0.9 then return end
+
+		equipBusy = true
+		lastEquipAttemptAt = os.clock()
+		local okRun, errRun = pcall(function()
+			local curT, curS = getRunTeamAndSupports(run)
+			local desiredT, desiredS = {}, {}
+			local usedMain, usedSup = {}, {}
+			local buildMatched, buildConfigured = 0, 0
+
+			-- 1. Match configured Build slots (auto-picking highest owned border rarity!)
+			if Flags.AutoDungeonBuildEquip or forceNow then
+				for s = 1, 4 do
+					local wantCid = SavedSelections.dungeonTeam[s]
+					if type(wantCid) == "string" and wantCid ~= "" then
+						buildConfigured += 1
+						local bestB = highestOwnedBorder(runCards, wantCid)
+						if bestB then
+							desiredT[s] = { cardId = wantCid, borderLevel = bestB }
+							usedMain[wantCid] = true
+							buildMatched += 1
+						end
+					end
+				end
+				for s = 1, 4 do
+					local wantSup = SavedSelections.dungeonSupports[s]
+					if type(wantSup) == "string" and wantSup ~= "" then
+						if highestOwnedBorder(runCards, wantSup) then
+							desiredS[s] = wantSup
+							usedSup[wantSup] = true
+						end
+					end
+				end
+			end
+
+			-- 2. Fill empty / unpulled slots with strongest owned cards by Rarity * Border!
+			if Flags.AutoDungeonEquipBest then
+				local mainPool = {}
+				for cid in pairs(runCards) do
+					local c = cardsById[cid]
+					if c and not isSupportCardId(cid, c) and not usedMain[cid] and not cid:find("^evo_scroll") then
+						local bestB = highestOwnedBorder(runCards, cid)
+						if bestB then
+							local score = cardBaseRarity(c) * (tonumber(c.statMult) or 1) * (BORDER_MULT[bestB] or 1)
+							table.insert(mainPool, { cardId = cid, borderLevel = bestB, score = score })
+						end
+					end
+				end
+				table.sort(mainPool, function(a, b) return a.score > b.score end)
+				local mpIdx = 1
+				for s = 1, 4 do
+					if not desiredT[s] and mainPool[mpIdx] then
+						desiredT[s] = { cardId = mainPool[mpIdx].cardId, borderLevel = mainPool[mpIdx].borderLevel }
+						usedMain[mainPool[mpIdx].cardId] = true
+						mpIdx += 1
+					end
+				end
+
+				local supPool = {}
+				for cid in pairs(runCards) do
+					local c = cardsById[cid]
+					if c and isSupportCardId(cid, c) and not usedSup[cid] then
+						if highestOwnedBorder(runCards, cid) then
+							table.insert(supPool, { cardId = cid, score = cardBaseRarity(c) * (tonumber(c.statMult) or 1) })
+						end
+					end
+				end
+				table.sort(supPool, function(a, b) return a.score > b.score end)
+				local spIdx = 1
+				for s = 1, 4 do
+					if not desiredS[s] and (desiredT[s] or curT[s]) and supPool[spIdx] then
+						desiredS[s] = supPool[spIdx].cardId
+						usedSup[supPool[spIdx].cardId] = true
+						spIdx += 1
+					end
+				end
+			end
+
+			-- 3. Apply Main Deck diffs (remove mismatched/relocated cards first, then add)
+			local changes = 0
+			for s = 1, 4 do
+				local d = desiredT[s]
+				local c = curT[s]
+				if d and (not c or c.cardId ~= d.cardId or c.borderLevel ~= d.borderLevel) then
+					-- If target card is currently sitting in another slot, remove it there first
+					for k = 1, 4 do
+						if k ~= s and curT[k] and curT[k].cardId == d.cardId then
+							fireRemote("DungeonAction", "DeckEdit", {
+								action = "remove_slot", slot = k,
+								cardId = curT[k].cardId, borderLevel = curT[k].borderLevel,
+							})
+							curT[k] = nil
+							changes += 1
+							task.wait(0.11)
+						end
+					end
+					if c then
+						fireRemote("DungeonAction", "DeckEdit", {
+							action = "remove_slot", slot = s,
+							cardId = c.cardId, borderLevel = c.borderLevel,
+						})
+						curT[s] = nil
+						changes += 1
+						task.wait(0.11)
+					end
+					fireRemote("DungeonAction", "DeckEdit", {
+						action = "add_slot", slot = s,
+						cardId = d.cardId, borderLevel = d.borderLevel,
+					})
+					curT[s] = { cardId = d.cardId, borderLevel = d.borderLevel }
+					changes += 1
+					task.wait(0.12)
+				end
+			end
+
+			-- 4. Apply Support Deck diffs
+			for s = 1, 4 do
+				local ds = desiredS[s]
+				local cs = curS[s]
+				if ds and cs ~= ds then
+					for k = 1, 4 do
+						if k ~= s and curS[k] == ds then
+							fireRemote("DungeonAction", "SupportEdit", { action = "remove", slot = k })
+							curS[k] = nil
+							changes += 1
+							task.wait(0.09)
+						end
+					end
+					if cs then
+						fireRemote("DungeonAction", "SupportEdit", { action = "remove", slot = s })
+						curS[s] = nil
+						changes += 1
+						task.wait(0.09)
+					end
+					fireRemote("DungeonAction", "SupportEdit", { action = "add", slot = s, cardId = ds })
+					curS[s] = ds
+					changes += 1
+					task.wait(0.11)
+				end
+			end
+
+			if changes > 0 then
+				fireRemote("RequestDungeonState")
+			end
+
+			local eqT, eqS = 0, 0
+			for s = 1, 4 do
+				if curT[s] then eqT += 1 end
+				if curS[s] then eqS += 1 end
+			end
+			if buildConfigured > 0 then
+				EquipStatusLbl:UpdateName(string.format("Build: %d/%d Found • Equipped %d/4 Party, %d/4 Sup", buildMatched, buildConfigured, eqT, eqS))
+			else
+				EquipStatusLbl:UpdateName(string.format("Best Rarity: Equipped %d/4 Party, %d/4 Sup", eqT, eqS))
+			end
+		end)
+		if not okRun then
+			EquipStatusLbl:UpdateName("Build Equip Err: " .. tostring(errRun):sub(1, 48))
+		end
+		equipBusy = false
+	end
+
+	ToggleRefs.AutoDungeonBuildEquip = EquipSec:Toggle({
+		Name = "Auto Equip Custom Build (Auto-Upgrade Rarity)",
+		Default = Flags.AutoDungeonBuildEquip == true,
+		Callback = function(on)
+			Flags.AutoDungeonBuildEquip = on
+			saveConfig()
+			if on then
+				EquipStatusLbl:UpdateName("Build Equip: Active (Watching Drops...)")
+				task.spawn(function() syncDungeonBuildNow(false) end)
+			elseif not Flags.AutoDungeonEquipBest then
+				EquipStatusLbl:UpdateName("Build Equip: OFF")
+			end
+		end,
+	})
+
+	ToggleRefs.AutoDungeonEquipBest = EquipSec:Toggle({
+		Name = "Auto Equip Best Rarity (Fill Unpulled Slots)",
+		Default = Flags.AutoDungeonEquipBest == true,
+		Callback = function(on)
+			Flags.AutoDungeonEquipBest = on
+			saveConfig()
+			if on then
+				EquipStatusLbl:UpdateName("Best Rarity Equip: Active")
+				task.spawn(function() syncDungeonBuildNow(false) end)
+			elseif not Flags.AutoDungeonBuildEquip then
+				EquipStatusLbl:UpdateName("Build Equip: OFF")
+			end
+		end,
+	})
+
+	EquipSec:Button({
+		Name = "Apply Build / Best Now",
+		Callback = function()
+			task.spawn(function()
+				fireRemote("RequestDungeonState")
+				task.wait(0.35)
+				syncDungeonBuildNow(true)
+			end)
+		end,
+	})
+
+	EquipSec:Button({
+		Name = "Copy Current Dungeon Team -> Build",
+		Callback = function()
+			local run = type(DungeonState.run) == "table" and DungeonState.run or nil
+			if not run then
+				Window:Notify({ Title = "Dungeon Build", Description = "Enter a Dungeon first to copy your current team.", Lifetime = 3 })
+				return
+			end
+			local curT, curS = getRunTeamAndSupports(run)
+			for s = 1, 4 do
+				SavedSelections.dungeonTeam[s] = (curT[s] and curT[s].cardId) or ""
+				SavedSelections.dungeonSupports[s] = curS[s] or ""
+			end
+			saveConfig()
+			refreshSlotTiles()
+			Window:Notify({ Title = "Dungeon Build", Description = "Copied your active Dungeon team & supports!", Lifetime = 3 })
+		end,
+	})
+
+	-- Hook SyncDungeonState for instant auto-equip + visual slot badge updates
+	do
+		local rSyncDg = getRemote("SyncDungeonState")
+		if rSyncDg and rSyncDg:IsA("RemoteEvent") then
+			table.insert(Connections, rSyncDg.OnClientEvent:Connect(function()
+				task.defer(refreshSlotTiles)
+				if Flags.AutoDungeonBuildEquip or Flags.AutoDungeonEquipBest then
+					task.spawn(function() syncDungeonBuildNow(false) end)
+				end
+			end))
+		end
+		task.spawn(function()
+			while Window._alive do
+				task.wait(1.5)
+				if (Flags.AutoDungeonBuildEquip or Flags.AutoDungeonEquipBest) and LocalPlayer:GetAttribute("InDungeon") == true then
+					syncDungeonBuildNow(false)
+				end
+			end
+		end)
+	end
+
+	-- ==================== Visual Horizontal 4-Support / 4-Party Builder + Picker ====================
+	BuildSec:Header({ Name = "Dungeon Team Builder (Tap slot to pick • Tap again to close)" })
+	local buildHost = BuildSec._frame
+
+	local selectedKind, selectedSlot = nil, nil -- "support" | "party", 1..4
+	local slotTiles = { support = {}, party = {} }
+
+	local function makeRowHeader(txt)
+		local l = Instance.new("TextLabel", buildHost)
+		l.BackgroundTransparency = 1
+		l.Font = Enum.Font.GothamBold
+		l.Text = txt
+		l.TextColor3 = Color3.fromRGB(165, 205, 238)
+		l.TextSize = 11
+		l.TextXAlignment = Enum.TextXAlignment.Left
+		l.Size = UDim2.new(1, 0, 0, 14)
+		return l
+	end
+
+	local function makeSlotRow(kind, heightPx)
+		local row = Instance.new("Frame", buildHost)
+		row.Name = "Row_" .. kind
+		row.BackgroundTransparency = 1
+		row.Size = UDim2.new(1, 0, 0, heightPx)
+		local grid = Instance.new("UIGridLayout", row)
+		grid.CellSize = UDim2.new(0.25, -6, 1, 0)
+		grid.CellPadding = UDim2.fromOffset(8, 0)
+		grid.FillDirection = Enum.FillDirection.Horizontal
+		grid.SortOrder = Enum.SortOrder.LayoutOrder
+		return row
+	end
+
+	local pickerFrame, pickerTitleLbl, pickerSearchBox, pickerGridScroll
+	local populatePicker = function() end
+
+	local function toggleSlotEditor(kind, idx)
+		if selectedKind == kind and selectedSlot == idx then
+			selectedKind, selectedSlot = nil, nil
+			if pickerFrame then pickerFrame.Visible = false end
+		else
+			selectedKind, selectedSlot = kind, idx
+			if pickerFrame then
+				pickerFrame.Visible = true
+				if pickerSearchBox then pickerSearchBox.Text = "" end
+				populatePicker()
+			end
+		end
+		refreshSlotTiles()
+	end
+
+	local function createSlotTile(parent, kind, idx)
+		local btn = Instance.new("TextButton", parent)
+		btn.Name = kind .. "_" .. tostring(idx)
+		btn.LayoutOrder = idx
+		btn.AutoButtonColor = false
+		btn.Text = ""
+		btn.BackgroundColor3 = Color3.fromRGB(18, 26, 38)
+		btn.BackgroundTransparency = 0.15
+		btn.ClipsDescendants = true
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+		local stroke = Instance.new("UIStroke", btn)
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Color = Color3.fromRGB(70, 95, 125)
+		stroke.Thickness = 1.3
+		stroke.Transparency = 0.4
+
+		local numBadge = Instance.new("TextLabel", btn)
+		numBadge.BackgroundColor3 = Color3.fromRGB(10, 16, 26)
+		numBadge.BackgroundTransparency = 0.25
+		numBadge.Font = Enum.Font.GothamBold
+		numBadge.Text = (kind == "support") and ("S" .. tostring(idx)) or tostring(idx)
+		numBadge.TextColor3 = (kind == "support") and Color3.fromRGB(196, 181, 253) or Color3.fromRGB(125, 211, 252)
+		numBadge.TextSize = 10
+		numBadge.Position = UDim2.fromOffset(4, 4)
+		numBadge.Size = UDim2.fromOffset(22, 16)
+		numBadge.ZIndex = 3
+		Instance.new("UICorner", numBadge).CornerRadius = UDim.new(0, 4)
+
+		local borderBadge = Instance.new("TextLabel", btn)
+		borderBadge.BackgroundColor3 = Color3.fromRGB(10, 16, 26)
+		borderBadge.BackgroundTransparency = 0.2
+		borderBadge.Font = Enum.Font.GothamBold
+		borderBadge.Text = ""
+		borderBadge.TextColor3 = Color3.fromRGB(255, 255, 255)
+		borderBadge.TextSize = 10
+		borderBadge.AnchorPoint = Vector2.new(1, 0)
+		borderBadge.Position = UDim2.new(1, -4, 0, 4)
+		borderBadge.Size = UDim2.fromOffset(20, 16)
+		borderBadge.Visible = false
+		borderBadge.ZIndex = 3
+		Instance.new("UICorner", borderBadge).CornerRadius = UDim.new(0, 4)
+
+		local img = Instance.new("ImageLabel", btn)
+		img.BackgroundTransparency = 1
+		img.AnchorPoint = Vector2.new(0.5, 0)
+		img.Position = UDim2.new(0.5, 0, 0, 6)
+		img.Size = UDim2.new(1, -16, 1, -30)
+		img.ScaleType = Enum.ScaleType.Fit
+		img.Image = ""
+		img.ZIndex = 2
+		Instance.new("UICorner", img).CornerRadius = UDim.new(0, 6)
+
+		local nameLbl = Instance.new("TextLabel", btn)
+		nameLbl.BackgroundTransparency = 1
+		nameLbl.AnchorPoint = Vector2.new(0, 1)
+		nameLbl.Position = UDim2.new(0, 4, 1, -3)
+		nameLbl.Size = UDim2.new(1, -8, 0, 20)
+		nameLbl.Font = Enum.Font.GothamSemibold
+		nameLbl.Text = "Empty"
+		nameLbl.TextColor3 = Color3.fromRGB(180, 200, 220)
+		nameLbl.TextSize = 10
+		nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLbl.TextXAlignment = Enum.TextXAlignment.Center
+		nameLbl.ZIndex = 3
+
+		btn.MouseButton1Click:Connect(function()
+			toggleSlotEditor(kind, idx)
+		end)
+
+		slotTiles[kind][idx] = { btn = btn, stroke = stroke, img = img, nameLbl = nameLbl, borderBadge = borderBadge }
+	end
+
+	makeRowHeader("SUPPORT SLOTS (Above Party 1 → 4)")
+	local supRow = makeSlotRow("support", 76)
+	for i = 1, 4 do createSlotTile(supRow, "support", i) end
+
+	makeRowHeader("PARTY SLOTS (Left → Right: 1 → 4)")
+	local partyRow = makeSlotRow("party", 92)
+	for i = 1, 4 do createSlotTile(partyRow, "party", i) end
+
+	-- Quick action bar (Clear Build)
+	local actBar = Instance.new("Frame", buildHost)
+	actBar.BackgroundTransparency = 1
+	actBar.Size = UDim2.new(1, 0, 0, 26)
+	local actLay = Instance.new("UIListLayout", actBar)
+	actLay.FillDirection = Enum.FillDirection.Horizontal
+	actLay.Padding = UDim.new(0, 8)
+
+	local function makeSmallBtn(txt, col, cb)
+		local b = Instance.new("TextButton", actBar)
+		b.AutoButtonColor = false
+		b.BackgroundColor3 = col
+		b.BackgroundTransparency = 0.25
+		b.Font = Enum.Font.GothamSemibold
+		b.Text = txt
+		b.TextColor3 = Color3.fromRGB(235, 245, 255)
+		b.TextSize = 11
+		b.Size = UDim2.new(0.5, -4, 1, 0)
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+		local st = Instance.new("UIStroke", b)
+		st.Color = col
+		st.Transparency = 0.35
+		b.MouseButton1Click:Connect(cb)
+		return b
+	end
+
+	makeSmallBtn("Apply Build Now", Color3.fromRGB(30, 120, 190), function()
+		task.spawn(function()
+			fireRemote("RequestDungeonState")
+			task.wait(0.35)
+			syncDungeonBuildNow(true)
+		end)
+	end)
+	makeSmallBtn("Clear All Build Slots", Color3.fromRGB(140, 45, 55), function()
+		for i = 1, 4 do
+			SavedSelections.dungeonTeam[i] = ""
+			SavedSelections.dungeonSupports[i] = ""
+		end
+		saveConfig()
+		refreshSlotTiles()
+	end)
+
+	-- Collapsible Card Picker Panel (below slots)
+	pickerFrame = Instance.new("Frame", buildHost)
+	pickerFrame.Name = "CardPickerPanel"
+	pickerFrame.BackgroundColor3 = Color3.fromRGB(12, 18, 28)
+	pickerFrame.BackgroundTransparency = 0.08
+	pickerFrame.Size = UDim2.new(1, 0, 0, 290)
+	pickerFrame.Visible = false
+	Instance.new("UICorner", pickerFrame).CornerRadius = UDim.new(0, 8)
+	local pkStroke = Instance.new("UIStroke", pickerFrame)
+	pkStroke.Color = Color3.fromRGB(125, 211, 252)
+	pkStroke.Transparency = 0.45
+
+	local pkPad = Instance.new("UIPadding", pickerFrame)
+	pkPad.PaddingTop = UDim.new(0, 8)
+	pkPad.PaddingBottom = UDim.new(0, 8)
+	pkPad.PaddingLeft = UDim.new(0, 8)
+	pkPad.PaddingRight = UDim.new(0, 8)
+
+	local pkTop = Instance.new("Frame", pickerFrame)
+	pkTop.BackgroundTransparency = 1
+	pkTop.Size = UDim2.new(1, 0, 0, 22)
+
+	pickerTitleLbl = Instance.new("TextLabel", pkTop)
+	pickerTitleLbl.BackgroundTransparency = 1
+	pickerTitleLbl.Font = Enum.Font.GothamBold
+	pickerTitleLbl.Text = "Select Card"
+	pickerTitleLbl.TextColor3 = Color3.fromRGB(125, 211, 252)
+	pickerTitleLbl.TextSize = 12
+	pickerTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	pickerTitleLbl.Size = UDim2.new(1, -135, 1, 0)
+
+	local clearSlotBtn = Instance.new("TextButton", pkTop)
+	clearSlotBtn.AutoButtonColor = false
+	clearSlotBtn.BackgroundColor3 = Color3.fromRGB(150, 50, 60)
+	clearSlotBtn.BackgroundTransparency = 0.2
+	clearSlotBtn.Font = Enum.Font.GothamSemibold
+	clearSlotBtn.Text = "Clear Slot"
+	clearSlotBtn.TextColor3 = Color3.fromRGB(255, 235, 235)
+	clearSlotBtn.TextSize = 10
+	clearSlotBtn.AnchorPoint = Vector2.new(1, 0)
+	clearSlotBtn.Position = UDim2.new(1, -56, 0, 0)
+	clearSlotBtn.Size = UDim2.fromOffset(72, 22)
+	Instance.new("UICorner", clearSlotBtn).CornerRadius = UDim.new(0, 5)
+	clearSlotBtn.MouseButton1Click:Connect(function()
+		if selectedKind == "party" and selectedSlot then
+			SavedSelections.dungeonTeam[selectedSlot] = ""
+		elseif selectedKind == "support" and selectedSlot then
+			SavedSelections.dungeonSupports[selectedSlot] = ""
+		end
+		saveConfig()
+		selectedKind, selectedSlot = nil, nil
+		pickerFrame.Visible = false
+		refreshSlotTiles()
+	end)
+
+	local closePkBtn = Instance.new("TextButton", pkTop)
+	closePkBtn.AutoButtonColor = false
+	closePkBtn.BackgroundColor3 = Color3.fromRGB(45, 58, 78)
+	closePkBtn.BackgroundTransparency = 0.2
+	closePkBtn.Font = Enum.Font.GothamBold
+	closePkBtn.Text = "Close"
+	closePkBtn.TextColor3 = Color3.fromRGB(220, 235, 250)
+	closePkBtn.TextSize = 10
+	closePkBtn.AnchorPoint = Vector2.new(1, 0)
+	closePkBtn.Position = UDim2.new(1, 0, 0, 0)
+	closePkBtn.Size = UDim2.fromOffset(50, 22)
+	Instance.new("UICorner", closePkBtn).CornerRadius = UDim.new(0, 5)
+	closePkBtn.MouseButton1Click:Connect(function()
+		selectedKind, selectedSlot = nil, nil
+		pickerFrame.Visible = false
+		refreshSlotTiles()
+	end)
+
+	pickerSearchBox = Instance.new("TextBox", pickerFrame)
+	pickerSearchBox.Position = UDim2.fromOffset(0, 28)
+	pickerSearchBox.Size = UDim2.new(1, 0, 0, 26)
+	pickerSearchBox.BackgroundColor3 = Color3.fromRGB(22, 32, 46)
+	pickerSearchBox.Font = Enum.Font.GothamMedium
+	pickerSearchBox.PlaceholderText = "Search unit name, anime, or ID (Sorted Rarest -> Weakest)..."
+	pickerSearchBox.PlaceholderColor3 = Color3.fromRGB(130, 160, 190)
+	pickerSearchBox.Text = ""
+	pickerSearchBox.TextColor3 = Color3.fromRGB(235, 245, 255)
+	pickerSearchBox.TextSize = 11
+	pickerSearchBox.TextXAlignment = Enum.TextXAlignment.Left
+	pickerSearchBox.ClearTextOnFocus = false
+	Instance.new("UICorner", pickerSearchBox).CornerRadius = UDim.new(0, 6)
+	local sbPad = Instance.new("UIPadding", pickerSearchBox)
+	sbPad.PaddingLeft = UDim.new(0, 8)
+	sbPad.PaddingRight = UDim.new(0, 8)
+	local sbStroke = Instance.new("UIStroke", pickerSearchBox)
+	sbStroke.Color = Color3.fromRGB(125, 211, 252)
+	sbStroke.Transparency = 0.72
+
+	pickerGridScroll = Instance.new("ScrollingFrame", pickerFrame)
+	pickerGridScroll.Position = UDim2.fromOffset(0, 60)
+	pickerGridScroll.Size = UDim2.new(1, 0, 1, -60)
+	pickerGridScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	pickerGridScroll.CanvasSize = UDim2.new()
+	pickerGridScroll.ScrollBarThickness = 4
+	pickerGridScroll.ScrollBarImageColor3 = Color3.fromRGB(125, 211, 252)
+	pickerGridScroll.BackgroundTransparency = 1
+	pickerGridScroll.BorderSizePixel = 0
+
+	local pkGrid = Instance.new("UIGridLayout", pickerGridScroll)
+	pkGrid.CellSize = UDim2.new(0.25, -6, 0, 92)
+	pkGrid.CellPadding = UDim2.fromOffset(6, 6)
+	pkGrid.SortOrder = Enum.SortOrder.LayoutOrder
+
+	refreshSlotTiles = function()
+		local run = type(DungeonState.run) == "table" and DungeonState.run or nil
+		local runCards = run and type(run.cards) == "table" and run.cards or nil
+		for _, kind in ipairs({ "support", "party" }) do
+			local arr = (kind == "party") and SavedSelections.dungeonTeam or SavedSelections.dungeonSupports
+			for i = 1, 4 do
+				local t = slotTiles[kind][i]
+				if t then
+					local cid = arr[i] or ""
+					local c = (cid ~= "") and cardsById[cid] or nil
+					local isSel = (selectedKind == kind and selectedSlot == i)
+					local bestB = (cid ~= "" and runCards) and highestOwnedBorder(runCards, cid) or nil
+					if c then
+						t.img.Image = cardImageOf(c)
+						t.img.ImageTransparency = (runCards and not bestB) and 0.45 or 0
+						t.nameLbl.Text = tostring(c.name or cid)
+						t.nameLbl.TextColor3 = bestB and Color3.fromRGB(240, 248, 255) or Color3.fromRGB(190, 205, 225)
+					else
+						t.img.Image = ""
+						t.nameLbl.Text = "Empty"
+						t.nameLbl.TextColor3 = Color3.fromRGB(130, 150, 175)
+					end
+					if bestB then
+						t.borderBadge.Visible = true
+						t.borderBadge.Text = BORDER_TAG[bestB] or "N"
+						t.borderBadge.TextColor3 = BORDER_COLOR[bestB] or Color3.fromRGB(255, 255, 255)
+					else
+						t.borderBadge.Visible = false
+					end
+					if isSel then
+						t.stroke.Color = Color3.fromRGB(56, 189, 248)
+						t.stroke.Thickness = 2
+						t.stroke.Transparency = 0.05
+					elseif bestB then
+						t.stroke.Color = BORDER_COLOR[bestB] or Color3.fromRGB(74, 222, 128)
+						t.stroke.Thickness = 1.5
+						t.stroke.Transparency = 0.25
+					else
+						t.stroke.Color = Color3.fromRGB(70, 95, 125)
+						t.stroke.Thickness = 1.2
+						t.stroke.Transparency = 0.45
+					end
+				end
+			end
+		end
+	end
+
+	local pickerRenderToken = 0
+	populatePicker = function()
+		if not selectedKind or not selectedSlot then return end
+		pickerRenderToken += 1
+		local myTok = pickerRenderToken
+
+		local isSup = (selectedKind == "support")
+		local list = isSup and ALL_SUP_CARDS or ALL_MAIN_CARDS
+		pickerTitleLbl.Text = string.format("Pick %s Slot %d (%d units • Rarest → Weakest)", isSup and "Support" or "Party", selectedSlot, #list)
+
+		for _, ch in ipairs(pickerGridScroll:GetChildren()) do
+			if ch:IsA("GuiObject") then ch:Destroy() end
+		end
+		pickerGridScroll.CanvasPosition = Vector2.new(0, 0)
+
+		local q = (pickerSearchBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+		local run = type(DungeonState.run) == "table" and DungeonState.run or nil
+		local runCards = run and type(run.cards) == "table" and run.cards or nil
+		local curVal = isSup and SavedSelections.dungeonSupports[selectedSlot] or SavedSelections.dungeonTeam[selectedSlot]
+
+		local shown = 0
+		task.spawn(function()
+			for idx, rec in ipairs(list) do
+				if myTok ~= pickerRenderToken or not pickerFrame.Visible then return end
+				if q == "" or rec.search:find(q, 1, true) then
+					shown += 1
+
+					local bestB = runCards and highestOwnedBorder(runCards, rec.id) or nil
+					local isChosen = (curVal == rec.id)
+
+					local cardBtn = Instance.new("TextButton", pickerGridScroll)
+					cardBtn.LayoutOrder = shown
+					cardBtn.AutoButtonColor = false
+					cardBtn.Text = ""
+					cardBtn.BackgroundColor3 = isChosen and Color3.fromRGB(24, 52, 78) or Color3.fromRGB(20, 28, 40)
+					cardBtn.BackgroundTransparency = 0.1
+					cardBtn.ClipsDescendants = true
+					Instance.new("UICorner", cardBtn).CornerRadius = UDim.new(0, 6)
+
+					local st = Instance.new("UIStroke", cardBtn)
+					st.Color = isChosen and Color3.fromRGB(56, 189, 248) or (bestB and BORDER_COLOR[bestB] or Color3.fromRGB(60, 80, 105))
+					st.Thickness = isChosen and 1.8 or 1.1
+					st.Transparency = isChosen and 0.1 or (bestB and 0.35 or 0.6)
+
+					local img = Instance.new("ImageLabel", cardBtn)
+					img.BackgroundTransparency = 1
+					img.AnchorPoint = Vector2.new(0.5, 0)
+					img.Position = UDim2.new(0.5, 0, 0, 4)
+					img.Size = UDim2.new(1, -12, 0, 52)
+					img.ScaleType = Enum.ScaleType.Fit
+					img.Image = rec.img
+					Instance.new("UICorner", img).CornerRadius = UDim.new(0, 5)
+
+					if bestB then
+						local ob = Instance.new("TextLabel", cardBtn)
+						ob.BackgroundColor3 = Color3.fromRGB(10, 16, 26)
+						ob.BackgroundTransparency = 0.15
+						ob.Font = Enum.Font.GothamBold
+						ob.Text = BORDER_TAG[bestB] or "N"
+						ob.TextColor3 = BORDER_COLOR[bestB] or Color3.fromRGB(74, 222, 128)
+						ob.TextSize = 9
+						ob.AnchorPoint = Vector2.new(1, 0)
+						ob.Position = UDim2.new(1, -3, 0, 3)
+						ob.Size = UDim2.fromOffset(18, 14)
+						Instance.new("UICorner", ob).CornerRadius = UDim.new(0, 4)
+					end
+
+					local nm = Instance.new("TextLabel", cardBtn)
+					nm.BackgroundTransparency = 1
+					nm.Position = UDim2.new(0, 3, 0, 58)
+					nm.Size = UDim2.new(1, -6, 0, 16)
+					nm.Font = Enum.Font.GothamSemibold
+					nm.Text = rec.name
+					nm.TextColor3 = Color3.fromRGB(235, 245, 255)
+					nm.TextSize = 10
+					nm.TextTruncate = Enum.TextTruncate.AtEnd
+
+					local rar = Instance.new("TextLabel", cardBtn)
+					rar.BackgroundTransparency = 1
+					rar.Position = UDim2.new(0, 3, 0, 74)
+					rar.Size = UDim2.new(1, -6, 0, 14)
+					rar.Font = Enum.Font.GothamMedium
+					rar.Text = formatRarityShort(rec.rarity)
+					rar.TextColor3 = Color3.fromRGB(150, 190, 225)
+					rar.TextSize = 9
+					rar.TextTruncate = Enum.TextTruncate.AtEnd
+
+					local pickId = rec.id
+					cardBtn.MouseButton1Click:Connect(function()
+						if selectedKind == "party" and selectedSlot then
+							SavedSelections.dungeonTeam[selectedSlot] = pickId
+						elseif selectedKind == "support" and selectedSlot then
+							SavedSelections.dungeonSupports[selectedSlot] = pickId
+						end
+						saveConfig()
+						selectedKind, selectedSlot = nil, nil
+						pickerFrame.Visible = false
+						refreshSlotTiles()
+						if Flags.AutoDungeonBuildEquip or Flags.AutoDungeonEquipBest then
+							task.spawn(function() syncDungeonBuildNow(false) end)
+						end
+					end)
+
+					if shown % 44 == 0 then
+						task.wait()
+					end
+				end
+			end
+		end)
+	end
+
+	pickerSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		if pickerFrame.Visible then
+			populatePicker()
+		end
+	end)
+
+	refreshSlotTiles()
+end)()
 
 -- ==================== 3.2 UNIFIED RAID SHOP (CROSS-RAID BULK BUYER) & ALL 3 SKILL TREES ====================
 do
