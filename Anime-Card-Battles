@@ -7766,6 +7766,15 @@ end
 		return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("CardData"))
 	end)
 	local cardsById = (okCD and type(CardData) == "table" and type(CardData.ById) == "table") and CardData.ById or {}
+	local packById = {}
+	do
+		local okPD, PackData = pcall(function()
+			return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("PackData"))
+		end)
+		if okPD and type(PackData) == "table" and type(PackData.ById) == "table" then
+			packById = PackData.ById
+		end
+	end
 
 	local BORDER_MULT  = { 1, 100, 10000, 1000000, 100000000 }
 	do
@@ -7805,6 +7814,43 @@ end
 	local function cardBaseRarity(c)
 		if type(c) ~= "table" then return 0 end
 		return tonumber(c.displayRarity or c.baseRarity) or 0
+	end
+
+	local DAMAGE_BORDER_MULT = { 1, 4, 16, 64, 256 }
+	local function cardDamageScore(cid, c, bestB)
+		if type(c) ~= "table" then return 0 end
+		if okCD and type(CardData) == "table" and type(CardData.GetStats) == "function" then
+			local okD, dmg = pcall(CardData.GetStats, cid, bestB or 1)
+			if okD and type(dmg) == "number" and dmg > 0 then
+				return dmg
+			end
+		end
+		local rarity = tonumber(c.displayRarity or c.baseRarity) or 0
+		local mult = DAMAGE_BORDER_MULT[bestB or 1] or 1
+		local dmg = math.floor(11 * (rarity / 10) ^ 0.30103) * mult
+		if c.boss then dmg = dmg * 2 end
+		if c.weatherStatMult then dmg = math.floor(dmg * c.weatherStatMult) end
+		if c.statMult then dmg = math.floor(dmg * c.statMult) end
+		if c.pack then
+			local pack = packById[c.pack]
+			if type(pack) == "table" and type(pack.statMult) == "number" and pack.statMult ~= 1 then
+				dmg = math.floor(dmg * pack.statMult)
+			end
+		end
+		if c.event and not c.noEventStatMult then
+			dmg = math.floor(dmg * (c.eventStatMult or 1.5))
+		end
+		if c.raidBoss then
+			local raidMult = tonumber(c.raidStatMult) or (type(CardData) == "table" and tonumber(CardData.RaidStatMult)) or 1
+			dmg = math.floor(dmg * raidMult)
+		end
+		if c.dungeonRole and type(CardData) == "table" and type(CardData.dungeonMult) == "function" then
+			local okM, roleMult = pcall(CardData.dungeonMult, c, "dmg")
+			if okM and type(roleMult) == "number" and roleMult > 0 then
+				dmg = math.floor(dmg * roleMult)
+			end
+		end
+		return dmg
 	end
 
 	local function formatRarityShort(n)
@@ -7950,7 +7996,7 @@ end
 						if c and cid ~= BEST_DMG_ID and not isSupportCardId(cid, c) and not usedMain[cid] and not cid:find("^evo_scroll") then
 							local bestB = highestOwnedBorder(runCards, cid)
 							if bestB then
-								local score = cardBaseRarity(c) * (tonumber(c.statMult) or 1) * (BORDER_MULT[bestB] or 1)
+								local score = cardDamageScore(cid, c, bestB)
 								table.insert(pool, { cardId = cid, borderLevel = bestB, score = score })
 							end
 						end
@@ -7989,7 +8035,7 @@ end
 					if c and not isSupportCardId(cid, c) and not usedMain[cid] and not cid:find("^evo_scroll") then
 						local bestB = highestOwnedBorder(runCards, cid)
 						if bestB then
-							local score = cardBaseRarity(c) * (tonumber(c.statMult) or 1) * (BORDER_MULT[bestB] or 1)
+							local score = cardDamageScore(cid, c, bestB)
 							table.insert(mainPool, { cardId = cid, borderLevel = bestB, score = score })
 						end
 					end
