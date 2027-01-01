@@ -10638,7 +10638,9 @@ do
 
 		local function resolveToken(tok)
 			if tok == "@subaru" then
-				for _, cand in ipairs({ "evo_subaru_route", "evo_subaru_pride", "evo_subaru_wrath", "evo_subaru_greed", "evo_subaru_gluttony", "rz_subaru" }) do
+				-- "@subaru" in Evo quest data refers to Aura Monster (rz_subaru), not the evolved route form
+				if totalOwnedCard("rz_subaru") > 0 then return "rz_subaru" end
+				for _, cand in ipairs({ "evo_subaru_gluttony", "evo_subaru_greed", "evo_subaru_pride", "evo_subaru_wrath", "evo_subaru_route" }) do
 					if totalOwnedCard(cand) > 0 then return cand end
 				end
 				return "rz_subaru"
@@ -11414,7 +11416,7 @@ do
 				cached = raidCheckCache[raidId]
 			end
 			local d = cached and cached.data
-			if d and d.completed == true and (d.completedRaidId == nil or d.completedRaidId == raidId) then
+			if not isLossObj and d and d.completed == true and (d.completedRaidId == nil or d.completedRaidId == raidId) then
 				return false, raidId .. " Raid already cleared this cycle"
 			end
 			return true, nil
@@ -12704,8 +12706,29 @@ do
 			if EvoQuestData and type(EvoQuestData.Lines) == "table" then
 				local lid = resolveActiveEvoLineId(act)
 				local line = lid and EvoQuestData.Lines[lid]
-				local stepIdx = tonumber(act and act.stepIndex) or 1
-				local step = line and type(line.steps) == "table" and line.steps[stepIdx]
+				local step = nil
+				if line and type(line.steps) == "table" then
+					-- Route "stepIndex" counts intro steps (e.g. 3/5) while EvoQuestData step 1 is Reid's Challenge;
+					-- match by step name first, then the server EvoStep attribute, then fall back to stepIndex.
+					local sname = act and act.stepName
+					if type(sname) == "string" and sname ~= "" then
+						for _, st in ipairs(line.steps) do
+							if type(st) == "table" and st.name == sname then
+								step = st
+								break
+							end
+						end
+					end
+					if not step then
+						local attrStep = tonumber(LocalPlayer:GetAttribute("EvoStep"))
+						if attrStep and type(line.steps[attrStep]) == "table" then
+							step = line.steps[attrStep]
+						else
+							local stepIdx = tonumber(act and act.stepIndex) or 1
+							step = line.steps[stepIdx]
+						end
+					end
+				end
 				if step and type(step.objectives) == "table" then
 					if step.objectives[objIdx] and (not objText or step.objectives[objIdx].text == objText) then
 						return step.objectives[objIdx]
@@ -14253,12 +14276,6 @@ ToggleRefs.AutoFish = FishSec:Toggle({
 		saveConfig()
 	end,
 })
-
-if Flags.AutoFish then
-	task.delay(1.5, function()
-		if Flags.AutoFish and Window._alive then fishStartAuto() end
-	end)
-end
 
 do
 	FishSec:Label({ Text = "Spot: Best Sky Quarry (+0.40 Luck)" })
