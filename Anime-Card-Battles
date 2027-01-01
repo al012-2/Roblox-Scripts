@@ -7632,14 +7632,14 @@ do
 		awakening = 5,
 		gear_second = 5,
 		log_pose = 4,
-		fortress = 2,
 		iron_body = 2,
-		sea_legs = 3,
-		devil_fruit_regen = 3,
-		vampire_bite = 3,
-		observation_haki = 3,
-		armament_haki = 3,
-		extra_life = 3,
+		fortress = 2,
+		sea_legs = 2,
+		devil_fruit_regen = 2,
+		vampire_bite = 2,
+		observation_haki = 2,
+		armament_haki = 2,
+		extra_life = 2,
 		supply_run = 2,
 		treasure_map = 1,
 		-- Ragnarok Dungeon
@@ -7650,19 +7650,19 @@ do
 		mjolnir_echo = 5,
 		last_hero = 5,
 		divine_might = 5,
-		twilight = 5,
 		ichor = 5,
 		norns_sight = 4,
 		hall_of_heroes = 4,
+		twilight = 2,
 		mortal_vigor = 2,
 		titan_hide = 2,
 		offerings = 2,
-		herald_horn = 3,
-		thunder_spear = 3,
-		volund_pact = 3,
-		valhalla_gate = 3,
-		aegis = 3,
-		valkyrie_favor = 3,
+		herald_horn = 2,
+		thunder_spear = 2,
+		volund_pact = 2,
+		valhalla_gate = 2,
+		aegis = 2,
+		valkyrie_favor = 2,
 	}
 
 	local function bestRelicPriority(relic)
@@ -7671,16 +7671,13 @@ do
 			return RELIC_BEST_PRIORITY[id]
 		end
 		local desc = string.lower(tostring(type(relic) == "table" and (relic.description or "") or ""))
-		if desc:find("dmg", 1, true) or desc:find("attacks twice", 1, true) or desc:find("enemies lose", 1, true) then
+		if desc:find("dmg", 1, true) or desc:find("crit", 1, true) or desc:find("border", 1, true) or desc:find("attacks twice", 1, true) or desc:find("attack twice", 1, true) then
 			return 5
 		end
 		if desc:find("renown", 1, true) or desc:find("luck", 1, true) then
 			return 4
 		end
-		if desc:find("dodge", 1, true) or desc:find("shield", 1, true) or desc:find("less damage", 1, true) or desc:find("heal", 1, true) or desc:find("regenerate", 1, true) or desc:find("revive", 1, true) or desc:find("survives", 1, true) or desc:find("stun", 1, true) or desc:find("life", 1, true) then
-			return 3
-		end
-		if desc:find("hp", 1, true) or desc:find("generation", 1, true) then
+		if desc:find("dodge", 1, true) or desc:find("shield", 1, true) or desc:find("less damage", 1, true) or desc:find("heal", 1, true) or desc:find("regenerate", 1, true) or desc:find("revive", 1, true) or desc:find("survives", 1, true) or desc:find("stun", 1, true) or desc:find("life", 1, true) or desc:find("hp", 1, true) or desc:find("generation", 1, true) then
 			return 2
 		end
 		return 1
@@ -7939,6 +7936,7 @@ end
 	local equipBusy = false
 	local lastEquipAttemptAt = 0
 	local lastAutoPickOffAt = 0
+	local lastAutoMergeOnAt = 0
 
 	local function syncDungeonBuildNow(forceNow)
 		if equipBusy or not Window._alive then return end
@@ -7954,6 +7952,10 @@ end
 			if stSettings and stSettings.autoPick == true and (os.clock() - lastAutoPickOffAt) >= 2.0 then
 				lastAutoPickOffAt = os.clock()
 				fireRemote("DungeonAction", "SetSetting", { key = "autoPick", value = false })
+			end
+			if stSettings and stSettings.autoMerge ~= true and (os.clock() - lastAutoMergeOnAt) >= 2.0 then
+				lastAutoMergeOnAt = os.clock()
+				fireRemote("DungeonAction", "SetSetting", { key = "autoMerge", value = true })
 			end
 		end
 		local run = type(DungeonState.run) == "table" and DungeonState.run or nil
