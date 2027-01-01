@@ -13747,29 +13747,128 @@ local function fishGetState()
 	return st
 end
 
+local FishRodState = { state = nil, at = 0, lastEquipTry = -999 }
+
+local function fishReadStateCached(maxAge)
+	local now = os.clock()
+	if FishRodState.state and (now - FishRodState.at) < (maxAge or 5) then
+		return FishRodState.state
+	end
+	local okS, st = pcall(fishGetState)
+	if okS and type(st) == "table" then
+		FishRodState.state = st
+		FishRodState.at = now
+		return st
+	end
+	return FishRodState.state
+end
+
+local function fishBestOwnedRodId(st)
+	if type(st) ~= "table" then return nil end
+	local owned = {}
+	if type(st.rods) == "table" then
+		for k, v in pairs(st.rods) do
+			if v == true or v == 1 then owned[tostring(k)] = true end
+		end
+	end
+	if st.equippedRod then owned[tostring(st.equippedRod)] = true end
+	local okFD, FD = pcall(function()
+		return require(ReplicatedStorage:WaitForChild("ModuleScripts"):WaitForChild("FishingData"))
+	end)
+	local bestId, bestLuck, bestSpeed = nil, -1, -1
+	if okFD and type(FD) == "table" and type(FD.Rods) == "table" then
+		for _, r in ipairs(FD.Rods) do
+			local id = tostring(r.id)
+			if owned[id] then
+				local luck = tonumber(r.luck) or 0
+				local speed = tonumber(r.speed) or 0
+				if luck > bestLuck + 1e-6 or (math.abs(luck - bestLuck) <= 1e-6 and speed > bestSpeed) then
+					bestLuck, bestSpeed, bestId = luck, speed, id
+				end
+			end
+		end
+	end
+	if not bestId then
+		for id in pairs(owned) do bestId = id break end
+	end
+	return bestId
+end
+
 local function fishEnsureRod()
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (char and hum) then return false end
-	local rod = char:FindFirstChild("FishingRod")
+
+	-- Always prefer the best owned rod (e.g. Excalibur over Starter) instead of forcing starter.
+	local st = fishReadStateCached(5)
+	local bestId = fishBestOwnedRodId(st)
+	if bestId then
+		local equippedId = type(st) == "table" and tostring(st.equippedRod or "") or ""
+		local now = os.clock()
+		if equippedId ~= bestId and (now - (FishRodState.lastEquipTry or 0)) > 2.5 then
+			FishRodState.lastEquipTry = now
+			local okCall, okE = pcall(function()
+				local okR, r1 = invokeRemote("FishingShop", "EquipRod", bestId)
+				return okR and r1 == true
+			end)
+			if okCall and okE then
+				FishRodState.state = nil
+				FishRodState.at = 0
+				task.wait(0.25)
+			end
+		end
+	end
+
+	char = LocalPlayer.Character or char
+	hum = char and char:FindFirstChildOfClass("Humanoid") or hum
+	local rod = char and char:FindFirstChild("FishingRod")
+	if not rod then
+		local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+		rod = bp and bp:FindFirstChild("FishingRod")
+		if rod and hum then
+			pcall(function() hum:EquipTool(rod) end)
+			task.wait(0.2)
+			rod = char and char:FindFirstChild("FishingRod")
+		end
+	end
+	if not rod then
+		for _ = 1, 5 do
+			task.wait(0.1)
+			char = LocalPlayer.Character or char
+			rod = char and char:FindFirstChild("FishingRod")
+			if not rod then
+				local bp2 = LocalPlayer:FindFirstChildOfClass("Backpack")
+				rod = bp2 and bp2:FindFirstChild("FishingRod")
+				if rod and hum then
+					pcall(function() hum:EquipTool(rod) end)
+					task.wait(0.15)
+					rod = char and char:FindFirstChild("FishingRod")
+				end
+			end
+			if rod then break end
+		end
+	end
 	if rod then return true end
-	local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-	rod = bp and bp:FindFirstChild("FishingRod")
-	if rod then
-		hum:EquipTool(rod)
-		task.wait(0.2)
-		return char:FindFirstChild("FishingRod") ~= nil
+
+	-- Fallback: ask server to equip best owned (or starter as last resort)
+	FishRodState.state = nil
+	FishRodState.at = 0
+	pcall(function() invokeRemote("FishingShop", "EquipRod", bestId or "starter") end)
+	task.wait(0.35)
+	char = LocalPlayer.Character
+	local bp3 = LocalPlayer:FindFirstChildOfClass("Backpack")
+	rod = char and char:FindFirstChild("FishingRod")
+	if not rod then
+		rod = bp3 and bp3:FindFirstChild("FishingRod")
+		if rod and char then
+			local h2 = char:FindFirstChildOfClass("Humanoid")
+			if h2 then
+				pcall(function() h2:EquipTool(rod) end)
+				task.wait(0.2)
+			end
+		end
 	end
-	pcall(function() invokeRemote("FishingShop", "EquipRod", "starter") end)
-	task.wait(0.25)
-	bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-	rod = bp and bp:FindFirstChild("FishingRod")
-	if rod and hum then
-		hum:EquipTool(rod)
-		task.wait(0.2)
-		return char:FindFirstChild("FishingRod") ~= nil
-	end
-	return false
+	return char ~= nil and char:FindFirstChild("FishingRod") ~= nil
 end
 
 -- Fixed Best Fishing Spot (Sky Quarry +0.40 Luck shore saved by user)
@@ -14044,26 +14143,17 @@ do
 	end
 end
 
-ToggleRefs.AutoFish = FishSec:Toggle({
-	Name = "Auto Fishing",
-	Default = false,
-	Callback = function(on)
-		Flags.AutoFish = on
-		FishState = "idle"
-		FishReelSent = false
-		if not on then
-			FishAutoServer = false
-			pcall(function() fireRemote("FishingSetAuto", false) end)
-			pcall(function() fireRemote("FishingStop") end)
-			return
+local function fishStartAuto()
+	Flags.AutoFish = true
+	FishState = "idle"
+	FishReelSent = false
+	task.spawn(function()
+		local fishPausedPrio = false
+		pcall(fishEnsureRod)
+		if not getHigherPriorityBlocker("Auto Fishing") then
+			pcall(function() fireRemote("FishingSetAuto", true) end)
 		end
-
-		task.spawn(function()
-			local fishPausedPrio = false
-			if not getHigherPriorityBlocker("Auto Fishing") then
-				pcall(function() fireRemote("FishingSetAuto", true) end)
-			end
-			while Flags.AutoFish do
+		while Flags.AutoFish do
 				local blocker = getHigherPriorityBlocker("Auto Fishing")
 				if blocker then
 					if not fishPausedPrio then
@@ -14138,8 +14228,37 @@ ToggleRefs.AutoFish = FishSec:Toggle({
 			pcall(function() fireRemote("FishingSetAuto", false) end)
 			pcall(function() fireRemote("FishingStop") end)
 		end)
+end
+
+local function fishStopAuto()
+	Flags.AutoFish = false
+	FishState = "idle"
+	FishReelSent = false
+	FishAutoServer = false
+	FishRodState.state = nil
+	FishRodState.at = 0
+	pcall(function() fireRemote("FishingSetAuto", false) end)
+	pcall(function() fireRemote("FishingStop") end)
+end
+
+ToggleRefs.AutoFish = FishSec:Toggle({
+	Name = "Auto Fishing",
+	Default = Flags.AutoFish == true,
+	Callback = function(on)
+		if on then
+			fishStartAuto()
+		else
+			fishStopAuto()
+		end
+		saveConfig()
 	end,
 })
+
+if Flags.AutoFish then
+	task.delay(1.5, function()
+		if Flags.AutoFish and Window._alive then fishStartAuto() end
+	end)
+end
 
 do
 	FishSec:Label({ Text = "Spot: Best Sky Quarry (+0.40 Luck)" })
