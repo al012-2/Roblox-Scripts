@@ -73,6 +73,7 @@ do
 
 	function MacLib:Window(Settings)
 		local WindowFunctions = {}
+		local ActiveDropdownClose = nil
 		local uiConns = {}
 		windowState = true
 		acrylicBlur = (Settings.AcrylicBlur ~= nil) and Settings.AcrylicBlur or false
@@ -1838,6 +1839,7 @@ do
 						local df = {}
 						local Selected = {}
 						local OptionObjs = {}
+						local suppressFilter = false
 
 						local dropdown = Instance.new("Frame", section)
 						dropdown.Name = "Dropdown"
@@ -1875,6 +1877,28 @@ do
 						arrow.BackgroundTransparency = 1
 						arrow.Position = UDim2.new(1, -24, 0, 0)
 						arrow.Size = UDim2.fromOffset(20, 34)
+
+						local searchBox = Instance.new("TextBox")
+						searchBox.Name = "DropdownSearch"
+						searchBox.PlaceholderText = "Search..."
+						searchBox.PlaceholderColor3 = Color3.fromRGB(125, 155, 185)
+						searchBox.Text = ""
+						searchBox.TextColor3 = Color3.fromRGB(240, 249, 255)
+						searchBox.TextSize = 11
+						searchBox.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+						searchBox.BackgroundTransparency = 0.93
+						searchBox.ClearTextOnFocus = false
+						searchBox.Position = UDim2.fromOffset(6, 36)
+						searchBox.Size = UDim2.new(1, -12, 0, 24)
+						searchBox.TextXAlignment = Enum.TextXAlignment.Left
+						searchBox.Visible = false
+						Instance.new("UICorner", searchBox).CornerRadius = UDim.new(0, 5)
+						local searchStroke = Instance.new("UIStroke", searchBox)
+						searchStroke.Color = Color3.fromRGB(125, 211, 252)
+						searchStroke.Transparency = 0.78
+						local searchPad = Instance.new("UIPadding", searchBox)
+						searchPad.PaddingLeft = UDim.new(0, 8)
+						searchPad.PaddingRight = UDim.new(0, 8)
 
 						local listScroll = Instance.new("ScrollingFrame", dropdown)
 						listScroll.BackgroundTransparency = 1
@@ -1929,6 +1953,63 @@ do
 						end
 
 						local open = false
+						local function hasSearchBox()
+							return type(DSettings.Options) == "table" and #DSettings.Options >= 6
+						end
+						local function visibleOptionCount()
+							local n = 0
+							for _, ob in pairs(OptionObjs) do
+								if ob.Btn.Visible then n += 1 end
+							end
+							return n
+						end
+						local function updateLayout(animate)
+							local searchH = hasSearchBox() and 28 or 0
+							local listH = math.min(math.max(visibleOptionCount(), 1) * 26 + 4, 140)
+							listScroll.Position = UDim2.fromOffset(6, 36 + searchH)
+							listScroll.Size = UDim2.new(1, -12, 0, listH)
+							local targetH = open and (40 + searchH + listH) or 34
+							if animate then
+								Tween(dropdown, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+									Size = UDim2.new(1, 0, 0, targetH),
+								}):Play()
+							else
+								dropdown.Size = UDim2.new(1, 0, 0, targetH)
+							end
+						end
+						local function applyFilter(animate)
+							if suppressFilter then return end
+							local raw = searchBox and tostring(searchBox.Text or "") or ""
+							local q = string.lower((raw:match("^%s*(.-)%s*$") or raw))
+							for opt, ob in pairs(OptionObjs) do
+								ob.Btn.Visible = (q == "" or string.find(string.lower(tostring(opt)), q, 1, true) ~= nil)
+							end
+							updateLayout(animate == true)
+						end
+						local closeSelf
+						closeSelf = function()
+							if not open then return end
+							open = false
+							if ActiveDropdownClose == closeSelf then ActiveDropdownClose = nil end
+							if not dropdown.Parent then return end
+							arrow.Text = "▼"
+							listScroll.Visible = false
+							searchBox.Visible = false
+							Tween(dropdown, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+								Size = UDim2.new(1, 0, 0, 34),
+							}):Play()
+						end
+						local function openSelf()
+							if ActiveDropdownClose and ActiveDropdownClose ~= closeSelf then
+								pcall(ActiveDropdownClose)
+							end
+							open = true
+							ActiveDropdownClose = closeSelf
+							arrow.Text = "▲"
+							searchBox.Visible = hasSearchBox()
+							listScroll.Visible = true
+							applyFilter(true)
+						end
 						local function buildOptions(opts, defVal)
 							for _, ch in ipairs(listScroll:GetChildren()) do
 								if not ch:IsA("UILayout") then
@@ -1938,13 +2019,18 @@ do
 							OptionObjs = {}
 							Selected = {}
 							DSettings.Options = opts or {}
-							listScroll.Size = UDim2.new(1, -12, 0, math.min(#DSettings.Options * 26 + 4, 140))
-							if open then
-								dropdown.Size = UDim2.new(1, 0, 0, 40 + math.min(#DSettings.Options * 26 + 4, 140))
+							suppressFilter = true
+							if searchBox.Text ~= "" then searchBox.Text = "" end
+							suppressFilter = false
+							if #DSettings.Options >= 6 then
+								if searchBox.Parent ~= dropdown then searchBox.Parent = dropdown end
+							elseif searchBox.Parent then
+								searchBox.Parent = nil
 							end
 							for i, opt in ipairs(DSettings.Options) do
 								local b = Instance.new("TextButton", listScroll)
 								b.Text = ""
+								b.Visible = true
 								b.AutoButtonColor = false
 								b.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
 								b.BackgroundTransparency = 0.96
@@ -1992,18 +2078,23 @@ do
 							if not DSettings.Multi and DSettings.Required and #Selected == 0 and #DSettings.Options > 0 then
 								setOpt(DSettings.Options[1], true)
 							end
+							if searchBox then
+								searchBox.Visible = open and hasSearchBox()
+							end
 							refreshTitle()
+							updateLayout(false)
 						end
+						searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+							applyFilter(false)
+						end)
 						buildOptions(DSettings.Options, DSettings.Default)
 
 						interact.MouseButton1Click:Connect(function()
-							open = not open
-							arrow.Text = open and "▲" or "▼"
-							listScroll.Visible = open
-							local targetH = open and (40 + math.min(#DSettings.Options * 26 + 4, 140)) or 34
-							Tween(dropdown, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-								Size = UDim2.new(1, 0, 0, targetH),
-							}):Play()
+							if open then
+								closeSelf()
+							else
+								openSelf()
+							end
 						end)
 
 						function df:SetOptions(newOpts, defVal)
@@ -2258,6 +2349,7 @@ local Flags = {
 	LoopFarm = true,
 	AutoTower = false,
 	AutoTicketMacro = false,
+	AutoInstantStack = false,
 	AutoMutationMacro = false,
 	AutoHardcoreTower = false,
 	AutoHeavensTower = false,
@@ -4203,7 +4295,7 @@ end
 
 -- Smart Pet Auto-Equip & Best Luck Potions helpers (attached to Window to save local registers)
 Window._isMacroActive = function()
-	if Window._macroRunning or Flags.AutoTicketMacro then return true end
+	if Window._macroRunning or Flags.AutoTicketMacro or Flags.AutoInstantStack then return true end
 	if Flags.AutoMutationMacro and isMutationTriggerActive() then return true end
 	return false
 end
@@ -5201,11 +5293,102 @@ ToggleRefs.AutoTicketMacro = TowerTicketsSec:Toggle({
 	Default = false,
 	Callback = function(on)
 		Flags.AutoTicketMacro = on
+		if on and Flags.AutoInstantStack then
+			Flags.AutoInstantStack = false
+			if ToggleRefs.AutoInstantStack and ToggleRefs.AutoInstantStack.UpdateState then
+				pcall(function() ToggleRefs.AutoInstantStack:UpdateState(false) end)
+			end
+		end
 		if not on then TowerStatus:UpdateName("Macro: Stopped") return end
 		task.spawn(function()
 			while Flags.AutoTicketMacro do
 				runTicketMacroOnce()
 				task.wait(4.2)
+			end
+		end)
+	end,
+})
+
+ToggleRefs.AutoInstantStack = TowerTicketsSec:Toggle({
+	Name = "Auto Stack Instant (Infinite First)",
+	Default = Flags.AutoInstantStack == true,
+	Callback = function(on)
+		Flags.AutoInstantStack = on
+		saveConfig()
+		if not on then
+			TowerStatus:UpdateName("Instant Stack: OFF")
+			return
+		end
+		if Flags.AutoTicketMacro then
+			Flags.AutoTicketMacro = false
+			if ToggleRefs.AutoTicketMacro and ToggleRefs.AutoTicketMacro.UpdateState then
+				pcall(function() ToggleRefs.AutoTicketMacro:UpdateState(false) end)
+			end
+		end
+		task.spawn(function()
+			local startedByStack = false
+			local function towerUiActive()
+				if TowerRunActive or Window._inTowerBattle then return true end
+				local pg = LocalPlayer:FindFirstChild("PlayerGui")
+				local bg = pg and pg:FindFirstChild("BattleGui")
+				local fs = bg and bg:FindFirstChild("FloorScreen")
+				return fs ~= nil and fs.Visible == true
+			end
+			while Flags.AutoInstantStack and Window._alive do
+				local inDungeon = LocalPlayer:GetAttribute("InDungeon") == true
+				local blocker = getHigherPriorityBlocker("Auto Infinity Castle")
+				if inDungeon or blocker then
+					TowerStatus:UpdateName("Instant Stack: Waiting (" .. (inDungeon and "Dungeon" or tostring(blocker)) .. ")")
+					task.wait(1.0)
+				else
+					if not towerUiActive() then
+						if Flags.AutoTower then
+							TowerStatus:UpdateName("Instant Stack: Waiting for Infinity Castle...")
+							task.wait(1.0)
+						else
+							Window._syncItemsFresh(2.0)
+							local haveNow = tonumber(Window._getTicketCount("instant_ticket")) or 0
+							if haveNow <= 0 then
+								TowerStatus:UpdateName("Instant Stack: Waiting for Instant Tickets (Castle not started)")
+								task.wait(1.8)
+							else
+								if getMaxBattleSlots() == 1 and Window._inMainBattle then
+									local tw = os.clock()
+									while Window._inMainBattle and (os.clock() - tw) < 4.0 and Flags.AutoInstantStack do task.wait(0.15) end
+								end
+								if Flags.AutoInstantStack and not towerUiActive() then
+									TowerStatus:UpdateName("Instant Stack: Entering Infinity Castle first...")
+									TowerRunActive = true
+									startedByStack = true
+									enterInfinityCastle(Flags.TowerHard, true)
+									local t0 = os.clock()
+									while not towerUiActive() and (os.clock() - t0) < 4.0 and Flags.AutoInstantStack do task.wait(0.1) end
+									task.wait(0.65)
+								end
+							end
+						end
+					end
+					if Flags.AutoInstantStack and not inDungeon and towerUiActive() then
+						Window._syncItemsFresh(2.0)
+						local have = tonumber(Window._getTicketCount("instant_ticket")) or 0
+						if have > 0 then
+							if Flags.AutoUsePetLuck then Window._equipBestPet("luck") end
+							if Flags.AutoUsePotionLuck then Window._popBestLuckPotions() end
+							TowerStatus:UpdateName(string.format("Instant Stack: Infinite active • Popping Instant Tickets (%d left)", have))
+							fireRemote("UseItem", "instant_ticket", 1)
+							OwnedItemsCache["instant_ticket"] = math.max(0, have - 1)
+							task.wait(0.75)
+						else
+							TowerStatus:UpdateName("Instant Stack: Infinite active • Waiting for Instant Tickets")
+							task.wait(1.5)
+						end
+					else
+						task.wait(0.6)
+					end
+				end
+			end
+			if startedByStack and not Flags.AutoTower and Window._alive and Window._stopTowerIfRunning then
+				pcall(Window._stopTowerIfRunning)
 			end
 		end)
 	end,
@@ -5459,7 +5642,7 @@ ToggleRefs.AutoTower = TowerCastleSec:Toggle({
 				elseif TowerPaused or TowerPausedByRaid then
 					TowerStatus:UpdateName("Castle: Paused (Waiting for Raid/Other)")
 					task.wait(1)
-				elseif Window._towerFloorAtTarget("tower") then
+				elseif Window._towerFloorAtTarget("tower") and not Flags.AutoInstantStack then
 					pauseInfinityCastle("tower")
 					TowerStatus:UpdateName("Castle: Paused at Floor " .. tostring(Window._towerStopFloor()))
 					task.wait(1)
@@ -5478,7 +5661,7 @@ ToggleRefs.AutoTower = TowerCastleSec:Toggle({
 							TowerRunActive = false
 							break
 						end
-						if not TowerPaused and Window._towerFloorAtTarget("tower") then
+						if not TowerPaused and Window._towerFloorAtTarget("tower") and not Flags.AutoInstantStack then
 							pauseInfinityCastle("tower")
 							TowerStatus:UpdateName("Castle: Paused at Floor " .. tostring(Window._towerStopFloor()))
 						end
@@ -9147,6 +9330,8 @@ do
 		end
 
 		local shopState = {}
+		local shopStateSeq = {}
+		local itemSyncSeq = 0
 		local lastRaidNotify = nil
 		local raidNotifySeq = 0
 		local rRShopState = getRemote("RaidShopState")
@@ -9154,9 +9339,19 @@ do
 			table.insert(Connections, rRShopState.OnClientEvent:Connect(function(data)
 				if type(data) == "table" and data.shopId then
 					shopState[data.shopId] = data
+					shopStateSeq[data.shopId] = (shopStateSeq[data.shopId] or 0) + 1
 					task.defer(function()
 						if Window._refreshRaidShopUI then Window._refreshRaidShopUI() end
 					end)
+				end
+			end))
+		end
+		local rSyncItemsShop = getRemote("SyncItems")
+		if rSyncItemsShop and rSyncItemsShop:IsA("RemoteEvent") then
+			table.insert(Connections, rSyncItemsShop.OnClientEvent:Connect(function(tbl)
+				if type(tbl) == "table" then
+					OwnedItemsCache = tbl
+					itemSyncSeq += 1
 				end
 			end))
 		end
@@ -9854,88 +10049,88 @@ do
 					return npc
 				end
 
-				local function buyItemAtCurrentShop(plan, it, grpName, npcRef)
-					if totalBought >= globalLimit then return 0 end
-					local canNow = math.min(entryAffordableCount(plan.shop.id, it), globalLimit - totalBought)
-					if canNow <= 0 then return 0 end
+				local function waitForPurchaseSync(shopId, stateSeqBefore, itemSeqBefore, waitSec)
+					local deadline = os.clock() + (waitSec or 1.6)
+					local gotState, gotItems = false, false
+					while os.clock() < deadline do
+						if (shopStateSeq[shopId] or 0) > stateSeqBefore then gotState = true end
+						if itemSyncSeq > itemSeqBefore then gotItems = true end
+						if gotState and gotItems then break end
+						task.wait(0.04)
+					end
+					if not gotState then
+						local prevSeq = shopStateSeq[shopId] or 0
+						pcall(function() openShopAndSync(shopId, 0.4) end)
+						gotState = (shopStateSeq[shopId] or 0) > prevSeq or (shopStateSeq[shopId] or 0) > stateSeqBefore
+					end
+					if not gotItems then
+						fireRemote("RequestItemSync")
+						local d2 = os.clock() + 0.7
+						while os.clock() < d2 do
+							if itemSyncSeq > itemSeqBefore then gotItems = true break end
+							task.wait(0.04)
+						end
+					end
+					return gotState, gotItems
+				end
 
+				local function buyItemAtCurrentShop(plan, it, grpName, npcRef)
+					local shopId = plan.shop.id
+					local function remainingAffordable()
+						return math.min(entryAffordableCount(shopId, it), globalLimit - totalBought)
+					end
 					local boughtHere = 0
 					local isBulkItem = (type(it.itemId) == "string" and it.itemId ~= "")
-					if isBulkItem then
-						-- RaidShopGui supports up to 99 per FireServer(it.id, qty) for itemId goods!
-						local rem = canNow
-						local misses = 0
-						while rem > 0 and totalBought < globalLimit and Window._alive do
-							local batch = math.clamp(rem, 1, 99)
-							if npcRef then
-								local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-								if hrp then
-									pcall(function()
-										local piv = npcRef:GetPivot().Position
-										hrp.CFrame = CFrame.new(piv + Vector3.new(0, 2.5, 4.5), piv)
-									end)
-								end
-							end
-							ShopStatusLbl:UpdateName(string.format("🛒 Buying %s x%d @ %s...", grpName, batch, plan.meta.short), Color3.fromRGB(125, 211, 252))
-							local seqBefore = raidNotifySeq
-							lastRaidNotify = nil
-							rBuy:FireServer(it.id, batch)
-							local okToast, toastMsg = waitPurchaseToast(seqBefore, 1.35)
-							if okToast then
-								boughtHere += batch
-								totalBought += batch
-								rem -= batch
-								misses = 0
-								-- Update local stock optimism until RaidShopState arrives
-								fireRemote("RequestItemSync")
-								task.wait(0.22)
-								local refreshedAff = math.min(entryAffordableCount(plan.shop.id, it), globalLimit - totalBought)
-								rem = math.min(rem, refreshedAff)
-							else
-								local up = string.upper(tostring(toastMsg or ""))
-								if up:find("STOCK") or up:find("SOLD") or up:find("ENOUGH") or up:find("LIMIT") then
-									break
-								end
-								misses += 1
-								if misses >= 2 then break end
-								task.wait(0.25)
+					local attempts = 0
+					local misses = 0
+					while Window._alive and totalBought < globalLimit do
+						local canNow = remainingAffordable()
+						if canNow <= 0 then break end
+						attempts += 1
+						if attempts > 250 then break end
+						if npcRef then
+							local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+							if hrp then
+								pcall(function()
+									local piv = npcRef:GetPivot().Position
+									hrp.CFrame = CFrame.new(piv + Vector3.new(0, 2.5, 4.5), piv)
+								end)
 							end
 						end
-					else
-						-- Skill Points / Resets / Cards / Relics use single-arg BuyRaidItem:FireServer(it.id)
-						local capLoops = math.min(canNow, 35)
-						local misses = 0
-						for _ = 1, capLoops do
-							if totalBought >= globalLimit or not Window._alive then break end
-							if entryAffordableCount(plan.shop.id, it) <= 0 then break end
-							if npcRef then
-								local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-								if hrp then
-									pcall(function()
-										local piv = npcRef:GetPivot().Position
-										hrp.CFrame = CFrame.new(piv + Vector3.new(0, 2.5, 4.5), piv)
-									end)
-								end
-							end
+						local batch = isBulkItem and math.clamp(canNow, 1, 99) or 1
+						if isBulkItem then
+							ShopStatusLbl:UpdateName(string.format("🛒 Buying %s x%d @ %s...", grpName, batch, plan.meta.short), Color3.fromRGB(125, 211, 252))
+						else
 							ShopStatusLbl:UpdateName(string.format("🛒 Buying %s (+%d) @ %s...", grpName, totalBought + 1, plan.meta.short), Color3.fromRGB(125, 211, 252))
-							local seqBefore = raidNotifySeq
-							lastRaidNotify = nil
+						end
+						local seqBefore = raidNotifySeq
+						local stateSeqBefore = shopStateSeq[shopId] or 0
+						local itemSeqBefore = itemSyncSeq
+						lastRaidNotify = nil
+						if isBulkItem then
+							rBuy:FireServer(it.id, batch)
+						else
 							rBuy:FireServer(it.id)
-							local okToast, toastMsg = waitPurchaseToast(seqBefore, 1.25)
-							if okToast then
-								boughtHere += 1
-								totalBought += 1
-								misses = 0
-								task.wait(0.28)
-							else
-								local up = string.upper(tostring(toastMsg or ""))
-								if up:find("STOCK") or up:find("SOLD") or up:find("OWN") or up:find("ENOUGH") or up:find("LIMIT") then
-									break
-								end
-								misses += 1
-								if misses >= 2 then break end
-								task.wait(0.25)
+						end
+						local okToast, toastMsg = waitPurchaseToast(seqBefore, isBulkItem and 1.35 or 1.25)
+						if okToast then
+							local amount = isBulkItem and batch or 1
+							boughtHere += amount
+							totalBought += amount
+							misses = 0
+							fireRemote("RequestItemSync")
+							waitForPurchaseSync(shopId, stateSeqBefore, itemSeqBefore, isBulkItem and 1.8 or 1.5)
+							-- Re-evaluate after server state + item sync; only leave this item when available becomes 0.
+						else
+							local up = string.upper(tostring(toastMsg or ""))
+							if up:find("STOCK") or up:find("SOLD") or up:find("OWN") or up:find("ENOUGH") or up:find("LIMIT") or up:find("MAX") or up:find("HOLD") or up:find("FULL") or up:find("ALREADY") or up:find("CANNOT") or up:find("CAN'T") or up:find("CANT") or up:find("REQUIRE") or up:find("NEED") then
+								waitForPurchaseSync(shopId, stateSeqBefore, itemSeqBefore, 1.35)
+								break
 							end
+							misses += 1
+							waitForPurchaseSync(shopId, stateSeqBefore, itemSeqBefore, 0.6)
+							if remainingAffordable() <= 0 or misses >= 2 then break end
+							task.wait(0.18)
 						end
 					end
 					return boughtHere
@@ -9955,6 +10150,8 @@ do
 							local isBulk = (type(firstIt.itemId) == "string" and firstIt.itemId ~= "")
 							local probeQty = isBulk and math.clamp(probeCan, 1, 99) or 1
 							local seqBefore = raidNotifySeq
+							local stateSeqBefore = shopStateSeq[plan.shop.id] or 0
+							local itemSeqBefore = itemSyncSeq
 							lastRaidNotify = nil
 							if isBulk then
 								rBuy:FireServer(firstIt.id, probeQty)
@@ -9966,12 +10163,14 @@ do
 								remoteWorks = true
 								totalBought += probeQty
 								fireRemote("RequestItemSync")
-								task.wait(0.2)
+								waitForPurchaseSync(plan.shop.id, stateSeqBefore, itemSeqBefore, 1.6)
+								task.wait(0.1)
 							elseif tostring(msgProbe) == "timeout" then
 								remoteWorks = false
 							else
 								-- Server responded remotely (e.g. out of stock), meaning remote works without TP!
 								remoteWorks = true
+								waitForPurchaseSync(plan.shop.id, stateSeqBefore, itemSeqBefore, 0.8)
 							end
 						elseif firstIt and probeCan <= 0 then
 							-- Synced shop showed 0 left remotely!
