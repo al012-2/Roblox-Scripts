@@ -15669,10 +15669,32 @@ SetLeft:Slider({
 		if hum then hum.UseJumpPower = true; hum.JumpPower = math.round(v) end
 	end,
 })
-ToggleRefs.AntiAFK = SetLeft:Toggle({ Name = "Anti-AFK", Default = false, Callback = function(on) Flags.AntiAFK = on end })
+local function antiAfkPulse()
+	pcall(function() VirtualUser:CaptureController() end)
+	pcall(function() VirtualUser:ClickButton2(Vector2.new(1, 1)) end)
+end
+ToggleRefs.AntiAFK = SetLeft:Toggle({
+	Name = "Anti-AFK",
+	Default = Flags.AntiAFK == true,
+	Callback = function(on)
+		Flags.AntiAFK = on
+		saveConfig()
+	end,
+})
 table.insert(Connections, LocalPlayer.Idled:Connect(function()
-	if Flags.AntiAFK then VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end
+	if Flags.AntiAFK then
+		antiAfkPulse()
+		task.delay(1, function()
+			if Flags.AntiAFK then antiAfkPulse() end
+		end)
+	end
 end))
+task.spawn(function()
+	while Window._alive do
+		task.wait(40)
+		if Flags.AntiAFK then antiAfkPulse() end
+	end
+end)
 SetLeft:Input({
 	Name = "Redeem Code",
 	Placeholder = "Enter code & Enter",
