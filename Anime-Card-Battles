@@ -15631,13 +15631,110 @@ local UTIL_NPCS = {
 	"FishermanNPC", "FishingGuideNPC", "BoatDealerNPC", "ExpeditionNPC",
 	"DungeonNPC", "EdwardNPC", "HakariNPC", "PetNPC", "SecretSeerNPC",
 	"SkillTreeNPC", "BattleTestDummy", "XmasBakerNPC", "XmasCookieNPC",
-	"XmasSackNPC", "Noblessings", "discordReward",
+	"XmasSackNPC", "Noblessings", "discordReward", "KiritoNPC",
+	"SecretAnglerNPC", "ayladevs", "emirkan232", "ooplye",
+	"HaveTwoDads", "daisytco", "pursuitedd",
 }
 TpRight:Dropdown({
 	Name = "Lobby Utility NPCs",
 	Options = UTIL_NPCS,
 	Default = 1,
 	Callback = function(v) task.spawn(function() teleportNearNpc(v, 2.0) end) end,
+})
+
+local QUEST_POINT_DEFS = {
+	{ name = "Infernal Quest — Windmill Isle", kind = "island", dest = "windmill_isle", npc = "InfernalQuestNPC" },
+	{ name = "Master Treasure Hunter — Windmill Isle", kind = "island", dest = "windmill_isle", npc = "SecretDiggerNPC" },
+	{ name = "Kim Dokja — Isekai", kind = "world", dest = "NewWorld", npc = "DokjaNPC" },
+	{ name = "Esdeath Trial Shrine — Twin Beaches", kind = "island", dest = "twin_beaches", model = "TrialEsdeathShrine", part = "IceBlock" },
+	{ name = "Sacrifice Altar — Lobby", kind = "lobby", model = "SacrificeAltar", part = "AltarAnchor" },
+	{ name = "Lone Reader Phone — Lobby", kind = "lobby", phone = true },
+}
+local questPointOptions, QUEST_POINT_LOOKUP = {}, {}
+for _, def in ipairs(QUEST_POINT_DEFS) do
+	table.insert(questPointOptions, def.name)
+	QUEST_POINT_LOOKUP[def.name] = def
+end
+local function tpGoToModelPart(modelName, partName, maxWait)
+	local deadline = os.clock() + (maxWait or 2.5)
+	while os.clock() < deadline do
+		local model = workspace:FindFirstChild(modelName, true)
+		if model then
+			local root = (partName and model:FindFirstChild(partName, true))
+				or model:FindFirstChild("HumanoidRootPart", true)
+				or model.PrimaryPart
+				or model:FindFirstChildWhichIsA("BasePart", true)
+			local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			if root and hrp then
+				local frontPos = (root.CFrame * CFrame.new(0, 0, -4)).Position
+				hrp.CFrame = CFrame.lookAt(frontPos, root.Position)
+				return true
+			end
+		end
+		task.wait(0.2)
+	end
+	return false
+end
+TpRight:Dropdown({
+	Name = "Quest & Event Points",
+	Options = questPointOptions,
+	Default = 1,
+	Callback = function(v)
+		local def = QUEST_POINT_LOOKUP[v]
+		if not def then return end
+		task.spawn(function()
+			local function goLobby()
+				if not isInLobby() then
+					fireRemote("TeleportToWorld", "lobby")
+					local deadline = os.clock() + 4.0
+					while os.clock() < deadline and not isInLobby() do
+						task.wait(0.2)
+					end
+					task.wait(0.4)
+				end
+			end
+			local okTp = false
+			if def.phone then
+				goLobby()
+				local okLR, LR = pcall(function() return require(ReplicatedStorage.ModuleScripts.LoneReaderEvoData) end)
+				local pos = (okLR and type(LR) == "table" and LR.PHONE_POSITION) or Vector3.new(-37, 244.5, -40499)
+				if typeof(pos) ~= "Vector3" then pos = Vector3.new(-37, 244.5, -40499) end
+				local spots = workspace:FindFirstChild("LoneReaderSpots")
+				local phone = spots and spots:FindFirstChildWhichIsA("Model", true)
+				if phone then
+					local root = phone:FindFirstChild("HumanoidRootPart", true) or phone.PrimaryPart or phone:FindFirstChildWhichIsA("BasePart", true)
+					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+					if root and hrp then
+						hrp.CFrame = CFrame.lookAt((root.CFrame * CFrame.new(0, 0, -4)).Position, root.Position)
+						okTp = true
+					end
+				else
+					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+					if hrp then
+						hrp.CFrame = CFrame.lookAt(pos + Vector3.new(0, 3, 8), pos)
+						okTp = true
+					end
+				end
+			elseif def.kind == "island" then
+				goLobby()
+				fireRemote("FishingIslandTeleport", def.dest)
+				task.wait(2.2)
+				if def.npc then okTp = teleportNearNpc(def.npc, 2.5)
+				elseif def.model then okTp = tpGoToModelPart(def.model, def.part, 2.5) end
+			elseif def.kind == "world" then
+				fireRemote("TeleportToWorld", def.dest)
+				task.wait(1.6)
+				okTp = def.npc and teleportNearNpc(def.npc, 3.0) or false
+			else
+				goLobby()
+				if def.npc then okTp = teleportNearNpc(def.npc, 2.5)
+				elseif def.model then okTp = tpGoToModelPart(def.model, def.part, 2.5) end
+			end
+			if not okTp then
+				Window:Notify({ Title = "Teleport", Description = "Target not found: " .. tostring(v), Lifetime = 2.5 })
+			end
+		end)
+	end,
 })
 end
 
