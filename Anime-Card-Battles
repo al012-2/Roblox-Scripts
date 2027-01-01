@@ -11543,18 +11543,23 @@ do
 			return string.format("%ds", sec)
 		end
 
+		local MOVE_ACTIONS = {
+			npc = true, npc_cycle = true, raid = true, portal = true, dungeon = true,
+			islands = true, pickup = true, wind_spirit = true, echidna = true, dummy = true,
+		}
 		local function tagPlanResources(plan)
 			if type(plan) ~= "table" or not plan.actionable then return plan end
 			local a = plan.action
 			if a == "tower" or a == "room" or a == "hardcore" then
-				-- Infinity Castle farming needs the player free of Dungeon/other movement modes
-				plan.needsMove = (a == "tower")
+				-- Infinity Castle / Room / Hardcore battles run remotely and never need character movement/teleport
+				plan.needsMove = false
 				plan.needsCastle = (a == "tower") or (getMaxBattleSlots() == 1)
 			elseif a == "route_pick" or a == "cast" or a == "dig" then
 				plan.needsMove = false
 				plan.needsCastle = false
 			else
-				plan.needsMove = true
+				-- Only actions that actually move/teleport the character may block lower-priority movement modes (e.g. Auto Fishing)
+				plan.needsMove = MOVE_ACTIONS[a] == true
 				plan.needsCastle = (getMaxBattleSlots() == 1)
 			end
 			return plan
