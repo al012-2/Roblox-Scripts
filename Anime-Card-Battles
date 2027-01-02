@@ -4302,6 +4302,10 @@ end
 
 Window._petStateCache = { lastCheck = 0, lastEquipCat = nil, lastEquipAt = 0 }
 Window._equipBestPet = function(category, force)
+	-- Evo/Trials floor objectives reject Speed/Climbing pets: block farm speed-pet equips while active
+	if category == "farm" and Window._questDisableSpeedPet then
+		return false
+	end
 	-- Never let fishing/mining/digging strip Luck Pet while Ticket/Mutation Macro is actively rolling!
 	if category ~= "luck" and Flags.AutoUsePetLuck and Window._isMacroActive and Window._isMacroActive() then
 		return false
@@ -10746,7 +10750,8 @@ do
 			harvestLiveCollectionUpvalues()
 			local kind = tostring(obj.kind or "")
 			local ev = tostring(obj.ev or "")
-			local isLoss = (kind == "boss_loss" or kind == "lose_with" or ev == "fox_lost_duel"
+			local isDeathCounter = (kind == "counter" and tostring(obj.stat or "") == "death")
+			local isLoss = (kind == "boss_loss" or kind == "lose_with" or isDeathCounter or ev == "fox_lost_duel"
 				or (ev == "death" and type(obj.match) == "table" and obj.match.killer ~= nil))
 			local animeFilter = obj.onlyAnime or (type(obj.team) == "table" and obj.team.anime) or nil
 			local maxRarity = tonumber(obj.maxRarity)
@@ -10758,6 +10763,27 @@ do
 			local usedIds = {}
 			local usedSups = {}
 			local fixedSize = false
+
+			-- The game rejects a team containing both a base card and its evolved form (e.g. rz_subaru + evo_subaru_route)
+			local function familyRoot(cid)
+				local seenFam = {}
+				local cur = cid
+				while type(cur) == "string" and cur ~= "" and not seenFam[cur] do
+					seenFam[cur] = true
+					local c = cardsById[cur]
+					local parent = c and (c.formOf or c.evolvesFrom)
+					if type(parent) ~= "string" or parent == "" or not cardsById[parent] then break end
+					cur = parent
+				end
+				return cur
+			end
+			local function familyInDeck(cid)
+				local fam = familyRoot(cid)
+				for s = 1, 4 do
+					if wantDeck[s] and familyRoot(wantDeck[s].cardId) == fam then return true end
+				end
+				return false
+			end
 
 			local function placeMain(cid, slotHint, forceWeak)
 				cid = resolveToken(cid)
@@ -10777,6 +10803,7 @@ do
 					if totalOwnedCard(cid) <= 0 then return false, cid end
 				end
 				if usedIds[cid] then return true end
+				if familyInDeck(cid) then return false, cid end
 				local b = pickBorderForCard(cid, (forceWeak ~= nil) and forceWeak or isLoss, maxRarity)
 				if not b then return false, cid end
 				local targetSlot = slotHint
@@ -10875,9 +10902,14 @@ do
 				if #cands == 0 then
 					return nil, nil, "Missing required form (" .. cardNameOf(obj.team.onlyAny[1]) .. ")"
 				end
-				for idx = 1, math.min(maxSlots, #cands) do
-					wantDeck[idx] = { cardId = cands[idx].cid, borderLevel = cands[idx].b }
-					usedIds[cands[idx].cid] = true
+				local placed = 0
+				for _, cand in ipairs(cands) do
+					if placed >= maxSlots then break end
+					if not familyInDeck(cand.cid) then
+						placed += 1
+						wantDeck[placed] = { cardId = cand.cid, borderLevel = cand.b }
+						usedIds[cand.cid] = true
+					end
 				end
 			end
 			if type(obj.crew) == "table" then
@@ -11078,7 +11110,7 @@ do
 				else
 					local pool = {}
 					for cid in pairs(colCards) do
-						if not usedIds[cid] and not isSupportCard(cid) and not cid:find("^evo_scroll") then
+						if not usedIds[cid] and not familyInDeck(cid) and not isSupportCard(cid) and not cid:find("^evo_scroll") then
 							local c = cardsById[cid]
 							if c and (not animeFilter or c.anime == animeFilter) then
 								local b = pickBorderForCard(cid, false, maxRarity)
@@ -11571,6 +11603,7 @@ do
 			if type(obj) ~= "table" then return { actionable = false, reason = "Invalid objective" } end
 			local kind = tostring(obj.kind or "")
 			local ev = tostring(obj.ev or "")
+			local isDeathCounter = (kind == "counter" and tostring(obj.stat or "") == "death")
 			local reqWeather, reqWeatherCid = firstObjectiveWeatherGate(obj)
 			if reqWeather then
 				return { actionable = false, isCooldown = false, reason = "Waiting for " .. string.upper(reqWeather) .. " weather (" .. cardNameOf(reqWeatherCid) .. ")" }
@@ -11666,8 +11699,8 @@ do
 			end
 
 			-- Boss / Boss Loss / Boss Set / Lose With / Scripted RZ Bosses
-			if kind == "boss" or kind == "boss_loss" or kind == "boss_set" or kind == "lose_with" or kind == "rz" then
-				local isLoss = (kind == "boss_loss" or kind == "lose_with")
+			if kind == "boss" or kind == "boss_loss" or kind == "boss_set" or kind == "lose_with" or kind == "rz" or isDeathCounter then
+				local isLoss = (kind == "boss_loss" or kind == "lose_with" or isDeathCounter)
 				local targetNpc = obj.npc
 				if not targetNpc and type(obj.match) == "table" and type(obj.match.enemy) == "string" then
 					targetNpc = obj.match.enemy
@@ -11767,7 +11800,45 @@ do
 				return tagPlanResources({ actionable = true, action = "room", room = tonumber(obj.room) or 1000, deck = deck, sups = sups, desc = "Infinite Room " .. tostring(obj.room or 1000) })
 			elseif kind == "floor" or kind == "floor_wins" then
 				local noSpeedPet = (obj.petsOk ~= true) and tostring(obj.text or ""):lower():find("pet") ~= nil
-				return tagPlanResources({ actionable = true, action = "tower", noSpeedPet = noSpeedPet, deck = deck, sups = sups, desc = "Infinity Castle: " .. tostring(obj.text or kind):sub(1, 48) })
+				local plan = { actionable = true, action = "tower", noSpeedPet = noSpeedPet, deck = deck, sups = sups, desc = "Infinity Castle: " .. tostring(obj.text or kind):sub(1, 48) }
+				if kind == "floor" then
+					local targetFloor = tonumber(obj.floor) or 0
+					if targetFloor >= 1000 then
+						plan.floorTarget = targetFloor
+						local bestFloor = (Window._getBestTowerFloor and Window._getBestTowerFloor()) or 0
+						local savedFloor = (Window._getSavedTowerFloor and Window._getSavedTowerFloor()) or 0
+						local skipGoal = math.min(bestFloor, targetFloor - 500)
+						plan.floorSkipGoal = skipGoal
+						if bestFloor > 0 and savedFloor < skipGoal and (skipGoal - savedFloor) >= 250 then
+							pcall(function() Window._syncItemsFresh(3.0) end)
+							local budget = skipGoal - savedFloor
+							local defs = {
+								{ id = "floor_key_10000", val = 10000 },
+								{ id = "floor_key_5000",  val = 5000 },
+								{ id = "floor_key_1000",  val = 1000 },
+								{ id = "floor_key_500",   val = 500 },
+								{ id = "floor_key_250",   val = 250 },
+							}
+							local skipPlan = {}
+							local rem = budget
+							for _, def in ipairs(defs) do
+								local have = (Window._getTicketCount and tonumber(Window._getTicketCount(def.id))) or 0
+								if have > 0 and rem >= def.val then
+									local take = math.min(have, math.floor(rem / def.val))
+									if take > 0 then
+										table.insert(skipPlan, { id = def.id, count = take, val = def.val })
+										rem -= take * def.val
+									end
+								end
+							end
+							if #skipPlan > 0 then
+								plan.floorSkipPlan = skipPlan
+								plan.floorSkipRaise = budget - rem
+							end
+						end
+					end
+				end
+				return tagPlanResources(plan)
 			end
 
 			-- Trial boss win for Subaru Greed S3.2
@@ -11832,10 +11903,51 @@ do
 			return true
 		end
 
+		local function unequipClimbSpeedPets(maxAttempts)
+			local petRem = getRemote("PetAction")
+			if not (petRem and petRem:IsA("RemoteFunction")) then return 0 end
+			local removed = 0
+			for _ = 1, (tonumber(maxAttempts) or 6) do
+				local okS, _, _, st = invokeRemote("PetAction", "state")
+				if not (okS and type(st) == "table" and type(st.owned) == "table") then
+					task.wait(0.25)
+				else
+					local idByUid = {}
+					for _, p in ipairs(st.owned) do
+						if type(p) == "table" and p.uid then idByUid[p.uid] = tostring(p.id or "") end
+					end
+					local blocked = {}
+					local eqList = type(st.equipped) == "table" and st.equipped or {}
+					for _, entry in ipairs(eqList) do
+						local uid = type(entry) == "table" and (entry.uid or entry[1]) or entry
+						local pid = type(entry) == "table" and tostring(entry.id or "") or idByUid[uid] or ""
+						local low = tostring(pid):lower()
+						if uid and (low:find("speed", 1, true) or low:find("climb", 1, true)) then
+							blocked[#blocked + 1] = uid
+						end
+					end
+					if #blocked == 0 then break end
+					for _, uid in ipairs(blocked) do
+						invokeRemote("PetAction", "unequip", uid)
+						removed += 1
+						task.wait(0.15)
+					end
+					task.wait(0.6)
+				end
+			end
+			return removed
+		end
+
 		local curQuestWorld = nil
 		local npcCycleCursor = 0
 		local function executeQuestPlanStep(plan, partyOpt, activeFn, setStatus)
 			if not activeFn() or not Window._alive then return false end
+
+			-- Set early (before applyPartyAndDeck yields) so farm speed pet isn't equipped during floor objectives
+			Window._questDisableSpeedPet = (plan.noSpeedPet == true)
+			if plan.noSpeedPet then
+				pcall(unequipClimbSpeedPets)
+			end
 
 			if not plan.noPartyNeeded then
 				local okParty, partyDesc = applyPartyAndDeck(partyOpt, plan.deck, plan.sups, setStatus, plan.action == "tower")
@@ -12115,6 +12227,62 @@ do
 				return true
 
 			elseif act == "tower" then
+				if plan.noSpeedPet then
+					pcall(unequipClimbSpeedPets)
+				end
+				-- Floor-reaching objectives (kind == "floor", >= 1000): safely skip floors with Floor Tickets first
+				if plan.floorTarget and plan.floorTarget >= 1000 and os.clock() >= (Window._questTicketSkipBlockUntil or 0) then
+					local targetFloor = tonumber(plan.floorTarget) or 0
+					local savedNow = (Window._getSavedTowerFloor and Window._getSavedTowerFloor()) or 0
+					local bestNow = (Window._getBestTowerFloor and Window._getBestTowerFloor()) or 0
+					local skipGoal = math.min(bestNow, targetFloor - 500)
+					if bestNow > 0 and savedNow < skipGoal and (skipGoal - savedNow) >= 250 then
+						pcall(function() Window._syncItemsFresh(3.0) end)
+						local budget = skipGoal - savedNow
+						local defs = {
+							{ id = "floor_key_10000", val = 10000 },
+							{ id = "floor_key_5000",  val = 5000 },
+							{ id = "floor_key_1000",  val = 1000 },
+							{ id = "floor_key_500",   val = 500 },
+							{ id = "floor_key_250",   val = 250 },
+						}
+						local ticketPlan = {}
+						local rem = budget
+						for _, def in ipairs(defs) do
+							local have = (Window._getTicketCount and tonumber(Window._getTicketCount(def.id))) or 0
+							if have > 0 and rem >= def.val then
+								local take = math.min(have, math.floor(rem / def.val))
+								if take > 0 then
+									table.insert(ticketPlan, { id = def.id, count = take, val = def.val })
+									rem -= take * def.val
+								end
+							end
+						end
+						if #ticketPlan > 0 and Window._stopTowerIfRunning and Window._executeTicketPlan then
+							if Flags.AutoTower or Window._inTowerBattle or Window._questStartedTower or Window._questPausedTower then
+								Window._questPausedTower = true
+								if pauseInfinityCastle then pcall(pauseInfinityCastle, "tower", 1) end
+							end
+							setStatus(string.format("🎫 Saving Floor & using Floor Tickets (F%d -> F%d)...", savedNow, skipGoal))
+							pcall(Window._stopTowerIfRunning)
+							if getMaxBattleSlots() == 1 and Window._inMainBattle then
+								local tw = os.clock()
+								while Window._inMainBattle and (os.clock() - tw) < 4.0 do task.wait(0.15) end
+							end
+							local okTicket, ticketRes = pcall(Window._executeTicketPlan, ticketPlan, "Quest Skip: ", false)
+							local afterSaved = (Window._getSavedTowerFloor and Window._getSavedTowerFloor()) or savedNow
+							if okTicket and type(ticketRes) == "table" and (tonumber(ticketRes.usedTotal) or 0) > 0 then
+								local usedTxt = (type(ticketRes.usedSummary) == "string" and ticketRes.usedSummary ~= "") and (" • " .. ticketRes.usedSummary) or ""
+								setStatus(string.format("🎫 Floor Tickets F%d -> F%d%s | Entering Infinity Castle...", savedNow, afterSaved, usedTxt))
+								task.wait(0.25)
+							else
+								-- Tickets were unusable/rejected: don't retry every loop, enter Castle normally
+								Window._questTicketSkipBlockUntil = os.clock() + 12.0
+								setStatus("🎫 No usable Floor Tickets - entering Infinity Castle normally...")
+							end
+						end
+					end
+				end
 				-- Make sure we leave Dungeon / pause Auto Infinity Castle before starting Castle farm battle
 				if LocalPlayer:GetAttribute("InDungeon") == true or (Flags.AutoTower and not TowerPaused) then
 					local idle = waitIdleForTeamSwitch(6.0)
