@@ -11811,29 +11811,34 @@ do
 						plan.floorSkipGoal = skipGoal
 						if bestFloor > 0 and savedFloor < skipGoal and (skipGoal - savedFloor) >= 250 then
 							pcall(function() Window._syncItemsFresh(3.0) end)
-							local budget = skipGoal - savedFloor
-							local defs = {
-								{ id = "floor_key_10000", val = 10000 },
-								{ id = "floor_key_5000",  val = 5000 },
-								{ id = "floor_key_1000",  val = 1000 },
-								{ id = "floor_key_500",   val = 500 },
-								{ id = "floor_key_250",   val = 250 },
-							}
-							local skipPlan = {}
-							local rem = budget
-							for _, def in ipairs(defs) do
-								local have = (Window._getTicketCount and tonumber(Window._getTicketCount(def.id))) or 0
-								if have > 0 and rem >= def.val then
-									local take = math.min(have, math.floor(rem / def.val))
-									if take > 0 then
-										table.insert(skipPlan, { id = def.id, count = take, val = def.val })
-										rem -= take * def.val
+							local allowedCap = math.min(bestFloor, targetFloor - 250)
+							local desiredRaise = skipGoal - savedFloor
+							local nearestRaise = math.floor(desiredRaise / 250 + 0.5) * 250
+							local budget = math.min(nearestRaise, allowedCap - savedFloor)
+							if budget >= 250 then
+								local defs = {
+									{ id = "floor_key_10000", val = 10000 },
+									{ id = "floor_key_5000",  val = 5000 },
+									{ id = "floor_key_1000",  val = 1000 },
+									{ id = "floor_key_500",   val = 500 },
+									{ id = "floor_key_250",   val = 250 },
+								}
+								local skipPlan = {}
+								local rem = budget
+								for _, def in ipairs(defs) do
+									local have = (Window._getTicketCount and tonumber(Window._getTicketCount(def.id))) or 0
+									if have > 0 and rem >= def.val then
+										local take = math.min(have, math.floor(rem / def.val))
+										if take > 0 then
+											table.insert(skipPlan, { id = def.id, count = take, val = def.val })
+											rem -= take * def.val
+										end
 									end
 								end
-							end
-							if #skipPlan > 0 then
-								plan.floorSkipPlan = skipPlan
-								plan.floorSkipRaise = budget - rem
+								if #skipPlan > 0 then
+									plan.floorSkipPlan = skipPlan
+									plan.floorSkipRaise = budget - rem
+								end
 							end
 						end
 					end
@@ -12238,47 +12243,75 @@ do
 					local skipGoal = math.min(bestNow, targetFloor - 500)
 					if bestNow > 0 and savedNow < skipGoal and (skipGoal - savedNow) >= 250 then
 						pcall(function() Window._syncItemsFresh(3.0) end)
-						local budget = skipGoal - savedNow
-						local defs = {
-							{ id = "floor_key_10000", val = 10000 },
-							{ id = "floor_key_5000",  val = 5000 },
-							{ id = "floor_key_1000",  val = 1000 },
-							{ id = "floor_key_500",   val = 500 },
-							{ id = "floor_key_250",   val = 250 },
-						}
-						local ticketPlan = {}
-						local rem = budget
-						for _, def in ipairs(defs) do
-							local have = (Window._getTicketCount and tonumber(Window._getTicketCount(def.id))) or 0
-							if have > 0 and rem >= def.val then
-								local take = math.min(have, math.floor(rem / def.val))
-								if take > 0 then
-									table.insert(ticketPlan, { id = def.id, count = take, val = def.val })
-									rem -= take * def.val
+						local function buildFloorTicketPlan(savedF, bestF, targetF)
+							local allowedCap = math.min(bestF, targetF - 250)
+							local sg = math.min(bestF, targetF - 500)
+							if bestF <= 0 or savedF >= sg or (sg - savedF) < 250 then return {} end
+							local desiredRaise = sg - savedF
+							local nearestRaise = math.floor(desiredRaise / 250 + 0.5) * 250
+							local budget = math.min(nearestRaise, allowedCap - savedF)
+							if budget < 250 then return {} end
+							local defs = {
+								{ id = "floor_key_10000", val = 10000 },
+								{ id = "floor_key_5000",  val = 5000 },
+								{ id = "floor_key_1000",  val = 1000 },
+								{ id = "floor_key_500",   val = 500 },
+								{ id = "floor_key_250",   val = 250 },
+							}
+							local out = {}
+							local rem = budget
+							for _, def in ipairs(defs) do
+								local have = (Window._getTicketCount and tonumber(Window._getTicketCount(def.id))) or 0
+								if have > 0 and rem >= def.val then
+									local take = math.min(have, math.floor(rem / def.val))
+									if take > 0 then
+										table.insert(out, { id = def.id, count = take, val = def.val })
+										rem -= take * def.val
+									end
 								end
 							end
+							return out
 						end
+						local ticketPlan = buildFloorTicketPlan(savedNow, bestNow, targetFloor)
 						if #ticketPlan > 0 and Window._stopTowerIfRunning and Window._executeTicketPlan then
 							if Flags.AutoTower or Window._inTowerBattle or Window._questStartedTower or Window._questPausedTower then
 								Window._questPausedTower = true
 								if pauseInfinityCastle then pcall(pauseInfinityCastle, "tower", 1) end
 							end
 							setStatus(string.format("🎫 Saving Floor & using Floor Tickets (F%d -> F%d)...", savedNow, skipGoal))
+							if Flags.AutoTower or Window._inTowerBattle or Window._questStartedTower or Window._questPausedTower then
+								pcall(function() fireRemote("SaveTowerFloor") end)
+								task.wait(0.2)
+							end
 							pcall(Window._stopTowerIfRunning)
+							-- Extra hard stop: hidden/auto Castle may not fire GiveUpTower from the hidden button path
+							if Window._cleanGiveUpTower then pcall(Window._cleanGiveUpTower) end
+							pcall(function() fireRemote("GiveUpTower") end)
+							pcall(function() fireRemote("EndTowerRemote", 1) end)
+							if resetTowerSlotTracker then pcall(resetTowerSlotTracker, 1) end
+							Window._questStartedTower = false
+							-- Let the server finish closing the Castle before UseItem (it rejects tickets while running)
+							task.wait(0.95)
 							if getMaxBattleSlots() == 1 and Window._inMainBattle then
 								local tw = os.clock()
 								while Window._inMainBattle and (os.clock() - tw) < 4.0 do task.wait(0.15) end
 							end
-							local okTicket, ticketRes = pcall(Window._executeTicketPlan, ticketPlan, "Quest Skip: ", false)
-							local afterSaved = (Window._getSavedTowerFloor and Window._getSavedTowerFloor()) or savedNow
-							if okTicket and type(ticketRes) == "table" and (tonumber(ticketRes.usedTotal) or 0) > 0 then
-								local usedTxt = (type(ticketRes.usedSummary) == "string" and ticketRes.usedSummary ~= "") and (" • " .. ticketRes.usedSummary) or ""
-								setStatus(string.format("🎫 Floor Tickets F%d -> F%d%s | Entering Infinity Castle...", savedNow, afterSaved, usedTxt))
-								task.wait(0.25)
-							else
-								-- Tickets were unusable/rejected: don't retry every loop, enter Castle normally
-								Window._questTicketSkipBlockUntil = os.clock() + 12.0
-								setStatus("🎫 No usable Floor Tickets - entering Infinity Castle normally...")
+							-- Recompute with fresh floor after the Castle is fully stopped so we never overshoot
+							local finalSavedNow = (Window._getSavedTowerFloor and Window._getSavedTowerFloor()) or savedNow
+							local finalBestNow = (Window._getBestTowerFloor and Window._getBestTowerFloor()) or bestNow
+							local finalPlan = buildFloorTicketPlan(finalSavedNow, finalBestNow, targetFloor)
+							if #finalPlan > 0 then
+								local okTicket, ticketRes = pcall(Window._executeTicketPlan, finalPlan, "Quest Skip: ", false)
+								local afterSaved = (Window._getSavedTowerFloor and Window._getSavedTowerFloor()) or finalSavedNow
+								if okTicket and type(ticketRes) == "table" and (tonumber(ticketRes.usedTotal) or 0) > 0 then
+									local usedTxt = (type(ticketRes.usedSummary) == "string" and ticketRes.usedSummary ~= "") and (" • " .. ticketRes.usedSummary) or ""
+									setStatus(string.format("🎫 Floor Tickets F%d -> F%d%s | Entering Infinity Castle...", finalSavedNow, afterSaved, usedTxt))
+									task.wait(0.25)
+								else
+									-- Tickets were unusable/rejected: don't retry every loop, enter Castle normally
+									Window._questTicketSkipBlockUntil = os.clock() + 12.0
+									setStatus("🎫 No usable Floor Tickets - entering Infinity Castle normally...")
+								end
 							end
 						end
 					end
