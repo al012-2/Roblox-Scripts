@@ -11846,9 +11846,9 @@ do
 				return tagPlanResources(plan)
 			end
 
-			-- Trial boss win for Subaru Greed S3.2
+			-- Trial boss win for Subaru Greed S3.2 (handled by Trial menu / Auto Trials Solver, not a quest-engine loop)
 			if kind == "trial_win" then
-				return tagPlanResources({ actionable = true, action = "trial_any_boss", deck = deck, sups = sups, desc = "Fighting Trial Boss with Greed IF team" })
+				return { actionable = false, reason = "Echidna Trial Boss — use Auto Trials Solver / Trial menu" }
 			end
 
 			-- Kill sets / enemy tags / counters / kill_with / kill_team
@@ -12291,7 +12291,7 @@ do
 							if resetTowerSlotTracker then pcall(resetTowerSlotTracker, 1) end
 							Window._questStartedTower = false
 							-- Let the server finish closing the Castle before UseItem (it rejects tickets while running)
-							task.wait(0.95)
+							task.wait(2.2)
 							if getMaxBattleSlots() == 1 and Window._inMainBattle then
 								local tw = os.clock()
 								while Window._inMainBattle and (os.clock() - tw) < 4.0 do task.wait(0.15) end
@@ -12299,6 +12299,7 @@ do
 							-- Recompute with fresh floor after the Castle is fully stopped so we never overshoot
 							local finalSavedNow = (Window._getSavedTowerFloor and Window._getSavedTowerFloor()) or savedNow
 							local finalBestNow = (Window._getBestTowerFloor and Window._getBestTowerFloor()) or bestNow
+							local finalSkipGoal = math.min(finalBestNow, targetFloor - 500)
 							local finalPlan = buildFloorTicketPlan(finalSavedNow, finalBestNow, targetFloor)
 							if #finalPlan > 0 then
 								local okTicket, ticketRes = pcall(Window._executeTicketPlan, finalPlan, "Quest Skip: ", false)
@@ -12306,10 +12307,14 @@ do
 								if okTicket and type(ticketRes) == "table" and (tonumber(ticketRes.usedTotal) or 0) > 0 then
 									local usedTxt = (type(ticketRes.usedSummary) == "string" and ticketRes.usedSummary ~= "") and (" • " .. ticketRes.usedSummary) or ""
 									setStatus(string.format("🎫 Floor Tickets F%d -> F%d%s | Entering Infinity Castle...", finalSavedNow, afterSaved, usedTxt))
+									-- Prevent solver from re-stopping the new Castle run every loop if the plan only partially applied
+									if afterSaved < finalSkipGoal then
+										Window._questTicketSkipBlockUntil = os.clock() + 90.0
+									end
 									task.wait(0.25)
 								else
 									-- Tickets were unusable/rejected: don't retry every loop, enter Castle normally
-									Window._questTicketSkipBlockUntil = os.clock() + 12.0
+									Window._questTicketSkipBlockUntil = os.clock() + 60.0
 									setStatus("🎫 No usable Floor Tickets - entering Infinity Castle normally...")
 								end
 							end
@@ -12700,6 +12705,8 @@ do
 								--    yield physical movement & restore Main Party so Story Farm & Auto Fishing run cleanly during cooldown!
 								local chosenPlan = nil
 								local chosenTitle = nil
+								local fallbackPlan = nil
+								local fallbackTitle = nil
 								local waitReasons = {}
 								local cooldownReasons = {}
 								local storyFarmNeedsTurn = Flags.AutoFarmOrder == true and (Window._hasReadyStoryTargets and Window._hasReadyStoryTargets() == true)
@@ -12719,9 +12726,14 @@ do
 															local isContinuousGrind = (plan.action == "dungeon" or plan.action == "tower" or plan.action == "room" or plan.action == "hardcore")
 															local skipForCdRotation = (#cooldownReasons > 0 and wantYieldMoveOnCd and isContinuousGrind)
 															if not skipForCdRotation then
-																chosenPlan = plan
-																chosenTitle = tostring(line.name or line.id) .. " • " .. tostring(o.text or "")
-																break
+																if plan.floorTarget and plan.floorTarget >= 1000 then
+																	chosenPlan = plan
+																	chosenTitle = tostring(line.name or line.id) .. " • " .. tostring(o.text or "")
+																	break
+																elseif not fallbackPlan then
+																	fallbackPlan = plan
+																	fallbackTitle = tostring(line.name or line.id) .. " • " .. tostring(o.text or "")
+																end
 															end
 														elseif plan.reason then
 															if plan.isCooldown then
@@ -12746,9 +12758,14 @@ do
 															local isContinuousGrind = (plan.action == "dungeon" or plan.action == "tower" or plan.action == "room" or plan.action == "hardcore")
 															local skipForCdRotation = (#cooldownReasons > 0 and wantYieldMoveOnCd and isContinuousGrind)
 															if not skipForCdRotation then
-																chosenPlan = plan
-																chosenTitle = tostring(line.name or line.id) .. " [Daily] • " .. tostring(o.text or "")
-																break
+																if plan.floorTarget and plan.floorTarget >= 1000 then
+																	chosenPlan = plan
+																	chosenTitle = tostring(line.name or line.id) .. " [Daily] • " .. tostring(o.text or "")
+																	break
+																elseif not fallbackPlan then
+																	fallbackPlan = plan
+																	fallbackTitle = tostring(line.name or line.id) .. " [Daily] • " .. tostring(o.text or "")
+																end
 															end
 														elseif plan.reason then
 															if plan.isCooldown then
@@ -12762,6 +12779,10 @@ do
 										end
 										if chosenPlan then break end
 									end
+								end
+								if not chosenPlan and fallbackPlan then
+									chosenPlan = fallbackPlan
+									chosenTitle = fallbackTitle
 								end
 
 								if not chosenPlan then
@@ -12844,11 +12865,24 @@ do
 		local EvoManualLbl = EvoSec:Label({ Text = "" })
 		local EvoRoutesLbl = EvoSec:Label({ Text = "Subaru Routes: checking..." })
 		local EvoPickupsLbl = EvoSec:Label({ Text = "Pickups: OFF" })
+		local EvoAutoStartLbl = EvoSec:Label({ Text = "Auto Start: OFF" })
 
 		local EVO_ROUTE_OPTIONS = { "None", "Pride IF", "Wrath IF", "Greed IF", "Gluttony IF" }
 		local evoState = nil
 		local routeInfo = nil
 		local lastEvoRequestAt = 0
+		local selectedEvoKeys = {}
+		local EVO_LINE_ORDER = { "subaru", "subaru_pride", "subaru_wrath", "subaru_greed", "subaru_gluttony", "bleach", "jjk", "naruto", "op" }
+		local EvoCharDD = nil
+		local evoCharLabelToKey = {}
+		local evoCharDropdownSig = nil
+		local refreshEvoCharDropdown = nil
+		local EVO_ROUTE_KEY_LIST = {
+			{ key = "pride",    line = "subaru_pride",    label = "Pride IF" },
+			{ key = "wrath",    line = "subaru_wrath",    label = "Wrath IF" },
+			{ key = "greed",    line = "subaru_greed",    label = "Greed IF" },
+			{ key = "gluttony", line = "subaru_gluttony", label = "Gluttony IF" },
+		}
 
 		EvoSec:Dropdown({
 			Name = "Evo Quest Party",
@@ -12886,6 +12920,37 @@ do
 					end
 				end
 			end
+		end
+		-- Build complete Evo Characters / Questlines selection list (all EvoQuestData lines)
+		do
+			local seenOrder = {}
+			for _, lid in ipairs(EVO_LINE_ORDER) do
+				if type(EvoQuestData) == "table" and type(EvoQuestData.Lines) == "table" and EvoQuestData.Lines[lid] then
+					seenOrder[lid] = true
+				end
+			end
+			if type(EvoQuestData) == "table" and type(EvoQuestData.Lines) == "table" then
+				local extras = {}
+				for lid in pairs(EvoQuestData.Lines) do
+					if not seenOrder[lid] then extras[#extras + 1] = tostring(lid) end
+				end
+				table.sort(extras)
+				for _, lid in ipairs(extras) do
+					EVO_LINE_ORDER[#EVO_LINE_ORDER + 1] = lid
+					seenOrder[lid] = true
+				end
+			end
+			if type(SavedSelections.evoCharacters) == "table" then
+				for lid, on in pairs(SavedSelections.evoCharacters) do
+					if on == true and seenOrder[tostring(lid)] then selectedEvoKeys[tostring(lid)] = true end
+				end
+			end
+			local anySel = false
+			for _ in pairs(selectedEvoKeys) do anySel = true break end
+			if not anySel then
+				for lid in pairs(seenOrder) do selectedEvoKeys[lid] = true end
+			end
+			SavedSelections.evoCharacters = selectedEvoKeys
 		end
 
 		local function resolveActiveEvoLineId(act)
@@ -12986,6 +13051,101 @@ do
 			return "Subaru Routes: " .. tostring(hint or "not started")
 		end
 
+		local function evoFindStateLine(id)
+			if type(evoState) == "table" and type(evoState.lines) == "table" then
+				for _, l in ipairs(evoState.lines) do
+					if type(l) == "table" and l.id == id then return l end
+				end
+			end
+			return nil
+		end
+
+		local function evoLineStatus(lineId, line)
+			local curActiveId = nil
+			if type(evoState) == "table" and type(evoState.active) == "table" then
+				curActiveId = resolveActiveEvoLineId(evoState.active) or tostring(evoState.active.id or evoState.active.line or "")
+			end
+			local subLine = evoFindStateLine("subaru")
+			local subScrolls = subLine and tonumber(subLine.scrollsOwned) or 0
+			if line and line.route then
+				local r = type(routeInfo) == "table" and type(routeInfo.routes) == "table" and routeInfo.routes[line.route] or nil
+				if type(r) == "table" and r.done == true then return "Done" end
+				if (type(r) == "table" and r.active == true) or curActiveId == lineId then return "Active" end
+				if subScrolls > 0 then return "Scroll Owned" end
+				return "Locked"
+			end
+			local sl = evoFindStateLine(lineId)
+			if sl and sl.completed == true then return "Done" end
+			if curActiveId == lineId then return "Active" end
+			if lineId == "subaru" then
+				if curActiveId and tostring(curActiveId):sub(1, 7) == "subaru_" then return "Active" end
+				if type(routeInfo) == "table" and type(routeInfo.routes) == "table" then
+					local anyActive, allDone = false, true
+					for _, r in pairs(routeInfo.routes) do
+						if type(r) == "table" then
+							if r.active == true then anyActive = true end
+							if r.done ~= true then allDone = false end
+						end
+					end
+					if anyActive then return "Active" end
+					if allDone then return "Done" end
+				end
+			end
+			local owned = sl and tonumber(sl.scrollsOwned)
+			if owned == nil and line and line.scroll then owned = tonumber(OwnedItemsCache[line.scroll]) or 0 end
+			if (tonumber(owned) or 0) > 0 then return "Scroll Owned" end
+			return "Locked"
+		end
+
+		local function buildEvoCharOptions()
+			local opts, defs, map = {}, {}, {}
+			for _, lid in ipairs(EVO_LINE_ORDER) do
+				local line = type(EvoQuestData) == "table" and type(EvoQuestData.Lines) == "table" and EvoQuestData.Lines[lid] or nil
+				if type(line) == "table" then
+					local status = evoLineStatus(lid, line)
+					local label
+					if line.route then
+						label = string.format("%s (%s) — %s", tostring(line.name or lid), tostring(line.series or "Re:Zero Route"), status)
+					else
+						label = string.format("%s (%s) — %s", tostring(line.name or lid), tostring(line.series or "Evo"), status)
+					end
+					if map[label] then label = label .. " [" .. lid .. "]" end
+					map[label] = lid
+					opts[#opts + 1] = label
+					if selectedEvoKeys[lid] then defs[#defs + 1] = label end
+				end
+			end
+			return opts, defs, map
+		end
+
+		refreshEvoCharDropdown = function(force)
+			if not EvoCharDD then return end
+			local opts, defs, map = buildEvoCharOptions()
+			local sig = table.concat(opts, "|") .. "##" .. table.concat(defs, "|")
+			if not force and evoCharDropdownSig == sig then return end
+			evoCharDropdownSig = sig
+			evoCharLabelToKey = map
+			EvoCharDD:SetOptions(opts, defs)
+		end
+
+		local function evoIsSelected(id)
+			if type(selectedEvoKeys) ~= "table" or next(selectedEvoKeys) == nil then return false end
+			return selectedEvoKeys[id] == true
+		end
+
+		local function evoGetRouteInfo()
+			local okG, _, st = invokeRemote("SubaruRoute", "get")
+			if okG and type(st) == "table" then routeInfo = st; return st end
+			return routeInfo
+		end
+
+		local function evoRefreshNow(waitSec)
+			fireRemote("EvoQuestAction", "request")
+			task.wait(waitSec or 0.5)
+			evoState = grabEvoStateFromGame() or evoState
+			return evoState
+		end
+
 		local renderEvo
 		renderEvo = function()
 			local st = evoState
@@ -13042,6 +13202,7 @@ do
 				EvoManualLbl:UpdateName("Use an Evo Scroll in Inventory to start a questline.", Color3.fromRGB(253, 186, 116))
 				EvoRoutesLbl:UpdateName(evoRouteLine(), Color3.fromRGB(190, 220, 255))
 			end
+			if refreshEvoCharDropdown then refreshEvoCharDropdown() end
 		end
 
 		local function requestEvo(force)
@@ -13143,6 +13304,8 @@ do
 						else
 							local chosenPlan = nil
 							local chosenText = nil
+							local fallbackPlan = nil
+							local fallbackText = nil
 							local waitReasons = {}
 							for idx, o in ipairs(act.objectives or {}) do
 								if type(o) == "table" and o.done ~= true then
@@ -13150,14 +13313,24 @@ do
 									if sch then
 										local plan = QE.planQuestObjective(sch)
 										if plan.actionable then
-											chosenPlan = plan
-											chosenText = tostring(o.text or "")
-											break
+											-- Prefer floor-reaching objectives so Floor Ticket skip + Castle run starts immediately
+											if plan.floorTarget and plan.floorTarget >= 1000 then
+												chosenPlan = plan
+												chosenText = tostring(o.text or "")
+												break
+											elseif not fallbackPlan then
+												fallbackPlan = plan
+												fallbackText = tostring(o.text or "")
+											end
 										elseif plan.reason then
 											table.insert(waitReasons, tostring(plan.reason))
 										end
 									end
 								end
+							end
+							if not chosenPlan and fallbackPlan then
+								chosenPlan = fallbackPlan
+								chosenText = fallbackText
 							end
 
 							if not chosenPlan then
@@ -13266,6 +13439,187 @@ do
 						end
 					end
 					EvoPickupsLbl:UpdateName("Pickups: OFF", Color3.fromRGB(190, 220, 255))
+				end)
+			end,
+		})
+
+		-- Evo Characters / Questlines multi-select (all EvoQuestData lines) + Select All
+		local initEvoOpts, initEvoDefs, initEvoMap = buildEvoCharOptions()
+		evoCharLabelToKey = initEvoMap
+		EvoCharDD = EvoSec:Dropdown({
+			Name = "Evo Characters / Questlines",
+			Options = initEvoOpts,
+			Default = initEvoDefs,
+			Multi = true,
+			Callback = function(selMap)
+				selectedEvoKeys = {}
+				for lbl, isOn in pairs(selMap or {}) do
+					local lid = evoCharLabelToKey[lbl]
+					if isOn and lid then selectedEvoKeys[lid] = true end
+				end
+				SavedSelections.evoCharacters = selectedEvoKeys
+				saveConfig()
+			end,
+		})
+		EvoSec:Button({
+			Name = "Select All Evo Characters",
+			Callback = function()
+				for _, lid in ipairs(EVO_LINE_ORDER) do
+					if type(EvoQuestData) == "table" and type(EvoQuestData.Lines) == "table" and EvoQuestData.Lines[lid] then
+						selectedEvoKeys[lid] = true
+					end
+				end
+				SavedSelections.evoCharacters = selectedEvoKeys
+				saveConfig()
+				refreshEvoCharDropdown(true)
+			end,
+		})
+
+		local function evoWantsSubaruRoutes()
+			if evoIsSelected("subaru") then return true end
+			for _, rk in ipairs(EVO_ROUTE_KEY_LIST) do
+				if evoIsSelected(rk.line) then return true end
+			end
+			return false
+		end
+
+		local function evoTryStartNextSubaruRoute()
+			local ri = evoGetRouteInfo()
+			local routes = type(ri) == "table" and ri.routes or nil
+			if type(routes) ~= "table" then return false end
+			local subLine = evoFindStateLine("subaru")
+			local anyChosen = false
+			for _, r in pairs(routes) do
+				if type(r) == "table" and (r.active == true or r.chosen == true or r.done == true) then anyChosen = true break end
+			end
+			-- Fresh Return by Death line: consume an owned Evo Scroll first to unlock route selection
+			if not anyChosen then
+				local scrollId = (subLine and subLine.scroll) or (EvoQuestData and EvoQuestData.Lines and EvoQuestData.Lines.subaru and EvoQuestData.Lines.subaru.scroll)
+				local owned = subLine and tonumber(subLine.scrollsOwned) or 0
+				if owned > 0 and scrollId and not (subLine and subLine.completed == true) then
+					fireRemote("UseItem", scrollId, 1)
+					task.wait(1.0)
+					evoRefreshNow(0.5)
+					ri = evoGetRouteInfo()
+					routes = type(ri) == "table" and ri.routes or routes
+				end
+			end
+			for _, rk in ipairs(EVO_ROUTE_KEY_LIST) do
+				local wants = evoIsSelected(rk.line) or evoIsSelected("subaru")
+				if wants then
+					local r = type(routes) == "table" and routes[rk.key] or nil
+					local done = type(r) == "table" and r.done == true
+					if not done then
+						local okA, res = invokeRemote("SubaruRoute", "choose", rk.key)
+						if okA and res ~= false then
+							task.wait(0.9)
+							evoRefreshNow(0.55)
+							if type(evoState) == "table" and type(evoState.active) == "table" then
+								EvoAutoStartLbl:UpdateName("Auto Start: ✓ Started Subaru route: " .. rk.label, Color3.fromRGB(74, 222, 128))
+								evoGetRouteInfo()
+								renderEvo()
+								return true
+							end
+							task.wait(0.7)
+							evoRefreshNow(0.45)
+							if type(evoState) == "table" and type(evoState.active) == "table" then
+								EvoAutoStartLbl:UpdateName("Auto Start: ✓ Started Subaru route: " .. rk.label, Color3.fromRGB(74, 222, 128))
+								evoGetRouteInfo()
+								renderEvo()
+								return true
+							end
+						end
+					end
+				end
+			end
+			return false
+		end
+
+		local function evoTryStartScrollCharacter()
+			for _, lid in ipairs(EVO_LINE_ORDER) do
+				local def = type(EvoQuestData) == "table" and type(EvoQuestData.Lines) == "table" and EvoQuestData.Lines[lid] or nil
+				if type(def) == "table" and not def.route and lid ~= "subaru" and evoIsSelected(lid) then
+					local sl = evoFindStateLine(lid)
+					if sl and sl.completed ~= true then
+						local scrollId = sl.scroll or def.scroll
+						local owned = tonumber(sl.scrollsOwned) or 0
+						if owned > 0 and scrollId then
+							fireRemote("UseItem", scrollId, 1)
+							task.wait(1.0)
+							evoRefreshNow(0.5)
+							if type(evoState) == "table" and type(evoState.active) == "table" then
+								EvoAutoStartLbl:UpdateName("Auto Start: ✓ Started " .. tostring(def.name or lid), Color3.fromRGB(74, 222, 128))
+								renderEvo()
+								return true
+							end
+							-- Fallback start action if the scroll handler didn't open the questline
+							fireRemote("EvoQuestAction", "start", lid)
+							task.wait(0.9)
+							evoRefreshNow(0.45)
+							if type(evoState) == "table" and type(evoState.active) == "table" then
+								EvoAutoStartLbl:UpdateName("Auto Start: ✓ Started " .. tostring(def.name or lid), Color3.fromRGB(74, 222, 128))
+								renderEvo()
+								return true
+							end
+						end
+					end
+				end
+			end
+			return false
+		end
+
+		local function evoAutoStartStep()
+			if not Flags.AutoStartNextEvo then return "off" end
+			evoState = grabEvoStateFromGame() or evoState
+			evoGetRouteInfo()
+			refreshEvoCharDropdown()
+			local act = type(evoState) == "table" and evoState.active or nil
+			if type(act) == "table" then
+				if act.ready == true and not Flags.AutoEvoQuests then
+					EvoAutoStartLbl:UpdateName("Auto Start: Claiming finished Evo step...", Color3.fromRGB(74, 222, 128))
+					fireRemote("EvoQuestAction", "claim")
+					task.wait(0.8)
+					evoRefreshNow(0.5)
+				end
+				return "active"
+			end
+			if evoWantsSubaruRoutes() and evoTryStartNextSubaruRoute() then
+				return "started"
+			end
+			if evoTryStartScrollCharacter() then
+				return "started"
+			end
+			return "waiting"
+		end
+
+		local autoStartEvoTok = 0
+		ToggleRefs.AutoStartNextEvo = EvoSec:Toggle({
+			Name = "Auto Start Next Evo (All Routes & Characters)",
+			Default = Flags.AutoStartNextEvo == true,
+			Callback = function(on)
+				Flags.AutoStartNextEvo = on
+				saveConfig()
+				autoStartEvoTok += 1
+				local myTok = autoStartEvoTok
+				if not on then
+					EvoAutoStartLbl:UpdateName("Auto Start: OFF", Color3.fromRGB(190, 220, 255))
+					return
+				end
+				EvoAutoStartLbl:UpdateName("Auto Start: ON — checking Evo quests...", Color3.fromRGB(125, 211, 252))
+				task.spawn(function()
+					fireRemote("EvoQuestAction", "request")
+					task.wait(0.4)
+					while Flags.AutoStartNextEvo and autoStartEvoTok == myTok and Window._alive do
+						local okS, res = pcall(evoAutoStartStep)
+						if not okS then
+							EvoAutoStartLbl:UpdateName("⚠ Auto Start error: " .. tostring(res):sub(1, 90), Color3.fromRGB(248, 113, 113))
+						elseif res == "active" then
+							EvoAutoStartLbl:UpdateName("Auto Start: ON — waiting current Evo quest to finish", Color3.fromRGB(190, 220, 255))
+						elseif res == "waiting" then
+							EvoAutoStartLbl:UpdateName("Auto Start: ON — no selected Evo scroll/route ready", Color3.fromRGB(190, 220, 255))
+						end
+						task.wait(1.6)
+					end
 				end)
 			end,
 		})
