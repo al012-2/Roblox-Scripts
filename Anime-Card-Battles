@@ -1411,7 +1411,7 @@ do
 							local arrow = Instance.new("TextLabel", headerBtn)
 							arrow.Name = "Arrow"
 							arrow.FontFace = Font.new(assets.interFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-							arrow.Text = open and "▾" or "▸"
+							arrow.Text = open and "−" or "+"
 							arrow.TextColor3 = Color3.fromRGB(125, 211, 252)
 							arrow.TextSize = 14
 							arrow.TextTransparency = 0.2
@@ -1453,7 +1453,7 @@ do
 									end
 								end
 								applying = false
-								arrow.Text = open and "▾" or "▸"
+								arrow.Text = open and "−" or "+"
 							end
 							headerBtn.MouseButton1Click:Connect(function()
 								open = not open
@@ -16550,6 +16550,24 @@ ToggleRefs.AutoMine = MineSec:Toggle({
 			local ignoredUntil = {}
 			local lastMineTeleportAt = 0
 
+			local function isMineNodeHidden(node)
+				if not node or node.Parent == nil then return true end
+				if node:GetAttribute("Hidden") == true then return true end
+				if node:IsA("BasePart") then
+					return node.Transparency >= 0.95 or node.LocalTransparencyModifier >= 0.9
+				end
+				local hasPart = false
+				for _, d in ipairs(node:GetDescendants()) do
+					if d:IsA("BasePart") then
+						hasPart = true
+						if d.Transparency < 0.95 and d.LocalTransparencyModifier < 0.9 then
+							return false
+						end
+					end
+				end
+				return hasPart
+			end
+
 			local function findMiningNode(nodesFolder, cc, bounds)
 				local char = LocalPlayer.Character
 				local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -16566,7 +16584,7 @@ ToggleRefs.AutoMine = MineSec:Toggle({
 						ignoredUntil[node] = nil
 						local veinId = node:GetAttribute("VeinId")
 						local oreName = string.lower(node.Name)
-						if veinId and node:GetAttribute("Hidden") ~= true and SelectedOres[oreName] == true then
+						if veinId and not isMineNodeHidden(node) and SelectedOres[oreName] == true then
 							local pos = nil
 							if node:IsA("Model") then
 								local okP, pv = pcall(function() return node:GetPivot().Position end)
@@ -16667,7 +16685,7 @@ ToggleRefs.AutoMine = MineSec:Toggle({
 								local pg = LocalPlayer:FindFirstChild("PlayerGui")
 								local mProg = pg and pg:FindFirstChild("MiningGui") and pg.MiningGui:FindFirstChild("MineProgress", true)
 								while Flags.AutoMine and not getHigherPriorityBlocker("Auto Mine") and (os.clock() - t0) < 8 do
-									if node:GetAttribute("Hidden") == true or node.Parent == nil then break end
+									if isMineNodeHidden(node) or node.Parent == nil then break end
 									if mProg and not mProg.Visible and (os.clock() - t0) > 1.2 then break end
 									task.wait(0.08)
 								end
